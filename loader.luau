@@ -35,6 +35,8 @@ local function splashText(parent, text, y, size, color)
     label.Text = text
     label.TextColor3 = color
     label.TextSize = size
+    label.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+    label.TextStrokeTransparency = 0.45
     label.Parent = parent
     return label
 end
@@ -50,12 +52,13 @@ local function showSplash()
     gui.DisplayOrder = 100
     local bg = Instance.new("Frame")
     bg.Size = UDim2.fromScale(1, 1)
-    bg.BackgroundColor3 = Color3.fromRGB(10, 10, 12)
-    bg.BackgroundTransparency = 0.05
+    bg.BackgroundTransparency = 1
     bg.BorderSizePixel = 0
     bg.Parent = gui
-    splashText(bg, "discord.gg/nsmw", 0.46, 26, Color3.fromRGB(255, 255, 255))
-    splashText(bg, "loading ...", 0.52, 14, Color3.fromRGB(150, 150, 160))
+    -- Text only, no panel: the game stays visible behind it. A dark stroke
+    -- keeps the words readable on a bright map.
+    splashText(bg, "discord.gg/nsmw", 0.5, 26, Color3.fromRGB(255, 255, 255))
+    splashText(bg, "loading ...", 0.56, 14, Color3.fromRGB(200, 200, 210))
     gui.Parent = pg
     splashGui, splashBg = gui, bg
 end
