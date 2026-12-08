@@ -961,6 +961,15 @@ function S.startNotePump()
                 if S.enabled and S.autoKeys and S.touchActive then
                     pcall(S.scanTouch)
                 end
+                -- Groove is matched by the live mode name, not by S.grooveActive:
+                -- rehook runs before BuildChart has filled the chart, so the
+                -- strict context probe fails on the first pass and would leave
+                -- the flag off for the whole match. scanGroove re-probes every
+                -- tick and bails cheaply until the chart exists.
+                if S.enabled and S.autoKeys
+                    and tostring(Controller.currentMode or ""):find("Groove", 1, true) then
+                    pcall(S.scanGroove)
+                end
 
                 local q = S.noteQueue
                 if #q == 0 then
@@ -1602,21 +1611,26 @@ function S.installHoldHook()
     if type(S.touchRoll) ~= "table" then S.touchRoll = {} end
 
     local origHit = mode.applyHit
-    if type(origHit) ~= "function" then return end
-
     local origTail = mode._sendHoldTail
+    -- Groove has no applyHit: its holds are graded only at the tail. Requiring
+    -- applyHit made installHoldHook bail out there and the hold bodies kept
+    -- sending PERFECT straight past Random Grades and Grade Lock.
+    if type(origHit) ~= "function" and type(origTail) ~= "function" then return end
+
     mode._nsmwHoldOrig = {
-        applyHit = origHit,
+        applyHit = type(origHit) == "function" and origHit or nil,
         sendHoldTail = type(origTail) == "function" and origTail or nil,
     }
 
-    mode.applyHit = function(self, note, rating, ...)
-        if rating == "PERFECT" and (S.randomGrades or (S.gradeLock and S.lockGrade))
-            and type(note) == "table" and note.tick then
-            local g = S.holdGradeFor(note, "#tick")
-            if g then rating = g end
+    if type(origHit) == "function" then
+        mode.applyHit = function(self, note, rating, ...)
+            if rating == "PERFECT" and (S.randomGrades or (S.gradeLock and S.lockGrade))
+                and type(note) == "table" and note.tick then
+                local g = S.holdGradeFor(note, "#tick")
+                if g then rating = g end
+            end
+            return origHit(self, note, rating, ...)
         end
-        return origHit(self, note, rating, ...)
     end
 
     if type(origTail) == "function" then
@@ -1773,6 +1787,150 @@ function S.scanTouch()
         ctx.gate:Push(job.lane, job.t + job.aim, { actionName = job.dir })
     end)
     if not ok then S.touchErr = tostring(err):sub(1, 60) end
+end
+
+-- Groove autoplay.
+--
+-- Groove is the one family that judges presses itself, in its own clock. No
+-- FrameInputGate, no keycode adapter: the mode object keeps the chart in an
+-- upvalue of BuildChart and exposes `_now()`, which is os.clock() pinned to
+-- GameStartTime plus Controller.audioSyncOffset. Pressing on the raw server
+-- clock therefore lands ~20-55 ms off and reads one grade low, which is exactly
+-- the trap Bubble had.
+--
+-- The adapter is the registry entry the controller already uses for the mode,
+-- so `ad.OnLanePressed(mode, lane)` is the same call a real arrow makes. The
+-- judge derives the rating from the press offset, so the grade is aimed by
+-- pressing at the right distance from targetTime instead of rewriting a verdict
+-- afterwards. Windows come from the live mode (they scale with tempo), not from
+-- constants:
+--   early  Perfect 0.08 | Great 0.19 | Cool 0.32 | Bad 0.81
+--   late   Perfect 0.04 | Great 0.09 | Cool 0.16 | Bad 0.40
+-- A press further than ~0.32 before target is discarded/MISS, so BAD is aimed
+-- on the LATE side; MISS is simply not pressed and left to the game.
+
+-- Signed offset added to targetTime. Negative = early press.
+function S.grooveAimOffset(grade, win, gap)
+    local pE = tonumber(win.PerfectEarly) or 0.08
+    local gE = tonumber(win.GreatEarly) or 0.19
+    local cE = tonumber(win.CoolEarly) or 0.32
+    local cL = tonumber(win.CoolLate) or 0.16
+    local bL = tonumber(win.BadLate) or 0.40
+    if grade == "PERFECT" then
+        return -math.min(0.03, pE * 0.4)
+    elseif grade == "GREAT" then
+        return -(pE + (gE - pE) * 0.5)
+    elseif grade == "COOL" then
+        return -(gE + (cE - gE) * 0.5)
+    elseif grade == "BAD" then
+        -- Late, but clear of autoMiss. A late press is judged against the
+        -- nearest note in the lane, so stay under half the gap to the next one;
+        -- without a gap to spare BAD is not reachable and COOL is the honest
+        -- fallback.
+        local o = math.min(0.20, (cL + bL) * 0.5)
+        if gap and gap > 0 then o = math.min(o, gap * 0.45) end
+        if o <= cL + 0.005 then return -(gE + (cE - gE) * 0.5) end
+        return o
+    end
+    return 0
+end
+
+-- Per-match view of the mode: chart, windows and adapter all die with the mode
+-- object, so the ctx is rebuilt whenever any of them changes identity.
+function S.grooveCtx()
+    if tostring(Controller.currentMode or ""):find("Groove", 1, true) == nil then return nil end
+    local mode = S.getMode()
+    if type(mode) ~= "table" then return nil end
+    if type(mode.BuildChart) ~= "function" or type(mode._now) ~= "function" then return nil end
+    local ad = S.adapter
+    if type(ad) ~= "table" or type(ad.OnLanePressed) ~= "function" then return nil end
+
+    local ok, ups = pcall(debug.getupvalues, mode.BuildChart)
+    if not ok or type(ups) ~= "table" then return nil end
+    local chart, win
+    for _, u in ipairs(ups) do
+        if type(u) == "table" then
+            if type(u.PerfectEarly) == "number" then win = u end
+            local first = rawget(u, 1)
+            if not chart and type(first) == "table" and first.lane ~= nil then chart = u end
+        end
+    end
+    if not chart or #chart == 0 or not win then return nil end
+
+    local ctx = S.grooveC
+    if ctx and ctx.chart == chart and ctx.win == win and ctx.ad == ad then return ctx end
+    -- New match: note objects and grades from the previous chart are dead.
+    -- Precompute the distance to the next note in the same lane: a late press
+    -- is attributed to the nearest note, so BAD can only be aimed late when the
+    -- lane is empty behind this note.
+    local gap, lastT = {}, {}
+    for i = #chart, 1, -1 do
+        local n = chart[i]
+        local t, lane = tonumber(n.targetTime), n.lane
+        if t and lane then
+            gap[n] = lastT[lane] and (lastT[lane] - t) or nil
+            lastT[lane] = t
+        end
+    end
+    ctx = { mode = mode, ad = ad, chart = chart, win = win, rolls = {}, skip = {}, gap = gap }
+    S.grooveC = ctx
+    S.grooveActive = true
+    return ctx
+end
+
+function S.scanGroove()
+    local ctx = S.grooveCtx()
+    if not ctx then return end
+    if S.randomGrades or (S.gradeLock and S.lockGrade) then pcall(S.installHoldHook) end
+    local ok, now = pcall(ctx.mode._now, ctx.mode)
+    if not ok or type(now) ~= "number" then return end
+
+    -- Earliest note still in play. Chart order is by targetTime, but the loop
+    -- does not trust that: a trimmed chart can leave a hole.
+    local pick, pickT
+    for i = 1, #ctx.chart do
+        local n = ctx.chart[i]
+        local t = tonumber(n.targetTime)
+        if t then
+            if t - now > 1.5 then break end
+            if not n.isProcessed and not n.demo and not ctx.skip[n] then
+                if t + 0.30 >= now and (not pickT or t < pickT) then
+                    pick, pickT = n, t
+                end
+            end
+        end
+    end
+    if not pick then return end
+
+    local grade = ctx.rolls[pick]
+    if not grade then
+        grade = S.aimGrade()
+        ctx.rolls[pick] = grade
+    end
+    if grade == "MISS" then
+        -- Deliberate non-press: the mode's own _autoMiss turns it into MISS.
+        ctx.skip[pick] = true
+        return
+    end
+
+    local target = pickT + S.grooveAimOffset(grade, ctx.win, ctx.gap[pick])
+    local d = target - now
+    if d > 0.02 then return end
+    if d > 0 then
+        -- Spin only the last ~20 ms. The pump wakes every 10 ms, so handing the
+        -- remainder to task.wait() would cost a whole frame and land the press
+        -- one grade late.
+        local giveUp = os.clock() + d + 0.03
+        repeat
+            local ok2, n2 = pcall(ctx.mode._now, ctx.mode)
+            if not ok2 or type(n2) ~= "number" then return end
+            now = n2
+        until now >= target or os.clock() > giveUp
+    end
+
+    S.stats.notes = (S.stats.notes or 0) + 1
+    local okp, err = pcall(ctx.ad.OnLanePressed, ctx.mode, pick.lane)
+    if not okp then S.grooveErr = tostring(err):sub(1, 60) end
 end
 
 -- Bubble autoplay.
@@ -2518,6 +2676,14 @@ function S.rehook(attempts)
         end
         S.bubbleActive = isBubble
         S.beatRushActive = isBeatRush
+        -- Groove carries no OnInput and no ApplyRating: its chart lives in an
+        -- upvalue of BuildChart and its press path is the registry adapter's
+        -- OnLanePressed. Match on name only - the chart is built a frame or two
+        -- after the mode goes live, so a chart probe here would fail on the one
+        -- pass that matters.
+        local isGroove = modeName:find("Groove") ~= nil
+        S.grooveActive = isGroove
+        if isGroove then any = true end
         -- Freestyle has no arrow idmap and no mode-level OnInput: the handler is
         -- the adapter's. Requiring the adapter keeps a classic mode from being
         -- mistaken for Freestyle (both expose a .UI table).
@@ -3665,6 +3831,8 @@ topic("Beat Rush", "Each bar is four pods, each pod a run of 1-3 notes. A pod's\
 
 topic("Beat Up", "Notes spawn through BeatUpUI.SpawnNote(laneId, targetTime),\nso the lane key is pressed at that timestamp. No ApplyRating\nexists, so the grade is chosen by press offset and is\napproximate.")
 
+topic("Groove", "The mode judges presses itself, in its own clock\n(_now = GameStartTime + os.clock offset + audioSyncOffset).\nPressing on the server clock reads one grade low, so every\npress is timed on the mode's clock. The chart sits in an\nupvalue of BuildChart and the press call is the registry\nadapter's OnLanePressed(mode, lane). Windows scale with\ntempo and are read from the live mode. Aimed early for\nPERFECT/GREAT/COOL, late for BAD; a late press is judged\nagainst the nearest note, so BAD falls back to COOL when\nthe lane is packed. Holds are graded at the tail.\nMeasured: 24 notes, all PERFECT; lock GREAT 18/19.")
+
 topic("Random Grades", "Unlike Humanize (a sub-millisecond jitter that never crosses\na window), this draws a target grade from a weighted pool and\naims inside that grade's own window. The scorer is untouched:\nthe label that arrives there is what the timing genuinely\nproduced. Bubble has such wide windows that it uses its own\ntables, and slider heads stay pinned to PERFECT because the\nbody is tracked from the head's timing.")
 
 topic("Timing", "ClassicJudge.Rate grades on distance from the hit time:\n7 ms INSANE, 20 ms PERFECT, 60 ms GREAT, 160 ms COOL,\n250 ms BAD. Client jitter is wider than the top band, so\nlandings are fed back and corrected once, then frozen.")
@@ -3696,14 +3864,14 @@ UI.about(T.About, {
     tagline = "Auto play, grade control and timing for the mode families reversed on the live client.",
     build = "NSMW v5  |  loader build",
     what = {
-        "Auto play for Classic (4D/8D), One Two Party, Beat Up, Beat Rush, Bubble, Freestyle and Touch.",
+        "Auto play for Classic (4D/8D), One Two Party, Beat Up, Beat Rush, Bubble, Freestyle, Touch and Groove.",
         "Grade lock, random grades and hold bodies are handled per mode.",
         "Timing is checked against the game's own judge result, not a local guess.",
         "HUD badge can be hidden without hiding the main window.",
     },
     notes = {
-        "Verified: Classic, One Two Party, Beat Up, Beat Rush, Bubble (incl. Medium/Hard sliders), Freestyle and Touch.",
-        "Not reversed yet: Piano, Groove, Karaoke.",
+        "Verified: Classic, One Two Party, Beat Up, Beat Rush, Bubble (incl. Medium/Hard sliders), Freestyle, Touch and Groove.",
+        "Not reversed yet: Piano, Karaoke.",
         "No trade, gifting or other account-state changes.",
         "Auto play still runs on server timing; a lag spike can cost a grade.",
     },
