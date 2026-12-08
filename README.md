@@ -1,65 +1,56 @@
 <p align="center">
-  <img src="https://files.catbox.moe/8pwr0b.png" alt="NSMW banner" width="100%">
+  <img src="https://files.catbox.moe/8pwr0b.png" alt="NSMW" width="100%">
 </p>
 
-# NSMW
+<h1 align="center">NSMW</h1>
 
-Loader and hub scripts for a few Roblox games. One entry point, one shared
-window, and per-game features.
+<p align="center">Hubs for a few Roblox games. One loader, one window, per-game features.</p>
+
+## Load
 
 ```lua
 loadstring(game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/loader.luau"))()
 ```
 
+The loader checks `game.PlaceId` first. Anywhere else it sends a notification and stops before running hub code.
+
 ## Games
 
-| Game | Place ID | File |
+| Game | Place ID | Extra requirement |
 | --- | --- | --- |
-| Dance Now! | `101348054552567` | `games/dance.luau` |
-| My Anime Mine | `79389059854988` | `games/anime.luau` |
-| Evade | `9872472334`, `10324347967` | `games/evade.luau` |
-| Cursed Blade | `76864623342260` | `games/cursed.luau` |
+| Dance Now! | `101348054552567` | `filtergc`, `debug.getupvalues` |
+| My Anime Mine | `79389059854988` | none |
+| Evade | `9872472334`<br>`10324347967` | `debug.getupvalue` |
+| Cursed Blade | `76864623342260` | none |
 
-The loader reads `game.PlaceId` before anything else. If the place is not in
-the table it sends a notification and stops; no hub code runs.
+Every hub also needs `getgenv`, `loadstring` and `game:HttpGet`.
 
-## Requirements
+## Keys
 
-An executor that provides `getgenv`, `loadstring` and `game:HttpGet`.
+| Key | Action | Games |
+| --- | --- | --- |
+| `Ctrl+U` | show / hide window | all |
+| `Ctrl+H` | show / hide HUD | Dance Now, Cursed Blade |
+| `Ctrl+J` | reset layout | Dance Now, Cursed Blade |
 
-Two hubs need extra functions:
+## Files
 
-- Dance Now: `filtergc` and `debug.getupvalues`
-- Evade: `debug.getupvalue`
+| Path | Purpose |
+| --- | --- |
+| `loader.luau` | place check, splash, UI injection, runs the game file |
+| `ui/init.luau` | shared window, mobile section menu, About layout |
+| `games/*.luau` | one hub per game |
 
-## Layout
+A game file can be run directly, but `loader.luau` is the supported entry.
 
-```
-loader.luau      entry point, place map, splash, shared UI injection
-ui/init.luau     window shape, mobile section menu, About layout
-games/           one file per game
-```
+## Notes
 
-Each game file can still be run directly, but `loader.luau` is the supported
-entry point.
-
-## Behaviour
-
-- Re-running the loader replaces the previous build for that game. Unloading is
-  best effort; game hooks that were installed inside the game's own scripts may
-  stay until the client reconnects.
-- The UI is one window per game. Desktop keeps the tab bar; phones and small
-  viewports get a `Sections:` dropdown instead, and the window has no close
-  button.
-- `Ctrl+U` opens the window. Dance Now and Cursed Blade also bind `Ctrl+H` for
-  the HUD and `Ctrl+J` to reset the layout.
-- Features only read or call what the game already exposes. No trading, gifting
-  or other account-state changes.
-
-## Discord
+- Re-running the loader replaces the previous build for that game. Unload is best effort; hooks inside the game's own scripts can live until the client reconnects.
+- Desktop keeps the tab bar. Small screens get a `Sections:` dropdown and no close button.
+- Hubs only read or call what the game already exposes. No trading, gifting, or other account changes.
 
 <p align="center">
   <a href="https://discord.gg/nsmw">
-    <img src="https://img.shields.io/badge/discord.gg%2Fnsmw-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord">
+    <img src="https://img.shields.io/badge/discord.gg%2Fnsmw-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="discord.gg/nsmw">
   </a>
 </p>
