@@ -11,7 +11,7 @@ local BASE = "https://raw.githubusercontent.com/88vt/nsmw-hub/main/"
 -- Inline on purpose: a separate registry file would cost one more request for
 -- the same table. Add games here.
 local PLACES = {
-    [101348054552567] = { slug = "nsmw",   name = "Dance Now!" },
+    [101348054552567] = { slug = "dance",  name = "Dance Now!" },
     [79389059854988]  = { slug = "anime",  name = "My Anime Mine" },
     [9872472334]      = { slug = "evade",  name = "Evade" },
     [10324347967]     = { slug = "evade",  name = "Evade (Social Space)" },
@@ -45,7 +45,7 @@ do
     need(type(getgenv) == "function", "getgenv")
     need(type(loadstring) == "function", "loadstring")
     need(type(game.HttpGet) == "function", "HttpGet")
-    if place.slug == "nsmw" then
+    if place.slug == "dance" then
         need(type(filtergc) == "function", "filtergc")
         need(type(debug) == "table" and type(debug.getupvalues) == "function",
             "debug.getupvalues")
