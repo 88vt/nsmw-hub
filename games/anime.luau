@@ -2034,6 +2034,26 @@ if type(ImGui) ~= "table" then
 end
 G.ImGui = ImGui
 
+-- Shared window shape and About layout. The loader normally sets this before
+-- running a game file; a direct run fetches it once from the public repo.
+local UI = G.NSMW_UI
+if type(UI) ~= "table" then
+    local okBody, uiBody = pcall(function()
+        return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/init.luau")
+    end)
+    if okBody and type(uiBody) == "string" then
+        local uiChunk = loadstring(uiBody)
+        if uiChunk then
+            local okUI, ui = pcall(uiChunk)
+            if okUI and type(ui) == "table" then UI = ui end
+        end
+    end
+end
+if type(UI) ~= "table" then
+    return "NSMW ANIME: ui/init.luau unavailable (load through loader.luau)"
+end
+G.NSMW_UI = UI
+
 -- The library parents its ScreenGui to CoreGui, which makes every widget write
 -- require the Plugin capability. A thread that has yielded often (the refresh
 -- loop) loses it, so label updates silently fail with "lacking capability
@@ -2083,45 +2103,11 @@ end)
 
 local BUILDING = true
 
-local function makeCollapsible(config)
-    local frame = config.Window
-    local titleBar = frame.Content.TitleBar
-    local body = frame.Content.Body
-    local resize = frame.ResizeGrab
-    local toggleButton = titleBar.Left.Toggle.ToggleButton
-
-    -- Do not snapshot frame.Size here: ImGui animates Size, so at construction
-    -- time it still holds the collapsed default. Track the size the hub asked
-    -- for instead, and fall back to the intended default.
-    local expandedSize = UDim2.fromOffset(660, 540)
-
-    config.SetOpen = function(self, open, noAnimation)
-        open = open and true or false
-        ImGui:HeaderAnimate(titleBar, true, open, titleBar, toggleButton)
-        ImGui:Tween(resize, { TextTransparency = open and 0.6 or 1, Interactable = open }, nil, noAnimation)
-        ImGui:Tween(frame, {
-            Size = open and expandedSize or UDim2.fromOffset(frame.AbsoluteSize.X, titleBar.AbsoluteSize.Y),
-        }, nil, noAnimation)
-        ImGui:Tween(body, { Visible = open }, nil, noAnimation)
-        self.Open = open
-        return self
-    end
-
-    local originalSetSize = config.SetSize
-    config.SetSize = function(self, newSize)
-        local result = originalSetSize(self, newSize)
-        expandedSize = newSize
-        return result
-    end
-    return config
-end
-
-local Window = makeCollapsible(ImGui:CreateWindow({
-    Title = "NSMW · Anime Mine",
-    MinSize = Vector2.new(480, 360),
-}))
-Window:SetSize(UDim2.fromOffset(660, 540))
-Window:SetPosition(UDim2.fromOffset(60, 56))
+local Window, Layout = UI.window(ImGui, {
+    game = "My Anime Mine",
+    width = 680,
+    height = 560,
+})
 S.window = Window
 
 local function buildUI()
@@ -2133,7 +2119,6 @@ local function buildUI()
         About  = Window:CreateTab({ Name = "About" }),
     }
     S.tabs = T
-    pcall(function() Window:ShowTab(T.Farm) end)
 
     local function section(tab, title, open)
         return tab:CollapsingHeader({ Title = title, Open = open ~= false })
@@ -3101,56 +3086,26 @@ local function buildUI()
     ------------------------------------------------------------------
     -- TAB: ABOUT
     ------------------------------------------------------------------
-    T.About:Separator({ Text = "NSMW · My Anime Mine · phase 1-5" })
-    textLabel(T.About, table.concat({
-        "Phase 1  state reader, throttled event bus, ImGui shell",
-        "Phase 2  auto chest, auto sell, auto equip, claim sweep",
-        "Phase 3  auto upgrade (characters, skills, core), pickaxe, mutation",
-        "Phase 4  server teleport sell, crew view + steering, code redeem",
-        "Phase 5  overnight preset, boost-aware potions, auto containers,",
-        "         income meter, Discord webhook alerts, settings file",
-        "",
-        "Not implemented on purpose: trade, gifting, ascend, prestige.",
-        "Those either hurt other players or cannot be undone.",
-        "",
-        "Selling requires the sell stand. The hub asks the server for a",
-        "teleport to the Hub pad (24 studs from the stand, inside the sell",
-        "radius), sells, then teleports back to the plot. Only \"Hub\" and",
-        "\"Plot\" are accepted; every other target is silently ignored.",
-        "",
-        "The crew mines by itself - measured at ~1168 ore/min with the hub",
-        "idle. Crew steering only re-issues the game's own multi-select.",
-        "",
-        "Potions re-dose only when the matching boost is inside the lead",
-        "window. The boost's own Until timestamp is the clock, so a potion",
-        "is never stacked on top of a live one from another source.",
-        "",
-        "Mining throughput is capped by node respawn, not hit rate.",
-        "Spreading hits over all live nodes roughly tripled ore/min",
-        "against hammering a single node.",
-        "",
-        "A sale is only counted when the coin number actually moved.",
-        "A claim is only counted when money or gems actually moved.",
-        "An upgrade is only allowed to fire when the game's own cost",
-        "function says it is affordable and the reserve stays intact.",
-        "",
-        "Chest level is shown but not upgraded: this build has no client",
-        "event that raises it. The cost table exists, the trigger does not.",
-        "Same for hauler slots, crafting, gear, enchant and passive - all",
-        "server-disabled. Codes cannot be verified from state either; only",
-        "the game's own toast knows whether one worked.",
-        "",
-        "The webhook is a queue drained by one loop, never a call from a",
-        "button, so a slow Discord response cannot freeze the window. It",
-        "only reports what the hub actually observed - coin deltas, opened",
-        "containers, and ore whose rarity came from the game's own table.",
-        "",
-        "Every alert is one Discord embed: author line, one short title, up",
-        "to three inline fields and a clock footer. No content text and no",
-        "emoji, so a channel reads as a clean feed instead of a log dump.",
-        "Colour says what kind of event it is - green sale, amber rare ore,",
-        "blurple container, red for a destructive preset being armed.",
-    }, "\n"))
+    UI.about(T.About, {
+        game = "My Anime Mine",
+        tagline = "Idle mining, selling and upgrades, driven from the game's own state.",
+        build = "NSMW hub v1  |  loader build",
+        what = {
+            "Auto chest, auto sell, auto equip and claim sweep.",
+            "Auto upgrade characters, skill pips and core nodes.",
+            "Best pickaxe equip, mutation roll and boost-aware potions.",
+            "Crew view + steering, server teleport sell and code redeem.",
+            "Income meter and Discord webhook alerts for sales, rare ore and containers.",
+        },
+        notes = {
+            "Selling only works at the sell stand; the hub teleports to Hub, sells, then returns to the plot.",
+            "A sale, claim or upgrade is counted only after the game's own number moved.",
+            "Potions re-dose only when the matching boost is inside the lead window.",
+            "Chest level, hauler slots, crafting, gear, enchant and passive have no client trigger here.",
+            "No trade, gifting, ascend or prestige.",
+        },
+        controls = "Ctrl+U  window",
+    })
 
     ------------------------------------------------------------------
     -- refresh loop (UI only, cheap)
@@ -3160,17 +3115,7 @@ local function buildUI()
     -- edge is unreachable. Set the canvas to the visible tab's real height so
     -- the built-in scrollbar works.
     local function fitBodyScroll()
-        local body = Window.Window.Content.Body
-        local tallest = 0
-        for _, child in ipairs(body:GetChildren()) do
-            if child:IsA("GuiObject") and child.Visible and child.Name ~= "Template" then
-                local h = child.AbsoluteSize.Y
-                if h > tallest then tallest = h end
-            end
-        end
-        if tallest > 0 then
-            body.CanvasSize = UDim2.fromOffset(0, math.ceil(tallest))
-        end
+        UI.fit(Window)
     end
     S.fitBodyScroll = fitBodyScroll
     -- Preset buttons change a dozen flags at once, so they refresh the whole
@@ -3207,6 +3152,19 @@ local function buildUI()
             S.refreshAll()
         end
     end)
+
+    UI.tabs(Window, {
+        { name = "Mine",    tab = T.Farm },
+        { name = "Loot",    tab = T.Loot },
+        { name = "Claim",   tab = T.Claim },
+        { name = "Info",    tab = T.Info },
+        { name = "About",   tab = T.About },
+        { name = "Upgrade", tab = T.Upgrade },
+        { name = "Crew",    tab = T.Crew },
+        { name = "Codes",   tab = T.Codes },
+        { name = "Presets", tab = T.Presets },
+        { name = "Alerts",  tab = T.Alerts },
+    }, Layout)
 end
 
 buildUI()
@@ -3230,7 +3188,6 @@ end)
 -- force the intended size and open state once the tabs exist.
 S.windowOpen = true
 pcall(function()
-    Window:SetSize(UDim2.fromOffset(660, 540))
     Window:SetOpen(true, true)
 end)
 

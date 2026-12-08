@@ -1674,6 +1674,27 @@ if type(ImGui) ~= "table" then
 end
 G.ImGui = ImGui
 
+-- Shared window shape and About layout. The loader normally sets this before
+-- running a game file; a direct run fetches it once from the public repo.
+-- Named Shell here because this hub already uses UI for widget handles.
+local Shell = G.NSMW_UI
+if type(Shell) ~= "table" then
+    local okBody, uiBody = pcall(function()
+        return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/init.luau")
+    end)
+    if okBody and type(uiBody) == "string" then
+        local uiChunk = loadstring(uiBody)
+        if uiChunk then
+            local okUI, ui = pcall(uiChunk)
+            if okUI and type(ui) == "table" then Shell = ui end
+        end
+    end
+end
+if type(Shell) ~= "table" then
+    return "NSMW EVADE: ui/init.luau unavailable (load through loader.luau)"
+end
+G.NSMW_UI = Shell
+
 -- The library parents its ScreenGui to CoreGui, which makes widget writes need
 -- the Plugin capability; a thread that has yielded loses it and label updates
 -- fail silently. PlayerGui has no such restriction.
@@ -1719,41 +1740,11 @@ end)
 
 local BUILDING = true
 
-local function makeCollapsible(config)
-    local frame = config.Window
-    local titleBar = frame.Content.TitleBar
-    local body = frame.Content.Body
-    local resize = frame.ResizeGrab
-    local toggleButton = titleBar.Left.Toggle.ToggleButton
-    local expandedSize = UDim2.fromOffset(680, 560)
-
-    config.SetOpen = function(self, open, noAnimation)
-        open = open and true or false
-        ImGui:HeaderAnimate(titleBar, true, open, titleBar, toggleButton)
-        ImGui:Tween(resize, { TextTransparency = open and 0.6 or 1, Interactable = open }, nil, noAnimation)
-        ImGui:Tween(frame, {
-            Size = open and expandedSize or UDim2.fromOffset(frame.AbsoluteSize.X, titleBar.AbsoluteSize.Y),
-        }, nil, noAnimation)
-        ImGui:Tween(body, { Visible = open }, nil, noAnimation)
-        self.Open = open
-        return self
-    end
-
-    local originalSetSize = config.SetSize
-    config.SetSize = function(self, newSize)
-        local result = originalSetSize(self, newSize)
-        expandedSize = newSize
-        return result
-    end
-    return config
-end
-
-local Window = makeCollapsible(ImGui:CreateWindow({
-    Title = "NSMW  |  .gg/nsmw",
-    MinSize = Vector2.new(520, 380),
-}))
-Window:SetSize(UDim2.fromOffset(680, 560))
-Window:SetPosition(UDim2.fromOffset(60, 56))
+local Window, Layout = Shell.window(ImGui, {
+    game = "Evade",
+    width = 680,
+    height = 560,
+})
 S.window = Window
 
 ------------------------------------------------------------------
@@ -1773,7 +1764,6 @@ T.Inv    = Window:CreateTab({ Name = "Inventory" })
 T.Auto   = Window:CreateTab({ Name = "Automation" })
 T.Move   = Window:CreateTab({ Name = "Movement" })
 T.About  = Window:CreateTab({ Name = "About" })
-pcall(function() Window:ShowTab(T.Emotes) end)
 
 local function section(tab, title, open)
     return tab:CollapsingHeader({ Title = title, Open = open ~= false })
@@ -3018,67 +3008,26 @@ S.macroRefresh = refreshMacro
 ------------------------------------------------------------------
 -- TAB: ABOUT
 ------------------------------------------------------------------
-T.About:Separator({ Text = "NSMW  |  .gg/nsmw  ·  About" })
-textLabel(T.About, table.concat({
-    "The body you see is workspace.Rigs[yourName], not Player.Character.",
-    "Player.Character is a two-part physics proxy with no visible limbs.",
-    "",
-    "Two paths exist for an emote and they are not the same thing:",
-    "",
-    "  Local   Services.Items.EmoteService:SetEmote(model, item, false,",
-    "          localCharacter, nil, rig) is the call the game itself makes.",
-    "          It plays any emote in the registry, owned or not, and it",
-    "          survives a ragdolled rig. Only your screen shows it: other",
-    "          players keep seeing your normal animation.",
-    "",
-    "  Server  Remotes.Character.CharacterTask:FireServer(\"Emote\", id)",
-    "          is what the emote wheel uses. The server only accepts ids",
-    "          equipped in slots 1-6, only while the rig is not ragdolled,",
-    "          and a freshly equipped emote is refused until the round is",
-    "          re-entered. Everyone sees this one, and it changes state.",
-    "",
-    "This hub plays through the local path, because that is the only path",
-    "that lets you try an emote you do not own. Writing a slot goes through",
-    "the game's own Equip remote, and the result is only reported as success",
-    "after the loadout actually changed.",
-    "",
-    "The wheel is fed by a third copy: each character keeps its own emote",
-    "list in DataRegistry \"Emotes\", and the game hands that to the wheel.",
-    "The hub mirrors the slot buffer into it, so G lists the hub's slots,",
-    "and a pick for an id you do not own is played locally instead of sent.",
-    "",
-    "The player list (Tab) draws a tag from the character's DataRegistry",
-    "\"Nametag\", but it only rebuilds on a health or character change. The",
-    "hub paints the chosen nametag into your own row directly, and hides",
-    "the game's tag underneath. Other rows are never touched.",
-    "",
-    "Slots 7-12 exist in the slot table but are locked behind a purchase,",
-    "so only 1-6 are offered here. An id already sitting in another slot is",
-    "rejected by the server, so the hub clears that slot first and says so.",
-    "",
-    "COSMETICS",
-    "",
-    "Cosmetics use a different call: RigService.AddCosmetics(rig, {ids},",
-    "?) clones the cosmetic model straight onto the rig's limbs. It does",
-    "not look at ownership, so the Cosmetics tab dresses you in items you",
-    "do not own. It is client-side, like the emote call: other players see",
-    "your real look.",
-    "",
-    "Unlock-all is visual only, and it is real: the owned list is a",
-    "bitfield in the Inventory store, and the whole menu reads it. The",
-    "Inventory tab rewrites it so every card, the picker and the shop",
-    "treat the registry as yours. Nothing reaches the server, so Equip",
-    "is still refused for an id you do not own and the slot does not",
-    "change. The local visual paths above are what actually dress you.",
-    "",
-    "What actually dresses you: most cosmetic models fit the R6 rig - a",
-    "sample of 40 ids produced visible parts for 30 and cloned nothing for",
-    "10. The 10 are reported as 'no model for this rig type' rather than",
-    "counted as worn. Capes need UpperTorso and do not fit, nametags are",
-    "UI not rig models, lights are weapons. Unusual effects do dress. Worn",
-    "items are tracked per id and removed exactly when you toggle them off",
-    "or press Clear all.",
-}, "\n"))
+Shell.about(T.About, {
+    game = "Evade",
+    tagline = "Emote, loadout and cosmetic changer for Evade.",
+    build = "NSMW hub v1  |  loader build",
+    what = {
+        "Emotes play through the game's local path, including ids you do not own.",
+        "Loadout writes slots 1-6 through the game's own Equip remote and verifies the result.",
+        "Cosmetics clone onto the rig with RigService.AddCosmetics.",
+        "Inventory unlock-all rewrites the local owned bitfield; Restore puts the snapshot back.",
+        "Automation re-applies an emote on a timer, and Movement has the traversal macros.",
+    },
+    notes = {
+        "The visible body is workspace.Rigs[yourName], not Player.Character.",
+        "Local plays are client-side only: other players see your normal animation.",
+        "Server emotes only accept equipped slots 1-6 while the rig is not ragdolled.",
+        "Slots 7-12 are locked behind a purchase, so only 1-6 are offered.",
+        "Cosmetics and unlock-all never change server state.",
+    },
+    controls = "Ctrl+U  window",
+})
 
 ------------------------------------------------------------------
 -- REFRESH
@@ -3297,30 +3246,7 @@ S.moveRefresh = refreshMove
 -- canvas at 0, so anything past the window edge cannot be reached and the
 -- built-in scrollbar does nothing. Point the canvas at the visible tab.
 local function fitBodyScroll()
-    local body = Window.Window.Content.Body
-    local tallest = 0
-    for _, child in ipairs(body:GetChildren()) do
-        if child:IsA("GuiObject") and child.Visible and child.Name ~= "Template" then
-            -- The library's CollapsingHeader frame under-reports its own height:
-            -- the header row plus an open body sits taller than the frame, and
-            -- ClipsDescendants is off so the content still draws. Measuring the
-            -- frame alone therefore cuts the canvas short, which is exactly what
-            -- happened once the macro section landed. Measure the deepest
-            -- visible descendant instead.
-            local h = child.AbsoluteSize.Y
-            local top = child.AbsolutePosition.Y
-            for _, d in ipairs(child:GetDescendants()) do
-                if d:IsA("GuiObject") and d.Visible then
-                    local bottom = d.AbsolutePosition.Y + d.AbsoluteSize.Y - top
-                    if bottom > h then h = bottom end
-                end
-            end
-            if h > tallest then tallest = h end
-        end
-    end
-    if tallest > 0 then
-        body.CanvasSize = UDim2.fromOffset(0, math.ceil(tallest + 12))
-    end
+    Shell.fit(Window)
 end
 S.fitBodyScroll = fitBodyScroll
 
@@ -3392,6 +3318,14 @@ do
     end
 end
 
+Shell.tabs(Window, {
+    { name = "Emotes",     tab = T.Emotes },
+    { name = "Cosmetics",  tab = T.Cos },
+    { name = "Inventory",  tab = T.Inv },
+    { name = "Automation", tab = T.Auto },
+    { name = "Movement",   tab = T.Move },
+    { name = "About",      tab = T.About },
+}, Layout)
 end -- buildUI
 
 buildUI()
@@ -3401,7 +3335,6 @@ BUILDING = false
 -- intended size and open state are forced once the tabs exist.
 S.windowVisible = true
 pcall(function()
-    Window:SetSize(UDim2.fromOffset(680, 560))
     Window:SetOpen(true, true)
     Window:SetVisible(true)
 end)

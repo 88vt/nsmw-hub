@@ -81,6 +81,19 @@ end
 local src, err = fetch("games/" .. place.slug .. ".luau")
 if not src then return die("download failed: " .. tostring(err)) end
 
+-- Shared window/About layout. Optional: a hub run directly still fetches this
+-- itself, and a cached copy from the previous load is fine if this fails.
+do
+    local uiSrc = fetch("ui/init.luau")
+    if uiSrc then
+        local uiChunk = loadstring(uiSrc, "=nsmw-ui")
+        if uiChunk then
+            local okUI, ui = pcall(uiChunk)
+            if okUI and type(ui) == "table" then G.NSMW_UI = ui end
+        end
+    end
+end
+
 local chunk, parseErr = loadstring(src, "=" .. place.slug)
 if not chunk then return die("parse failed: " .. tostring(parseErr)) end
 

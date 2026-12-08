@@ -2854,6 +2854,26 @@ if not ImGui then
 end
 G.ImGui = ImGui
 
+-- Shared window shape and About layout. The loader normally sets this before
+-- running a game file; a direct run fetches it once from the public repo.
+local UI = G.NSMW_UI
+if type(UI) ~= "table" then
+    local okBody, uiBody = pcall(function()
+        return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/init.luau")
+    end)
+    if okBody and type(uiBody) == "string" then
+        local uiChunk = loadstring(uiBody)
+        if uiChunk then
+            local okUI, ui = pcall(uiChunk)
+            if okUI and type(ui) == "table" then UI = ui end
+        end
+    end
+end
+if type(UI) ~= "table" then
+    return "NSMW: ui/init.luau unavailable (load through loader.luau)"
+end
+G.NSMW_UI = UI
+
 -- One window per session. ImGui keeps every created ScreenGui and a Windows
 -- registry, so a reload would otherwise leave the previous window floating on
 -- top of the new one. Removing the tracked window covers the normal case; the
@@ -2888,78 +2908,11 @@ S.notify = function(text, kind)
     if S.flashHud then pcall(S.flashHud, kind) end
 end
 
-local Window = ImGui:CreateWindow({
-    Title = "NSMW",
-    MinSize = Vector2.new(480, 380),
+local Window, Layout = UI.window(ImGui, {
+    game = "Dance Now!",
+    width = 680,
+    height = 560,
 })
-
--- Workaround for a real bug in this library version.
---
--- SetOpen() restores the expanded size from `self.Size`:
---
---     ImGui:Tween(Window, {
---         Size = Open and self.Size or UDim2.fromOffset(WindowAbSize.X, TitleBarSize.Y)
---     })
---
--- but the metatable this library returns is
---
---     __index = function(self, key)
---         local ok, value = pcall(function() return Instance[key] end)
---         return ok and value or Class[key]
---     end
---
--- It prefers the LIVE FRAME property over the config value, so `self.Size` is
--- always the frame's current size. Collapsing shrinks the frame to the 21 px
--- title bar; expanding then "restores" 21 px. The window comes back as a bare
--- title bar with no body, so every tab and button inside it is unreachable and
--- the GUI looks dead until the script is reloaded.
---
--- Patching the config table alone cannot fix this, because the read still hits
--- the frame first. SetOpen has to be replaced, keeping the expanded size in a
--- closure variable instead of on `self`.
-local function makeCollapsible(config)
-    local frame = config.Window
-    local titleBar = frame.Content.TitleBar
-    local body = frame.Content.Body
-    local resize = frame.ResizeGrab
-    local toggleButton = titleBar.Left.Toggle.ToggleButton
-
-    local expandedSize = frame.Size
-
-    config.SetOpen = function(self, open, noAnimation)
-        open = open and true or false
-
-        -- Save before shrinking, so a window the user resized by dragging the
-        -- grip restores to that size and not to the creation default.
-        if not open then expandedSize = frame.Size end
-
-        ImGui:HeaderAnimate(titleBar, true, open, titleBar, toggleButton)
-        ImGui:Tween(resize, {
-            TextTransparency = open and 0.6 or 1,
-            Interactable = open,
-        }, nil, noAnimation)
-        ImGui:Tween(frame, {
-            Size = open and expandedSize or UDim2.fromOffset(frame.AbsoluteSize.X, titleBar.AbsoluteSize.Y),
-        }, nil, noAnimation)
-        ImGui:Tween(body, { Visible = open }, nil, noAnimation)
-
-        self.Open = open
-        return self
-    end
-
-    local originalSetSize = config.SetSize
-    config.SetSize = function(self, newSize)
-        local result = originalSetSize(self, newSize)
-        expandedSize = frame.Size
-        return result
-    end
-
-    return config
-end
-
-Window = makeCollapsible(Window)
-Window:SetSize(UDim2.fromOffset(680, 560))
-Window:SetPosition(UDim2.new(0.5, -340, 0, 56))
 G.Window = Window
 -- Handles are mirrored onto S as well. getgenv() is not guaranteed to be the
 -- same table later in the session, so anything that runs on a timer must not
@@ -2976,7 +2929,15 @@ local T = {
     About = Window:CreateTab({ Name = "About" }),
 }
 
-pcall(function() Window:ShowTab(T.Main) end)
+S.fitBodyScroll = UI.tabs(Window, {
+    { name = "Engine",  tab = T.Main },
+    { name = "Grade",   tab = T.Lock },
+    { name = "Ratings", tab = T.Map },
+    { name = "Input",   tab = T.Auto },
+    { name = "Score",   tab = T.Score },
+    { name = "Info",    tab = T.Info },
+    { name = "About",   tab = T.About },
+}, Layout)
 
 -- `open` defaults to true so the primary group of each tab is visible on load.
 -- Secondary groups pass false and stay collapsed: with seven tabs and a dozen
@@ -3730,42 +3691,24 @@ end })
 ------------------------------------------------------------------------
 -- TAB: ABOUT
 ------------------------------------------------------------------------
-local ab = section(T.About, "NSMW")
-
-textLabel(ab, "NSMW — Dance Now! hub\nby natsyn\n\nAuto play, grade control and timing for the mode\nfamilies reversed on the live client.")
-
-local ab2 = section(T.About, "Community")
-
-textLabel(ab2, "Discord: discord.gg/nsmw")
-
-btn(ab2, "copyInvite", {
-    Text = "Copy Discord Invite",
-    Callback = function()
-        local inv = "discord.gg/nsmw"
-        local ok = pcall(function()
-            if setclipboard then setclipboard(inv) end
-        end)
-        say(ok and ("copied " .. inv) or ("invite: " .. inv), "success")
-    end,
+UI.about(T.About, {
+    game = "Dance Now!",
+    tagline = "Auto play, grade control and timing for the mode families reversed on the live client.",
+    build = "NSMW v5  |  loader build",
+    what = {
+        "Auto play for Classic (4D/8D), One Two Party, Beat Up, Beat Rush, Bubble, Freestyle and Touch.",
+        "Grade lock, random grades and hold bodies are handled per mode.",
+        "Timing is checked against the game's own judge result, not a local guess.",
+        "HUD badge can be hidden without hiding the main window.",
+    },
+    notes = {
+        "Verified: Classic, One Two Party, Beat Up, Beat Rush, Bubble (incl. Medium/Hard sliders), Freestyle and Touch.",
+        "Not reversed yet: Piano, Groove, Karaoke.",
+        "No trade, gifting or other account-state changes.",
+        "Auto play still runs on server timing; a lag spike can cost a grade.",
+    },
+    controls = "Ctrl+U  window    Ctrl+H  HUD    Ctrl+J  reset layout",
 })
-
-btn(ab2, "openDiscord", {
-    Text = "Open Discord",
-    Callback = function()
-        local url = "https://discord.gg/nsmw"
-        local ok = false
-        pcall(function()
-            if setclipboard then setclipboard(url) end
-            ok = true
-        end)
-        say(ok and ("invite copied — open " .. url) or ("open " .. url),
-            ok and "success" or "info")
-    end,
-})
-
-local ab3 = section(T.About, "Coverage")
-
-textLabel(ab3, "Auto play verified:\n  Classic (4D / 8D)\n  One Two Party\n  Beat Up\n  Beat Rush (+ finish rush mash)\n  Bubble\n  Bubble Medium / Hard (sliders)\n  Freestyle 4D / 8D (row pick)\n  Touch (Easy / Normal / Hard)\n    grade lock by aim, random grades,\n    hold bodies re-rolled\n\nNot yet reversed:\n  Piano, Groove, Karaoke")
 
 ------------------------------------------------------------------------
 -- HUD

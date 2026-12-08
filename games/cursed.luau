@@ -1092,6 +1092,26 @@ if type(ImGui) ~= "table" then
 end
 G.ImGui = ImGui
 
+-- Shared window shape and About layout. The loader normally sets this before
+-- running a game file; a direct run fetches it once from the public repo.
+local UI = G.NSMW_UI
+if type(UI) ~= "table" then
+    local okBody, uiBody = pcall(function()
+        return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/init.luau")
+    end)
+    if okBody and type(uiBody) == "string" then
+        local uiChunk = loadstring(uiBody)
+        if uiChunk then
+            local okUI, ui = pcall(uiChunk)
+            if okUI and type(ui) == "table" then UI = ui end
+        end
+    end
+end
+if type(UI) ~= "table" then
+    return "NSMW CURSED: ui/init.luau unavailable (load through loader.luau)"
+end
+G.NSMW_UI = UI
+
 if G.Window and G.Window ~= S.mainWindow then pcall(function() G.Window:Remove() end) end
 for k in pairs(ImGui.Windows or {}) do ImGui.Windows[k] = nil end
 pcall(function()
@@ -1103,46 +1123,11 @@ end)
 
 local BUILDING = true
 
-local function makeCollapsible(config)
-    local frame = config.Window
-    local titleBar = frame.Content.TitleBar
-    local body = frame.Content.Body
-    local resize = frame.ResizeGrab
-    local toggleButton = titleBar.Left.Toggle.ToggleButton
-    local expandedSize = frame.Size
-
-    config.SetOpen = function(self, open, noAnimation)
-        open = open and true or false
-        if not open then expandedSize = frame.Size end
-        ImGui:HeaderAnimate(titleBar, true, open, titleBar, toggleButton)
-        ImGui:Tween(resize, {
-            TextTransparency = open and 0.6 or 1,
-            Interactable = open,
-        }, nil, noAnimation)
-        ImGui:Tween(frame, {
-            Size = open and expandedSize
-                or UDim2.fromOffset(frame.AbsoluteSize.X, titleBar.AbsoluteSize.Y),
-        }, nil, noAnimation)
-        ImGui:Tween(body, { Visible = open }, nil, noAnimation)
-        self.Open = open
-        return self
-    end
-
-    local originalSetSize = config.SetSize
-    config.SetSize = function(self, newSize)
-        local result = originalSetSize(self, newSize)
-        expandedSize = frame.Size
-        return result
-    end
-    return config
-end
-
-local Window = makeCollapsible(ImGui:CreateWindow({
-    Title = "NSMW",
-    MinSize = Vector2.new(480, 380),
-}))
-Window:SetSize(UDim2.fromOffset(680, 560))
-Window:SetPosition(UDim2.fromOffset(60, 56))
+local Window, Layout = UI.window(ImGui, {
+    game = "Cursed Blade",
+    width = 680,
+    height = 560,
+})
 G.Window = Window
 S.mainWindow = Window
 
@@ -1168,8 +1153,6 @@ local T = {
     Use    = Window:CreateTab({ Name = "Use" }),
     About  = Window:CreateTab({ Name = "About" }),
 }
-pcall(function() Window:ShowTab(T.Farm) end)
-
 local function section(tab, title, open)
     return tab:CollapsingHeader({ Title = title, Open = open ~= false })
 end
@@ -1835,15 +1818,24 @@ btn(i1, "rehook", {
 ------------------------------------------------------------------
 -- TAB: ABOUT
 ------------------------------------------------------------------
-local ab = section(T.About, "NSMW · Cursed Blade")
-textLabel(ab,
-    "Autoplay / farm hub for Cursed Blade [ALPHA].\n\n" ..
-    "Farm casts the game's own TrigerSkill at a mob's\n" ..
-    "hitbox, so the player can stand still while the\n" ..
-    "mob takes hits. Per-hit damage is server-side; the\n" ..
-    "speed comes from casting once every frame (~13/s).\n\n" ..
-    "Bosses phase at about 35% HP and are skipped.\n\n" ..
-    "discord.gg/nsmw")
+UI.about(T.About, {
+    game = "Cursed Blade",
+    tagline = "Farm and combat hub for Cursed Blade [ALPHA].",
+    build = "NSMW hub v1  |  loader build",
+    what = {
+        "Farm casts the game's own TrigerSkill at the selected mob hitbox.",
+        "Combat meter reads live DPS, hits and damage taken from the player entity.",
+        "Automation covers reward claims and world-task start/track through GameMgr.",
+        "Character, data and bag views show live state.",
+    },
+    notes = {
+        "Per-hit damage is server-side; no local multiplier.",
+        "One cast per rendered frame sustains about 13 hits/s; batches drop extras.",
+        "Quality-4 bosses go invulnerable around 35% HP and are skipped.",
+        "No trade, gifting or other account-state changes.",
+    },
+    controls = "Ctrl+U  window    Ctrl+H  HUD    Ctrl+J  reset layout",
+})
 
 ------------------------------------------------------------------
 -- HUD
@@ -3931,6 +3923,20 @@ end)
 
 -- BOOT
 ------------------------------------------------------------------
+UI.tabs(Window, {
+    { name = "Farm",       tab = T.Farm },
+    { name = "Loot",       tab = T.Loot },
+    { name = "Gear",       tab = T.Gear },
+    { name = "Quest",      tab = T.Quest },
+    { name = "Combat",     tab = T.Combat },
+    { name = "Character",  tab = T.Char },
+    { name = "Data",       tab = T.Data },
+    { name = "Automation", tab = T.Auto },
+    { name = "Info",       tab = T.Info },
+    { name = "Mail",       tab = T.Mail },
+    { name = "Use",        tab = T.Use },
+    { name = "About",      tab = T.About },
+}, Layout)
 end -- buildUI
 
 buildUI()
