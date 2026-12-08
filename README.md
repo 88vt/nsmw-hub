@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://files.catbox.moe/8pwr0b.png" alt="NSMW banner" width="100%">
+</p>
+
 # NSMW
 
 Loader and hub scripts for a few Roblox games. One entry point, one shared
@@ -54,4 +58,8 @@ entry point.
 
 ## Discord
 
-[discord.gg/nsmw](https://discord.gg/nsmw)
+<p align="center">
+  <a href="https://discord.gg/nsmw">
+    <img src="https://img.shields.io/badge/discord.gg%2Fnsmw-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord">
+  </a>
+</p>
