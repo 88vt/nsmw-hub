@@ -2,16 +2,20 @@
     NSMW loader
     Detects the game, loads games/<slug>.luau, keeps one instance per game.
 
-    One line to change: BASE. Fill it after the first push and the loader is
-    live. Until then, run games/nsmw.luau directly in the executor.
+    Base URL points at the public repo. Add a game by adding its place id to
+    PLACES and dropping games/<slug>.luau next to this file.
 ]]
 
-local BASE = "" -- "https://raw.githubusercontent.com/<user>/<repo>/main/"
+local BASE = "https://raw.githubusercontent.com/88vt/nsmw-hub/main/"
 
 -- Inline on purpose: a separate registry file would cost one more request for
 -- the same table. Add games here.
 local PLACES = {
-    [101348054552567] = { slug = "nsmw", name = "Dance Now!" },
+    [101348054552567] = { slug = "nsmw",   name = "Dance Now!" },
+    [79389059854988]  = { slug = "anime",  name = "My Anime Mine" },
+    [9872472334]      = { slug = "evade",  name = "Evade" },
+    [10324347967]     = { slug = "evade",  name = "Evade (Social Space)" },
+    [76864623342260]  = { slug = "cursed", name = "Cursed Blade" },
 }
 
 local function die(msg)
@@ -19,21 +23,8 @@ local function die(msg)
     return nil
 end
 
--- The hub itself depends on these. Check before downloading so a thin mobile
--- executor fails with a sentence instead of a stack trace mid-match.
-do
-    local missing = {}
-    if type(getgenv) ~= "function" then missing[#missing + 1] = "getgenv" end
-    if type(loadstring) ~= "function" then missing[#missing + 1] = "loadstring" end
-    if type(filtergc) ~= "function" then missing[#missing + 1] = "filtergc" end
-    if type(debug) ~= "table" or type(debug.getupvalues) ~= "function" then
-        missing[#missing + 1] = "debug.getupvalues"
-    end
-    if #missing > 0 then
-        return die("executor missing: " .. table.concat(missing, ", "))
-    end
-end
-
+-- Only what the selected hub actually uses. The thin mobile executors that
+-- miss filtergc still run the three hubs that do not touch it.
 local place = PLACES[game.PlaceId]
 if not place then
     pcall(function()
@@ -46,6 +37,27 @@ if not place then
     return die(("unsupported game %d (%s)"):format(game.PlaceId, tostring(game.Name)))
 end
 
+do
+    local missing = {}
+    local function need(ok, name)
+        if not ok then missing[#missing + 1] = name end
+    end
+    need(type(getgenv) == "function", "getgenv")
+    need(type(loadstring) == "function", "loadstring")
+    need(type(game.HttpGet) == "function", "HttpGet")
+    if place.slug == "nsmw" then
+        need(type(filtergc) == "function", "filtergc")
+        need(type(debug) == "table" and type(debug.getupvalues) == "function",
+            "debug.getupvalues")
+    elseif place.slug == "evade" then
+        need(type(debug) == "table" and type(debug.getupvalue) == "function",
+            "debug.getupvalue")
+    end
+    if #missing > 0 then
+        return die("executor missing: " .. table.concat(missing, ", "))
+    end
+end
+
 local G = getgenv()
 G.__NSMW = G.__NSMW or {}
 
@@ -55,7 +67,7 @@ local prev = G.__NSMW[place.slug]
 if prev and type(prev.unload) == "function" then pcall(prev.unload) end
 
 if BASE == "" or BASE:sub(-1) ~= "/" then
-    return die("BASE is not set — fill it after pushing the repo")
+    return die("invalid BASE — it must end with a slash")
 end
 
 local function fetch(path)
