@@ -12,6 +12,7 @@ local BASE = "https://raw.githubusercontent.com/88vt/nsmw-hub/main/"
 -- the same table. Add games here.
 local PLACES = {
     [101348054552567] = { slug = "dance",  name = "Dance Now!" },
+    [15234596844]     = { slug = "bladeball", name = "Blade Ball" },
     [79389059854988]  = { slug = "anime",  name = "My Anime Mine" },
     [9872472334]      = { slug = "evade",  name = "Evade" },
     [10324347967]     = { slug = "evade",  name = "Evade (Social Space)" },

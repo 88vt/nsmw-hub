@@ -27,6 +27,7 @@ The loader checks `game.PlaceId` first. Anywhere else it sends a notification an
 | Game | Place ID | Extra |
 | :--- | :---: | :--- |
 | [Dance Now!](https://www.roblox.com/games/101348054552567) | `101348054552567` | `filtergc`, `debug.getupvalues` |
+| [Blade Ball](https://www.roblox.com/games/15234596844) | `15234596844` | `VirtualInputManager` |
 | [My Anime Mine](https://www.roblox.com/games/79389059854988) | `79389059854988` | none |
 | [Evade](https://www.roblox.com/games/9872472334) | `9872472334`<br>`10324347967` | `debug.getupvalue` |
 | [Cursed Blade](https://www.roblox.com/games/76864623342260) | `76864623342260` | none |
