@@ -34,6 +34,12 @@
       Cosmetics   a grid of cosmetic and unusual models. Clicking one clones it
                   onto the rig with RigService.AddCosmetics, which ignores
                   ownership. Worn items are tracked and removed exactly.
+      Carry       a grid of every carry animation. A click drives the game's
+                  own carry class on your rig: the carrier pose by default, the
+                  carried pose on request. "Hang the nearest player" is an
+                  option and is local to this screen. The slot the game's own
+                  menu writes is mirrored into the character, so a carry picked
+                  in that menu is what plays when you actually carry someone.
       Inventory   local unlock-all: rewrites the owned bitfield the whole menu
                   reads, so the game's own picker shows the registry as yours.
                   Restore puts the snapshot back. Server state is untouched.
@@ -45,8 +51,15 @@
       not the emote. Only your own screen shows it. The server-gated path is
       offered separately for the six equipped slots, and that one is visible
       to everyone - but it needs a live character and a non-ragdolled rig.
-      Unlock-all is the same idea at menu level: the picker unlocks, an Equip
-      for an id you do not really own is still refused by the server.
+      Unlock-all is the same idea at menu level: the picker unlocks, while the
+      server still drops an equip for an id the account does not own, so the hub
+      writes that one slot locally instead (the Equip intercept). The animation
+      in game is not read from the slot at all, though: the character carries a
+      "CarryItem" term the server writes only when the character is built, so a
+      pick made mid-session keeps playing the old carry. The hub mirrors the
+      slot into that term, locally. Carry previews are local too: the carrier
+      model and any hung player rig exist only on your screen, and Stop rebinds
+      that rig to its own character.
 ]]
 
 local Players          = game:GetService("Players")
@@ -142,6 +155,9 @@ end
 local CharacterService = need(ReplicatedStorage:WaitForChild("Services"):WaitForChild("Asset"):WaitForChild("CharacterService"))
 local EmoteService     = need(ReplicatedStorage:WaitForChild("Services"):WaitForChild("Items"):WaitForChild("EmoteService"))
 local ClientItemService = need(ReplicatedStorage:WaitForChild("Services"):WaitForChild("Items"):WaitForChild("ClientItemService"))
+-- The class that plays carry animations: SetCarry(character, item, silent,
+-- localChar, carriedTag, rig). Same call the game makes when you pick someone up.
+local CarryService     = need(ReplicatedStorage:WaitForChild("Services"):WaitForChild("Items"):WaitForChild("CarryService"))
 local Registry         = need(ReplicatedStorage:WaitForChild("Items"):WaitForChild("Registry"))
 local Inventory        = need(ReplicatedStorage:WaitForChild("Client"):WaitForChild("Services"):WaitForChild("UserData"):WaitForChild("Inventory"))
 local EquipRemote      = ReplicatedStorage:WaitForChild("Shared"):WaitForChild("UserData"):WaitForChild("Remotes"):WaitForChild("Equip")
@@ -227,6 +243,28 @@ S.cosLast     = "-"
 S.cosError    = ""
 S.cosPendingRender = true
 
+-- Carry preview state. Carry animations are not cosmetics: the game plays them
+-- through its carry class, which loads an Animation at Action priority and can
+-- hang a carried player's rig on the carrier model.
+S.carryPage       = 1
+S.carryPageSize   = 48
+S.carrySearch     = ""
+S.carryPendingRender = true
+S.carryList       = nil      -- { {id, name}, ... } sorted by name
+S.carryById       = nil
+S.carryCurrent    = nil      -- CarryService handle of the previewed carry
+S.carryCurrentId  = 0
+S.carryCurrentName = "-"
+S.carryMode       = "carry"  -- "carry" = you carry, "carried" = you are carried
+S.carryPartner    = false    -- hang the nearest player on the carrier model
+S.carryLast       = "-"
+S.carryError      = ""
+S.carrySlotWrote  = nil      -- id the hub wrote into CarryAnimationSlot
+S.carryRegOn      = true     -- mirror the slot into the character's CarryItem
+S.carryRegOrig    = nil      -- CarryItem the server sent, before the hub mirrored
+S.carryRegId      = nil      -- id the character's CarryItem holds now
+S.stopEmoteOnState = true    -- stop a local emote or carry when the state forbids it
+
 ------------------------------------------------------------------
 -- CHARACTER / RIG ACCESS
 ------------------------------------------------------------------
@@ -263,6 +301,38 @@ local function isRagdolled()
     local rig = rigModel()
     if not rig then return false end
     return rig:GetAttribute("RagdollJointed") == true
+end
+
+-- The game's own state table, used to answer "may this character emote right
+-- now". Objects/Game/Character/Animations already keys its transitions off it,
+-- and the emote wheel refuses to fire when CanEmote is false, so reading the
+-- same field keeps the hub in step with the game instead of guessing.
+--
+-- Two knock states are not marked in that table: Downed and Ragdolling carry no
+-- CanEmote field at all. Measured: vanilla ends an emote there because those
+-- states outrank Emoting (priority 100 and 10000 against 5), not because a
+-- field says so, and the "Emote" term is left at 12 while State reads Downed.
+-- A local emote has no term and is not in the state machine's track table, so
+-- it has to be named here.
+local StateInfo = need(ReplicatedStorage:WaitForChild("Objects"):WaitForChild("Game"):WaitForChild("Character"):WaitForChild("Shared"):WaitForChild("StateInfo"))
+
+local NO_EMOTE_STATES = {
+    Downed = true,
+    Ragdolling = true,
+    Carried = true,
+    Stunned = true,
+}
+
+local function stateCanEmote(lc)
+    if not StateInfo or not lc or type(lc.DataRegistry) ~= "table" then return nil end
+    local ok, state = pcall(function() return lc.DataRegistry:Get("State") end)
+    if not ok or type(state) ~= "string" then return nil end
+    local okInfo, info = pcall(function() return StateInfo:GetState(state) end)
+    if not okInfo or type(info) ~= "table" then return nil end
+    if info.CanEmote == false or NO_EMOTE_STATES[state] then
+        return false, state
+    end
+    return true, state
 end
 
 -- Clearing the flag is what the game does on a normal respawn; doing it by
@@ -582,10 +652,10 @@ end
 -- buffer directly gives the same answer without depending on the wrapper.
 --
 -- Writing it is what makes the game's own menu show an item as worn. The
--- server never confirms an equip for an id the account does not own (verified:
--- an owned cosmetic writes through, an unowned one is dropped), but nothing
--- stops the client buffer from carrying it, and every menu in the game reads
--- that buffer.
+-- server drops an equip for an id the account does not own - measured without
+-- the local unlock, the slot reverts to the old value within seconds - so the
+-- client buffer is the only thing holding that value, and every menu in the
+-- game reads it.
 local EquippedCodec = nil
 do
     local m = ReplicatedStorage:FindFirstChild("Shared")
@@ -768,6 +838,58 @@ function emoteRegSync()
     end
     if same then return end
     pcall(function() lc.DataRegistry:Set("Emotes", new) end)
+end
+
+-- The carry animation in game is not read from the loadout slot. When the
+-- server raises the "Carrying" term, Objects/Game/Character/Animations reads
+-- DataRegistry "CarryItem" and hands that id to CarryService, so that term is
+-- what decides the animation. It is written once, when the character is built:
+-- measured on a live character, Loadout.Equip("CarryAnimationSlot", 103) left
+-- the slot on 103 for eight seconds while CarryItem stayed on 1527 and the
+-- carry kept loading 1527's AnimationId. A pick made in the game's own menu
+-- therefore changed the menu and nothing else, until the character rebuilt.
+--
+-- Mirror the slot into that term, exactly like emoteRegSync mirrors the emote
+-- slots into "Emotes". CarryItem is a term with ClientSendable = false, so the
+-- write never leaves the client, and no other player sees anything different.
+function carryRegSync()
+    if not S.carryRegOn then return false end
+    local lc = localChar()
+    if not lc or type(lc.DataRegistry) ~= "table" then return false end
+
+    local id = slotValue("CarryAnimationSlot")
+    if not id or id == 0 then return false end
+
+    -- Only ids the game has a carry track for: anything else would leave the
+    -- carry class loading a missing animation.
+    local okEntry, entry = pcall(function() return itemTable()[id] end)
+    if not okEntry or type(entry) ~= "table" or not hasCategory(entry, "CarryAnimations") then
+        return false
+    end
+
+    local okCur, cur = pcall(function() return lc.DataRegistry:Get("CarryItem") end)
+    if not okCur then return false end
+    if S.carryRegOrig == nil then S.carryRegOrig = tonumber(cur) or false end
+    if tonumber(cur) == id then
+        S.carryRegId = id
+        return false
+    end
+
+    pcall(function() lc.DataRegistry:Set("CarryItem", id) end)
+    S.carryRegId = id
+    return true
+end
+
+-- Hand the character's own term back to the value the server sent.
+function carryRegRestore()
+    local orig = S.carryRegOrig
+    S.carryRegOrig = nil
+    S.carryRegId = nil
+    if orig == nil or orig == false then return false, "nothing to restore" end
+    local lc = localChar()
+    if not lc or type(lc.DataRegistry) ~= "table" then return false, "no character" end
+    pcall(function() lc.DataRegistry:Set("CarryItem", orig) end)
+    return true, "character carry restored"
 end
 
 -- Skins are per item, not a loadout slot: the store keeps an `Attributes` table
@@ -1555,6 +1677,70 @@ function stopEmote()
     return true
 end
 
+-- The hub's poses are nobody else's. The game only cleans up what it owns: the
+-- "Emote" term handler deactivates character.Emote, the "Carrying" handler owns
+-- character.Carry, and the state machine stops tracks listed in
+-- Animations.Animations. A handle built by the hub sits in none of those places,
+-- so a knock left it playing at full weight (measured: State=Downed, weight
+-- still 1.00), and a carry left its cloned model hanging on the rig.
+--
+-- Mirror the game's own rule instead: when the state forbids emoting, stop the
+-- pose - whichever of the two it is. CanEmote is the field the emote wheel
+-- refuses on, and the knock states are named next to it: measured, Downed and
+-- Ragdolling carry no CanEmote at all, and vanilla ends an emote there by
+-- outranking it (Downed priority 100, Ragdolling 10000, Emoting 5) rather than
+-- by a field. The "Emote" term is not cleared either - it was still 12 while
+-- State was Downed - so priority is the whole mechanism.
+--
+-- A carry costs more than a pose when it is left behind: the Action4 track wins
+-- over the Downed animation, and CarryModel keeps sitting on the rig. Stop both
+-- through their own teardown so the model and any hung player rig go with them.
+
+-- A respawn builds a new model and drops the old one. The hub's handles keep
+-- pointing at the old rig, and their tracks still report IsPlaying on a model
+-- that is no longer in workspace (measured after a rebuild:
+-- sameModel=false, handleInWorkspace=false, IsPlaying=true, weight 1.00). The
+-- state check cannot catch that: it reads the *new* character, which is idle.
+-- A dead handle is a bug rather than a preference, so this ignores the checkbox.
+function pruneStalePose()
+    local lc = localChar()
+    if not lc then return false end
+    local did = false
+    if S.current and S.current.Character and S.current.Character ~= lc.Model then
+        pcall(function() S.current:Deactivate() end)
+        S.current = nil
+        S.currentId = 0
+        S.currentName = "-"
+        did = true
+    end
+    if S.carryCurrent and S.carryCurrent.Character and S.carryCurrent.Character ~= lc.Model then
+        stopCarry()
+        did = true
+    end
+    if did then say("pose dropped (character rebuilt)", "info") end
+    return did
+end
+
+function poseStateWatch()
+    if not S.stopEmoteOnState then return false end
+    if not S.current and not S.carryCurrent then return false end
+    local lc = localChar()
+    if not lc then return false end
+    local can, state = stateCanEmote(lc)
+    if can ~= false then return false end
+    local did = false
+    if S.carryCurrent then
+        stopCarry()
+        did = true
+    end
+    if S.current then
+        stopEmote()
+        did = true
+    end
+    if did then say("pose stopped (" .. tostring(state) .. ")", "info") end
+    return did, state
+end
+
 -- Plays an emote through the same call the game itself uses. Success is only
 -- reported when a new animation track actually appeared on the rig, so a
 -- silently refused emote can never be counted as a play.
@@ -1583,7 +1769,16 @@ function playEmote(id, quiet)
         if isRagdolled() then return false, "rig is ragdolled" end
     end
 
+    -- The wheel refuses here for the same reason: a state that forbids emoting
+    -- (Downed, Ragdolling, Carried, Seated, Climbing...) does not take one.
+    local canEmote, state = stateCanEmote(lc)
+    if canEmote == false then
+        return false, "cannot emote while " .. tostring(state)
+    end
+
     stopEmote()
+    -- A carry pose owns the same Action4 layer, so an emote replaces it.
+    if S.carryCurrent and stopCarry then pcall(stopCarry) end
     task.wait(0.12)
 
     local before = trackSnapshot(an)
@@ -1623,6 +1818,190 @@ function playEmote(id, quiet)
     S.lastError = ""
     if not quiet then say("playing " .. S.currentName) end
     return true, S.currentName
+end
+
+------------------------------------------------------------------
+-- CARRY
+------------------------------------------------------------------
+-- Carry animations are played by the game's own carry class:
+--   CarryService:SetCarry(character, item, silent, localChar, carriedTag, rig)
+-- It loads the item's Carry track (priority Action4, looped) and, when a
+-- carried tag is given, clones the carrier model and hangs that player's rig on
+-- it. With carriedTag == nil the class plays the "Carried" side instead, which
+-- is the pose of the person being picked up.
+--
+-- The rig must be looked up by Tag here, not by name: workspace.Rigs keeps a
+-- parked build copy per player under the same name, and the carry class itself
+-- matches rigs through the Tag attribute.
+local function carryItems()
+    if S.carryList then return S.carryList, S.carryById end
+    local list, byId = {}, {}
+    for id, entry in pairs(itemTable()) do
+        if hasCategory(entry, "CarryAnimations") then
+            local name = tostring(entry.Name or id)
+            if ClientItemService then
+                local ok, item = pcall(function() return ClientItemService:GetItemFromID(id) end)
+                if ok and item then
+                    local ok2, nm = pcall(function() return item.Name end)
+                    if ok2 and type(nm) == "string" and nm ~= "" then name = nm end
+                end
+            end
+            list[#list + 1] = { id = id, name = name }
+            byId[id] = list[#list]
+        end
+    end
+    table.sort(list, function(a, b) return a.name:lower() < b.name:lower() end)
+    S.carryList, S.carryById = list, byId
+    return list, byId
+end
+
+local function carryRig()
+    local rigs = workspace:FindFirstChild("Rigs")
+    if not rigs then return nil end
+    local lc = localChar()
+    local tag = lc and lc.Tag
+    if tag ~= nil then
+        for _, d in ipairs(rigs:GetChildren()) do
+            if d:IsA("Model") and d:GetAttribute("Tag") == tag then return d end
+        end
+    end
+    for _, d in ipairs(rigs:GetChildren()) do
+        if d:IsA("Model") and d.Name == LP.Name then return d end
+    end
+    return nil
+end
+
+-- Tag of the body to hang on the carrier model. 0 matches no player, so the
+-- pose still plays and nothing else on the map is touched. That is the default.
+local function carryTargetTag()
+    if not S.carryPartner then return 0 end
+    local lc = localChar()
+    local players = workspace:FindFirstChild("Players")
+    if not lc or not players or not lc.Model then return 0 end
+    local myTag = lc.Tag
+    local okPivot, myPos = pcall(function() return lc.Model:GetPivot().Position end)
+    if not okPivot then return 0 end
+    local bestTag, bestDist = 0, nil
+    for _, d in ipairs(players:GetChildren()) do
+        local tag = d:GetAttribute("Tag")
+        if tag ~= nil and tag ~= myTag and tag ~= 0 then
+            local ok, pos = pcall(function() return d:GetPivot().Position end)
+            if ok then
+                local dist = (pos - myPos).Magnitude
+                if not bestDist or dist < bestDist then bestTag, bestDist = tag, dist end
+            end
+        end
+    end
+    return bestTag
+end
+
+function stopCarry()
+    local h = S.carryCurrent
+    S.carryCurrent = nil
+    S.carryCurrentId = 0
+    S.carryCurrentName = "-"
+    if h then pcall(function() h:Deactivate() end) end
+    return true
+end
+
+-- Like playEmote: the call returning is not success. The carry class defers the
+-- actual load until the item's content has arrived, so this waits for the track
+-- to reach full weight (or for the carrier model to be built) before reporting.
+function playCarry(id, quiet)
+    id = tonumber(id)
+    if not id then return false, "bad id" end
+    local lc = localChar()
+    if not lc then return false, "no character (join a round)" end
+    local rig = carryRig()
+    if not rig then return false, "no rig" end
+    if not CarryService then return false, "carry service missing" end
+    if not ClientItemService then return false, "item service missing" end
+
+    local okItem, item = pcall(function() return ClientItemService:GetItemFromID(id) end)
+    if not okItem or not item then return false, "no carry module for " .. tostring(id) end
+
+    if isRagdolled() then
+        if S.autoFixRag then
+            clearRagdoll()
+            task.wait(0.35)
+        end
+        if isRagdolled() then return false, "rig is ragdolled" end
+    end
+
+    -- Only one Action4 pose can own the rig, so an emote and a carry cannot
+    -- share it. Starting a carry stops the emote first, and the reverse is done
+    -- in playEmote's caller through stopCarry.
+    pcall(stopEmote)
+    stopCarry()
+    task.wait(0.12)
+
+    -- `and/or` cannot carry nil, so the carried side is picked explicitly:
+    -- nil is what tells the carry class to play the "Carried" animation.
+    local mode
+    if S.carryMode == "carried" then
+        mode = nil
+    else
+        mode = carryTargetTag()
+    end
+    local okCall, handle = pcall(function()
+        return CarryService:SetCarry(lc.Model, item, false, lc, mode, rig)
+    end)
+    if not okCall then
+        S.carryError = tostring(handle)
+        return false, "SetCarry failed: " .. tostring(handle)
+    end
+
+    local want = (mode == nil) and "Carried" or "Carry"
+    local appeared = false
+    for _ = 1, 70 do
+        task.wait(0.1)
+        if type(handle) == "table" then
+            local track = handle.Animations and handle.Animations[want]
+            if track and (track.WeightCurrent or 0) > 0.5 then appeared = true break end
+            if want == "Carry" and handle.CarryModel then appeared = true break end
+        end
+    end
+
+    if not appeared then
+        pcall(function() if type(handle) == "table" then handle:Deactivate() end end)
+        S.carryError = "no carry animation appeared"
+        return false, "no carry animation appeared"
+    end
+
+    S.carryCurrent = handle
+    S.carryCurrentId = id
+    local _, byId = carryItems()
+    local entry = byId and byId[id]
+    S.carryCurrentName = (type(entry) == "table" and entry.name) or tostring(id)
+    S.carryLast = S.carryCurrentName
+    S.carryError = ""
+    if not quiet then say("carry " .. S.carryCurrentName) end
+    return true, S.carryCurrentName
+end
+
+-- The loadout slot the game's own menu reads. writeSlot only touches the local
+-- equipped buffer, exactly like the cosmetic slots, so the server is not told.
+-- The character's own CarryItem is mirrored too, because that term is what the
+-- carry actually plays (see carryRegSync).
+function setCarrySlot(id)
+    id = tonumber(id)
+    if not id then return false, "bad id" end
+    if not writeSlot("CarryAnimationSlot", id) then return false, "slot write failed" end
+    S.carrySlotWrote = id
+    local mirrored = carryRegSync()
+    return true, "CarryAnimationSlot set" .. (mirrored and " + carry mirrored" or "")
+end
+
+function restoreCarrySlot()
+    -- restoreSlot works for any writeSlot origin, so this also undoes a pick
+    -- made in the game's own menu while the local unlock was on.
+    local ok = restoreSlot("CarryAnimationSlot")
+    if not ok then return false, "nothing to restore" end
+    S.carrySlotWrote = nil
+    -- The character term only goes back when the hub was the one that changed
+    -- it, so a menu pick made outside the hub is left alone.
+    local back = select(1, carryRegRestore())
+    return true, "slot restored" .. (back and " + carry restored" or "")
 end
 
 ------------------------------------------------------------------
@@ -1759,6 +2138,7 @@ local filtered = nil
 local function buildUI()
 
 T.Emotes = Window:CreateTab({ Name = "Emotes" })
+T.Carry  = Window:CreateTab({ Name = "Carry" })
 T.Cos    = Window:CreateTab({ Name = "Cosmetics" })
 T.Inv    = Window:CreateTab({ Name = "Inventory" })
 T.Auto   = Window:CreateTab({ Name = "Automation" })
@@ -2028,6 +2408,17 @@ local ownedCb = chk(filterBox, {
 })
 UI.ownedCb = ownedCb
 
+-- A local pose outlives the things that end a vanilla one: getting knocked,
+-- ragdolled, picked up or climbing. This stops it on the game's own rule, for
+-- emotes and carry previews alike.
+chk(filterBox, {
+    Label = "Stop the local emote/carry when the game state forbids it (knock, ragdoll, carried)",
+    Value = true,
+    Callback = function(_, v)
+        S.stopEmoteOnState = v
+    end,
+})
+
 local gridSection = section(T.Emotes, "Emotes", true)
 local pagerRow = hbox(gridSection, 26, 6)
 btnIn(pagerRow, T.Emotes, {
@@ -2130,6 +2521,223 @@ local function renderGrid()
     end
     setPage(string.format("page %d / %d   %d emotes", S.page, pages, total))
     S.pendingRender = false
+end
+
+------------------------------------------------------------------
+-- TAB: CARRY
+------------------------------------------------------------------
+T.Carry:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Carry" })
+local _, setCarryStatus = textLabel(T.Carry, "waiting for a round")
+local _, setCarryHint = textLabel(T.Carry, "-")
+
+local carryCtl = hbox(section(T.Carry, "Controls"), 26, 6)
+local carryCarrierBtn = btnIn(carryCtl, T.Carry, {
+    Text = "Carry pose",
+    Size = UDim2.fromOffset(88, 26),
+    LayoutOrder = 1,
+    Callback = function()
+        S.carryMode = "carry"
+        S.refreshSoon()
+    end,
+})
+local carryCarriedBtn = btnIn(carryCtl, T.Carry, {
+    Text = "Carried pose",
+    Size = UDim2.fromOffset(96, 26),
+    LayoutOrder = 2,
+    Callback = function()
+        S.carryMode = "carried"
+        S.refreshSoon()
+    end,
+})
+btnIn(carryCtl, T.Carry, {
+    Text = "Stop",
+    Size = UDim2.fromOffset(64, 26),
+    LayoutOrder = 3,
+    Callback = function()
+        stopCarry()
+        S.refreshSoon()
+    end,
+})
+btnIn(carryCtl, T.Carry, {
+    Text = "Re-apply",
+    Size = UDim2.fromOffset(84, 26),
+    LayoutOrder = 4,
+    Callback = function()
+        if S.carryCurrentId == 0 then return end
+        playCarry(S.carryCurrentId)
+        S.refreshSoon()
+    end,
+})
+btnIn(carryCtl, T.Carry, {
+    Text = "Set slot",
+    Size = UDim2.fromOffset(78, 26),
+    LayoutOrder = 5,
+    Callback = function()
+        if S.carryCurrentId == 0 then return end
+        local ok, why = setCarrySlot(S.carryCurrentId)
+        say("carry slot: " .. tostring(why), ok and "info" or "warn")
+        S.refreshSoon()
+    end,
+})
+btnIn(carryCtl, T.Carry, {
+    Text = "Restore slot",
+    Size = UDim2.fromOffset(96, 26),
+    LayoutOrder = 6,
+    Callback = function()
+        local ok, why = restoreCarrySlot()
+        say("carry slot: " .. tostring(why), ok and "info" or "warn")
+        S.refreshSoon()
+    end,
+})
+
+local carryOpt = section(T.Carry, "Options", true)
+chk(carryOpt, {
+    Label = "Hang the nearest player on the carrier model (their rig snaps back on Stop)",
+    Value = false,
+    Callback = function(_, v)
+        S.carryPartner = v
+    end,
+})
+-- The one thing that makes a carry picked in the game's own menu actually show
+-- up in game: the character's CarryItem term, not the loadout slot, decides the
+-- animation (see carryRegSync).
+chk(carryOpt, {
+    Label = "Apply the carry picked in the game's own menu (mirrors it onto your character)",
+    Value = true,
+    Callback = function(_, v)
+        S.carryRegOn = v
+        if not v then
+            pcall(carryRegRestore)
+        else
+            pcall(carryRegSync)
+        end
+        S.refreshSoon()
+    end,
+})
+
+-- One row inside the section, not a widget parented straight to the tab: a
+-- widget built against a section proxy lands beside the header and leaves it
+-- empty (that is how the Filter box on Cosmetics looks).
+local carryFilter = section(T.Carry, "Filter")
+local carryFilterRow = hbox(carryFilter, 30, 6)
+local carryBox = inputIn(carryFilterRow, T.Carry, {
+    PlaceHolder = "search a carry animation",
+    Value = "",
+    Size = UDim2.fromOffset(300, 28),
+    Callback = function(_, v)
+        if BUILDING then return end
+        S.carrySearch = tostring(v or "")
+        S.carryPage = 1
+        S.carryPendingRender = true
+    end,
+})
+pcall(function()
+    local lbl = carryBox and carryBox:FindFirstChild("Label")
+    if lbl then
+        lbl.Visible = false
+        lbl.Size = UDim2.new(0, 0, 0, 0)
+    end
+end)
+btnIn(carryFilterRow, T.Carry, {
+    Text = "Refresh list",
+    Size = UDim2.fromOffset(110, 26),
+    LayoutOrder = 2,
+    Callback = function()
+        S.carryList, S.carryById = nil, nil
+        S.carryPendingRender = true
+        S.refreshSoon()
+    end,
+})
+
+local carryGridSection = section(T.Carry, "Carry animations", true)
+local carryPager = hbox(carryGridSection, 26, 6)
+btnIn(carryPager, T.Carry, {
+    Text = "< Prev",
+    Size = UDim2.fromOffset(70, 26),
+    LayoutOrder = 1,
+    Callback = function()
+        if S.carryPage > 1 then S.carryPage = S.carryPage - 1 end
+        S.carryPendingRender = true
+        S.refreshSoon()
+    end,
+})
+btnIn(carryPager, T.Carry, {
+    Text = "Next >",
+    Size = UDim2.fromOffset(70, 26),
+    LayoutOrder = 2,
+    Callback = function()
+        S.carryPage = S.carryPage + 1
+        S.carryPendingRender = true
+        S.refreshSoon()
+    end,
+})
+local carryPageLbl, setCarryPage = textLabelIn(carryPager, T.Carry, "page 1")
+order(carryPageLbl, 3)
+
+local carryHost = Instance.new("Frame")
+carryHost.Name = "CarryGrid"
+carryHost.BackgroundTransparency = 1
+carryHost.Size = UDim2.new(1, 0, 0, 0)
+carryHost.AutomaticSize = Enum.AutomaticSize.Y
+carryHost.Parent = rawContainer(carryGridSection)
+
+local carryGrid = Instance.new("UIGridLayout")
+carryGrid.CellSize = UDim2.fromOffset(150, 26)
+carryGrid.CellPadding = UDim2.fromOffset(6, 6)
+carryGrid.SortOrder = Enum.SortOrder.LayoutOrder
+carryGrid.Parent = carryHost
+
+S.carryHost = carryHost
+
+local carryRendered = {}
+local function clearCarryGrid()
+    for _, b in ipairs(carryRendered) do
+        pcall(function() b:Destroy() end)
+    end
+    carryRendered = {}
+end
+
+local function carryFiltered()
+    local list = carryItems()
+    local q = S.carrySearch:lower()
+    local out = {}
+    for _, e in ipairs(list) do
+        if q == "" or e.name:lower():find(q, 1, true) then out[#out + 1] = e end
+    end
+    return out
+end
+
+local function renderCarryGrid()
+    clearCarryGrid()
+    local list = carryFiltered()
+    local total = #list
+    local pages = math.max(1, math.ceil(total / S.carryPageSize))
+    if S.carryPage > pages then S.carryPage = pages end
+    if S.carryPage < 1 then S.carryPage = 1 end
+    local first = (S.carryPage - 1) * S.carryPageSize + 1
+    local last = math.min(total, first + S.carryPageSize - 1)
+    for i = first, last do
+        local e = list[i]
+        local b = btnIn(carryHost, T.Carry, {
+            Text = e.name,
+            Size = UDim2.fromOffset(150, 26),
+            LayoutOrder = i,
+            Callback = function()
+                local ok, why = playCarry(e.id)
+                if not ok then
+                    S.carryError = why
+                    say("carry " .. e.name .. ": " .. tostring(why), "warn")
+                end
+                S.refreshSoon()
+            end,
+        })
+        if b then
+            b.Parent = carryHost
+            carryRendered[#carryRendered + 1] = b
+        end
+    end
+    setCarryPage(string.format("page %d / %d   %d carries", S.carryPage, pages, total))
+    S.carryPendingRender = false
 end
 
 ------------------------------------------------------------------
@@ -3014,6 +3622,7 @@ Shell.about(T.About, {
     build = "NSMW hub v1  |  loader build",
     what = {
         "Emotes play through the game's local path, including ids you do not own.",
+        "Carry previews drive the game's own carry class: carrier or carried pose, with an optional player hung on the carrier model.",
         "Loadout writes slots 1-6 through the game's own Equip remote and verifies the result.",
         "Cosmetics clone onto the rig with RigService.AddCosmetics.",
         "Inventory unlock-all rewrites the local owned bitfield; Restore puts the snapshot back.",
@@ -3025,6 +3634,9 @@ Shell.about(T.About, {
         "Server emotes only accept equipped slots 1-6 while the rig is not ragdolled.",
         "Slots 7-12 are locked behind a purchase, so only 1-6 are offered.",
         "Cosmetics and unlock-all never change server state.",
+        "Carry is local too: a hung player's rig is bound on your screen and snaps back on Stop.",
+        "A carry picked in the game's own menu only shows up once the hub mirrors it onto your character; the slot alone is not what the game plays.",
+        "A local emote ends on the game's own states (knock, ragdoll, carried); the game itself never stops a handle it did not create.",
     },
     controls = "Ctrl+U  window",
 })
@@ -3159,6 +3771,43 @@ local function refreshCos()
     renderWorn()
 end
 
+local function refreshCarry()
+    local list = S.carryList or carryItems()
+    local rig = carryRig()
+    setCarryStatus(string.format(
+        "in round %s   rig %s   %s   playing %s",
+        localChar() and "yes" or "no",
+        rig and "yes" or "no",
+        (S.carryMode == "carried") and "carried pose" or "carry pose",
+        S.carryCurrentName
+    ))
+    local lc = localChar()
+    local charId = "-"
+    if lc and type(lc.DataRegistry) == "table" then
+        local okC, v = pcall(function() return lc.DataRegistry:Get("CarryItem") end)
+        if okC and v ~= nil then charId = tostring(v) end
+    end
+    setCarryHint(string.format(
+        "%d carries   %s   char %s   %s",
+        #list,
+        S.carrySlotWrote and ("slot " .. tostring(S.carrySlotWrote)) or "slot untouched",
+        charId,
+        S.carryError ~= "" and ("last error: " .. S.carryError) or "click a carry to play it"
+    ))
+    if carryCarrierBtn then
+        pcall(function()
+            carryCarrierBtn.TextColor3 = (S.carryMode == "carry")
+                and Color3.fromRGB(140, 240, 170) or Color3.fromRGB(235, 235, 235)
+        end)
+    end
+    if carryCarriedBtn then
+        pcall(function()
+            carryCarriedBtn.TextColor3 = (S.carryMode == "carried")
+                and Color3.fromRGB(140, 240, 170) or Color3.fromRGB(235, 235, 235)
+        end)
+    end
+end
+
 local function refreshInv()
     local live = 0
     if Inventory then
@@ -3254,11 +3903,14 @@ local function refreshAll()
     pcall(refreshStatus)
     pcall(refreshSlots)
     pcall(refreshAuto)
+    pcall(carryRegSync)
+    pcall(refreshCarry)
     pcall(refreshCos)
     pcall(refreshInv)
     pcall(refreshMove)
     pcall(refreshMacro)
     if S.pendingRender then pcall(renderGrid) end
+    if S.carryPendingRender then pcall(renderCarryGrid) end
     if S.cosPendingRender then pcall(renderCosGrid) end
     pcall(fitBodyScroll)
 end
@@ -3320,6 +3972,7 @@ end
 
 Shell.tabs(Window, {
     { name = "Emotes",     tab = T.Emotes },
+    { name = "Carry",      tab = T.Carry },
     { name = "Cosmetics",  tab = T.Cos },
     { name = "Inventory",  tab = T.Inv },
     { name = "Automation", tab = T.Auto },
@@ -3367,6 +4020,9 @@ S.teardown = function()
     S.dead = true
     pcall(function() if S.macroStop then S.macroStop("reload") end end)
     pcall(stopEmote)
+    pcall(stopCarry)
+    pcall(restoreCarrySlot)
+    pcall(carryRegRestore)
     pcall(cosClearAll)
     -- Hand the real owned list and the real slots back before the new
     -- generation starts, so a reload never snapshots a spoofed buffer as
@@ -3414,7 +4070,11 @@ end))
 loop(function()
     while alive() do
         task.wait(0.25)
-        if alive() then pcall(S.refreshAll) end
+        if alive() then
+            pcall(pruneStalePose)
+            pcall(poseStateWatch)
+            pcall(S.refreshAll)
+        end
     end
 end)
 
@@ -3496,6 +4156,8 @@ S.api = {
     writeSlot = writeSlot,
     equipWatch = equipWatch,
     equipRestore = equipRestore,
+    unlockAll = invUnlockAll,
+    unlockRestore = invRestore,
     skinSet = skinWrite,
     skinValue = skinValue,
     skinRestore = skinRestore,
@@ -3505,6 +4167,17 @@ S.api = {
     cosToggle = cosToggle,
     cosApply = cosApply,
     playEmote = playEmote,
+    emoteStateWatch = poseStateWatch,
+    poseStateWatch = poseStateWatch,
+    pruneStalePose = pruneStalePose,
+    stateCanEmote = stateCanEmote,
+    playCarry = playCarry,
+    stopCarry = stopCarry,
+    carrySetSlot = setCarrySlot,
+    carryRestoreSlot = restoreCarrySlot,
+    carryMirror = carryRegSync,
+    carryMirrorRestore = carryRegRestore,
+    carryList = function() return carryItems() end,
     moveRefresh = function() return S.moveRefresh(true) end,
 }
 
