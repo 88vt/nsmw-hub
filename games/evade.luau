@@ -2,60 +2,19 @@
     NSMW · EVADE  —  emote changer
     gameId 3647333358   placeId 9872472334 (also Social Space 10324347967)
 
-    WHAT IS PROVEN ON THE LIVE CLIENT (see the About tab for the short version)
-
-      THE VISIBLE BODY IS NOT Player.Character
-        Player.Character is a two-part physics proxy (HumanoidRootPart +
-        Right Leg). The body that renders is workspace.Rigs[playerName], a
-        Model with its own Humanoid and Animator. Every animation read in
-        this hub comes from that rig, never from Player.Character.
-
-      THE SERVER EMOTE PATH IS GATED
-        Remotes.Character.CharacterTask:FireServer("Emote", id) does play a
-        real animation, but only for emotes that are equipped in the loadout
-        and only while the rig is not ragdolled. Owned-but-unequipped ids are
-        silently dropped by the server, and a freshly equipped emote is not
-        accepted until the round is re-entered.
-
-      THE LOCAL PATH IS NOT GATED
-        Services.Items.EmoteService:SetEmote(model, item, false, localChar,
-        nil, rig) is the same call the game itself makes. It builds the emote
-        rig, plays the track and returns a handle with :Deactivate(). It
-        works for ANY emote in the registry - including ones this account does
-        not own - and it survives a ragdolled rig.
-
-    WHAT THIS HUB DOES
-      Emotes      a grid of every emote in the registry. Clicking one plays it
-                  on your own rig through the local path. The server is never
-                  told anything, so nothing here changes account state.
-      Loadout     pick a slot (1-6) and click an emote to write it into that
-                  slot through the game's own Equip remote, then verify the
-                  loadout actually changed before reporting success.
-      Cosmetics   a grid of cosmetic and unusual models. Clicking one clones it
-                  onto the rig with RigService.AddCosmetics, which ignores
-                  ownership. Worn items are tracked and removed exactly.
-      Inventory   local unlock-all: rewrites the owned bitfield the whole menu
-                  reads, so the game's own picker shows the registry as yours.
-                  Restore puts the snapshot back. Server state is untouched.
-      Automation  re-apply an emote on a timer while you stand still, and
-                  clear the ragdoll flag so an emote is never refused.
-
-    HONEST LIMITS
-      The local path is visual only: other players see your normal animation,
-      not the emote. Only your own screen shows it. The server-gated path is
-      offered separately for the six equipped slots, and that one is visible
-      to everyone - but it needs a live character and a non-ragdolled rig.
-      Unlock-all is the same idea at menu level: the picker unlocks, an Equip
-      for an id you do not really own is still refused by the server.
+    The body that renders is workspace.Rigs[playerName]; Player.Character is
+    only a two-part physics proxy. All animation reads come from the rig.
+    Remotes.Character.CharacterTask:FireServer("Emote", id) is server-gated:
+    equipped emotes only, and only on a rig that is not ragdolled. The local
+    EmoteService:SetEmote call is not gated (any registry emote, owned or not)
+    but only your own screen shows it.
 ]]
 
 local Players          = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
--- Executor autoexec can land before the client has a LocalPlayer (the autoexec
--- warning "attempt to index nil with 'FindFirstChildOfClass'" came from exactly
--- that). Wait briefly instead of dying on the first line that touches it.
+-- Autoexec can land before the client has a LocalPlayer; wait instead of dying.
 local LP = Players.LocalPlayer
 if not LP then
     local deadline = os.clock() + 30
@@ -67,8 +26,8 @@ end
 if not LP then return "NSMW EVADE: no LocalPlayer" end
 local G = getgenv()
 
--- One hub per client: a reload retires the previous generation before the new
--- one installs anything, so loops and the ScreenGui can never stack.
+-- A reload tears the previous generation down first, so loops and the
+-- ScreenGui never stack.
 local S = {}
 S.gen = ((G.NSMW_EVADE and G.NSMW_EVADE.gen) or 0) + 1
 S.conns = {}
@@ -100,21 +59,15 @@ local function alive()
     return not S.dead and S.gen == MYGEN
 end
 
-------------------------------------------------------------------
--- MODULES  (all optional: a game update must not kill the hub)
-------------------------------------------------------------------
+-- Modules (all optional: a game update must not kill the hub)
 local function need(path)
     local ok, m = pcall(function() return require(path) end)
     if ok and m ~= nil then return m end
-    return nil
 end
 
--- Requiring any of these caches the module in the DataModel. Registry walks
--- ReplicatedStorage.Items exactly once, at require time, and Inventory pulls it
--- in; on a fresh join the folder is still streaming, so an early require freezes
--- the whole session - for the game's menus too - on a partial table (415 of
--- 1690 items in testing). Wait for the folder to settle first. If the hub is
--- injected into a loaded game this costs nothing.
+-- Requiring Registry walks ReplicatedStorage.Items once and caches the result.
+-- On a fresh join the folder is still streaming, so an early require freezes
+-- the session on a partial table: wait for the folder to settle first.
 do
     local items = ReplicatedStorage:WaitForChild("Items", 30)
     local deadline = os.clock() + 90
@@ -142,20 +95,21 @@ end
 local CharacterService = need(ReplicatedStorage:WaitForChild("Services"):WaitForChild("Asset"):WaitForChild("CharacterService"))
 local EmoteService     = need(ReplicatedStorage:WaitForChild("Services"):WaitForChild("Items"):WaitForChild("EmoteService"))
 local ClientItemService = need(ReplicatedStorage:WaitForChild("Services"):WaitForChild("Items"):WaitForChild("ClientItemService"))
+local CarryService     = need(ReplicatedStorage:WaitForChild("Services"):WaitForChild("Items"):WaitForChild("CarryService"))
 local Registry         = need(ReplicatedStorage:WaitForChild("Items"):WaitForChild("Registry"))
 local Inventory        = need(ReplicatedStorage:WaitForChild("Client"):WaitForChild("Services"):WaitForChild("UserData"):WaitForChild("Inventory"))
 local EquipRemote      = ReplicatedStorage:WaitForChild("Shared"):WaitForChild("UserData"):WaitForChild("Remotes"):WaitForChild("Equip")
 local SetSkinRemote    = ReplicatedStorage:WaitForChild("Shared"):WaitForChild("UserData"):WaitForChild("Remotes"):WaitForChild("SetSkin")
 local CharacterTaskRemote = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Character"):WaitForChild("CharacterTask")
--- Cosmetic dressing is a separate module: RigService:AddCosmetics(rig, {ids}).
--- It clones the cosmetic model onto the matching limb of the visible rig. It
--- does not check ownership and it does not touch the loadout, which is exactly
--- why it can show a cosmetic you do not own.
+-- RigService.AddCosmetics(rig, {ids}) clones a cosmetic model onto the rig.
+-- It ignores ownership and never touches the loadout.
 local AddCosmetics     = need(ReplicatedStorage:WaitForChild("Services"):WaitForChild("Asset"):WaitForChild("RigService"):WaitForChild("AddCosmetics"))
+-- GetRigFromCharacter names the live rig: workspace.Rigs holds a stashed build
+-- copy per player as well, parked at the map origin.
+local RigServiceSvc    = need(ReplicatedStorage:WaitForChild("Services"):WaitForChild("Asset"):WaitForChild("RigService"))
+S.rigService = RigServiceSvc
 
-------------------------------------------------------------------
--- STATE
-------------------------------------------------------------------
+-- State
 S.search      = ""
 S.ownedOnly   = false      -- off by default: the local path does not need ownership
 S.page        = 1
@@ -170,18 +124,10 @@ S.currentName = "-"
 S.lastPlay    = "-"
 S.lastError   = ""
 S.playCount   = 0
-S.slotCount   = 0
 S.pendingRender = true
 S.lastAutoAt  = 0
 
--- Filled in by buildUI. Declared here so widget callbacks can reference them
--- without the linter (or Luau) complaining about a missing key.
-S.refreshAll = nil
-S.refreshSoon = nil
-S.resetLayout = nil
-S.macroChk = nil
 S.muting = false           -- true while a checkbox is being ticked from code
-S.equipHook = nil          -- original Equip.FireServer while the intercept is live
 S.skinOrig = {}            -- itemId -> skin id before the hub wrote it (false = none)
 S.skinWant = {}            -- itemId -> skin id the hub wrote, re-applied by the watch
 
@@ -192,22 +138,20 @@ S.regCount    = 0
 S.itemCache   = nil        -- id -> {Id, Name, Categories}, built from the folder
 S.itemCount   = 0
 
--- Local inventory spoof state. See the INVENTORY section further down.
+-- Inventory spoof (local unlock-all)
 S.unlockOn    = false
 S.unlockBase  = nil        -- byte-copy of the owned buffer before the spoof
 S.unlockBuf   = nil        -- the buffer object we wrote, for the watchdog
 S.unlockCount = 0
 S.unlockRegCount = 0
 
--- Local loadout state. The equipped slots are a second buffer in the same
--- store; see the LOADOUT section. S.equipBase is a byte copy taken before the
--- hub first writes that buffer, so Restore can put it back exactly.
+-- Loadout state. S.equipBase is a byte copy taken before the hub first wrote
+-- the equipped buffer, so Restore can put it back exactly.
 S.equipBase   = nil
 S.equipTouched = false
 S.equipWant   = {}         -- slotKey -> id the hub put there (watchdog re-applies)
 S.equipOrig   = {}         -- slotKey -> value before the hub touched it
 S.cosSetSlot  = true       -- also write the slot in the game's own menu
-S.cosWant     = {}         -- ids the user asked to wear, re-dressed after a respawn
 
 -- Cosmetic tab state.
 S.cosPage     = 1
@@ -223,28 +167,47 @@ S.cosList     = nil          -- { {id, name}, ... } for the active kind
 S.cosById     = nil
 S.cosWorn     = {}           -- ids currently applied by the hub, keyed by id
 S.cosWornOrder = {}          -- ids in the order they were applied
+S.carryHandle = nil          -- CarryService handle of the carry being previewed
+S.carrySlot   = nil          -- carry id written into CarryAnimationSlot by the preview
 S.cosLast     = "-"
 S.cosError    = ""
 S.cosPendingRender = true
 
-------------------------------------------------------------------
--- CHARACTER / RIG ACCESS
-------------------------------------------------------------------
+-- Character / rig
 local function localChar()
     if not CharacterService then return nil end
     local ok, lc = pcall(function() return CharacterService:GetLocalCharacter() end)
     if ok and type(lc) == "table" and lc.DataRegistry then return lc end
-    return nil
 end
 
--- The rendered rig. During a round it lives in workspace.Rigs under the
--- player's name; Player.Character is only the physics proxy.
+-- The rendered rig; Player.Character is only the physics proxy.
+-- workspace.Rigs keeps TWO rigs per player: the live body and a stashed build
+-- copy parked at the map origin (50000, 50000, 5000). FindFirstChild returns
+-- whichever was added first, which is the stashed one, so an emote played on
+-- "your" rig animated nothing on screen. Ask the game which rig is bound to
+-- the character, and fall back to the copy that carries a round Tag: the
+-- stashed build copy never gets one.
 local function rigModel()
     local rigs = workspace:FindFirstChild("Rigs")
     if not rigs then return nil end
-    local rig = rigs:FindFirstChild(LP.Name)
-    if rig and rig:IsA("Model") then return rig end
-    return nil
+    local RigService = S.rigService
+    if RigService and type(RigService.GetRigFromCharacter) == "function" then
+        local ch = LP.Character
+        if ch then
+            local ok, bound = pcall(function() return RigService:GetRigFromCharacter(ch) end)
+            if ok and typeof(bound) == "Instance" and bound:IsA("Model") and bound.Name == LP.Name then
+                return bound
+            end
+        end
+    end
+    local first
+    for _, d in ipairs(rigs:GetChildren()) do
+        if d.Name == LP.Name and d:IsA("Model") then
+            if d:GetAttribute("Tag") ~= nil then return d end
+            first = first or d
+        end
+    end
+    return first
 end
 
 local function humanoid()
@@ -265,8 +228,8 @@ local function isRagdolled()
     return rig:GetAttribute("RagdollJointed") == true
 end
 
--- Clearing the flag is what the game does on a normal respawn; doing it by
--- hand only lets the animator run, it does not move or heal the character.
+-- Same flag the game clears on a respawn; it only frees the animator, it does
+-- not move or heal the character.
 local function clearRagdoll()
     local rig = rigModel()
     local h = humanoid()
@@ -277,14 +240,10 @@ local function clearRagdoll()
     return true, "cleared"
 end
 
-------------------------------------------------------------------
--- ITEM TABLE
-------------------------------------------------------------------
--- Registry is required once, and it walks ReplicatedStorage.Items at that
--- moment. On a fresh join the folder is still filling up, so the module can
--- hand back a table that is permanently short (415 of 1689 items here). The
--- item folder itself is authoritative, so read ids and categories off it and
--- use Registry only when the folder is not there.
+-- Item table
+-- Registry is required once and walks ReplicatedStorage.Items at that moment,
+-- so on a fresh join it can hand back a permanently short table. The folder is
+-- authoritative; Registry is only the fallback.
 local function itemTable()
     if S.itemCache then return S.itemCache, S.itemCount end
     local items = ReplicatedStorage:FindFirstChild("Items")
@@ -329,13 +288,9 @@ local function itemTable()
     return {}, 0
 end
 
--- The cache above is only valid for the tree it was built from. The folder
--- grows while a join is streaming and can be replaced on a rejoin.
--- DescendantAdded is deferred on this executor, which is fine here: the cache
--- is only a lookup table, not a timing-sensitive diff, so a one-resumption
--- delay just means one extra rebuild. Watching the signal costs nothing in
--- the steady state, where probing the tree every couple of seconds would
--- burn ~27ms of CPU each pass.
+-- The cache is only valid for the tree it was built from, and the folder grows
+-- while a join streams. DescendantAdded is deferred on this executor, which is
+-- fine for a lookup table: one resumption of delay is one extra rebuild.
 local function itemDirty()
     S.itemCache, S.itemCount = nil, nil
 end
@@ -366,9 +321,7 @@ local function hasCategory(entry, name)
     return false
 end
 
-------------------------------------------------------------------
--- EMOTE INDEX
-------------------------------------------------------------------
+-- Emote index
 local function buildIndex()
     local list = {}
     local byId = {}
@@ -416,19 +369,11 @@ local function isOwned(id)
     return S.ownedSet[id] == true
 end
 
-------------------------------------------------------------------
--- INVENTORY  (local unlock-all)
-------------------------------------------------------------------
--- The owned list is not a table of ids: it is a buffer of bits, one bit per
--- registry id, that the Inventory store keeps in its FieldStore cache. Every
--- consumer in the game (Inventory:Owns / OwnedIds / GetOwnedBySlotType, the
--- picker, the shop, the board) reads that same buffer, so rewriting it and
--- firing the store's listeners changes what the whole menu believes you own.
---
--- It is local only. Nothing is sent to the server, so an Equip for an id you
--- do not really own is still refused and the slot does not change; other
--- players see your real inventory and your real cosmetics. The spoof lives in
--- memory and dies with the session, and Restore puts the snapshot back.
+-- Inventory (local unlock-all)
+-- The owned list is a bitfield, one bit per registry id, in the Inventory
+-- store's FieldStore cache, and every menu (Owns, OwnedIds, picker, shop,
+-- board) reads that same buffer. Rewriting it is local only: the server still
+-- refuses an Equip for an id you do not own, and Restore puts the snapshot back.
 local function invStore()
     if not Inventory or type(Inventory.Owns) ~= "function" then return nil end
     local ok, up = pcall(function() return debug.getupvalue(Inventory.Owns, 2) end)
@@ -477,8 +422,8 @@ local function invWrite(ids, size)
     return true, buf
 end
 
--- A stable copy of the pre-spoof buffer, so Restore is byte-exact and does not
--- depend on the server ever answering a reconcile request.
+-- Byte-exact copy of the pre-spoof buffer, so Restore never depends on the
+-- server answering a reconcile request.
 local function invSnapshot()
     local fs = invStore()
     if not fs then return nil end
@@ -497,9 +442,8 @@ local function invRegistryIds()
     return ids
 end
 
--- Ownership the server will actually honour. While the spoof is on, the live
--- buffer says yes to everything, so true ownership has to be read from the
--- snapshot taken before the spoof was applied.
+-- While the spoof is on the live buffer says yes to everything, so true
+-- ownership is read from the snapshot taken before it was applied.
 local function realOwned(id)
     id = tonumber(id)
     if not id or id < 0 then return false end
@@ -556,9 +500,8 @@ local function invRestore()
 end
 
 -- The game reconciles fields from the server after a purchase, a trade or a
--- reload, which replaces the buffer object and drops our bits. The registry
--- also fills in progressively on a fresh join, so an unlock done early only
--- covers the ids known at that moment. Re-apply when either changes.
+-- reload, which replaces the buffer and drops our bits; the registry also
+-- grows on a fresh join. Re-apply when either changes.
 local function invWatch()
     if not S.unlockOn then return end
     local fs = invStore()
@@ -573,19 +516,11 @@ local function invWatch()
     S.unlockCount = #ids
 end
 
-------------------------------------------------------------------
--- LOADOUT
-------------------------------------------------------------------
--- The equipped slots are a second FieldStore buffer, three bytes per record:
--- a u8 slot id and a u16 item id, sorted by slot id. Inventory:GetEquipped is
--- only a thin wrapper over Codecs.Equipped.Get on that buffer, so reading the
--- buffer directly gives the same answer without depending on the wrapper.
---
--- Writing it is what makes the game's own menu show an item as worn. The
--- server never confirms an equip for an id the account does not own (verified:
--- an owned cosmetic writes through, an unowned one is dropped), but nothing
--- stops the client buffer from carrying it, and every menu in the game reads
--- that buffer.
+-- Loadout
+-- The equipped slots are a second FieldStore buffer: three bytes per record
+-- (u8 slot id, u16 item id), sorted by slot id. Inventory:GetEquipped is a
+-- thin wrapper over Codecs.Equipped.Get on it. The server never confirms an
+-- equip for an unowned id, but every menu reads the client buffer.
 local EquippedCodec = nil
 do
     local m = ReplicatedStorage:FindFirstChild("Shared")
@@ -611,22 +546,16 @@ local function slotNum(slotKey)
     return ids and tonumber(ids[slotKey]) or nil
 end
 
--- Reading goes through the codec, exactly like the game does it.
 local function slotValue(slotKey)
     local buf = equipBuf()
     local n = slotNum(slotKey)
     if not buf or not n or not EquippedCodec then return nil end
     local ok, v = pcall(function() return EquippedCodec.Get(buf, n) end)
     if ok then return tonumber(v) end
-    return nil
 end
 
--- Byte-exact copy of the equipped buffer before the hub first writes it.
---
--- It can only be captured while the buffer is still clean: if a write has
--- already happened the snapshot would contain the hub's own value and Restore
--- would restore the spoof instead of the server copy. In that case the per-slot
--- originals recorded by writeSlot are used instead.
+-- Can only be captured while the buffer is still clean: after a write it
+-- would hold the hub's own value. Then the per-slot originals are used.
 local function equipSnapshot()
     if S.equipBase then return S.equipBase end
     if next(S.equipWant) ~= nil then return nil end
@@ -638,8 +567,7 @@ local function equipSnapshot()
     return copy
 end
 
--- Local write: put id in slotKey and let the whole UI wake up on it. This is the
--- primitive; writeSlot is the one that also records the intent for the watchdog.
+-- Primitive write; writeSlot is the one that records the intent for the watchdog.
 local function writeSlotRaw(slotKey, id)
     local fs = invStore()
     local n = slotNum(slotKey)
@@ -663,8 +591,8 @@ end
 local emoteRegSync   -- mirrors the emote slots into the character's own copy
 
 local function writeSlot(slotKey, id)
-    -- The value the slot held before the hub ever touched it, kept once so
-    -- Restore can put it back even when the byte snapshot was never captured.
+    -- Value the slot held before the hub ever touched it, kept once so
+    -- Restore works even without the byte snapshot.
     if S.equipOrig[slotKey] == nil then
         S.equipOrig[slotKey] = slotValue(slotKey) or false
     end
@@ -692,9 +620,8 @@ local function restoreSlot(slotKey)
 end
 
 -- The store re-reads the equipped field whenever the server reconciles, which
--- silently drops a local write the same way it drops the spoofed owned bits.
--- Re-apply anything that drifted: one codec read per touched slot, once a
--- second, and only for slots the hub itself wrote.
+-- drops a local write. Re-apply anything that drifted: one codec read per
+-- touched slot, once a second, only for slots the hub itself wrote.
 local function equipWatch()
     if next(S.equipWant) == nil then return end
     for key, id in pairs(S.equipWant) do
@@ -735,12 +662,10 @@ local function equipRestore()
     return true, "slots restored to the server copy"
 end
 
--- The emote wheel does not read the loadout store. Each character object keeps
--- its own copy of the equipped emotes in DataRegistry "Emotes" (a list of
--- {slotIndex, itemId} records), and the game hands that copy to the wheel:
--- Objects/Game/Character/Client/Generics -> GameUIService:GetHud():SetEmotes.
--- Writing only the store changes the inventory page and nothing else, which is
--- why G kept opening the old wheel. Mirror the slot buffer into that copy.
+-- The emote wheel does not read the loadout store: each character keeps its
+-- own copy in DataRegistry "Emotes" ({slotIndex, itemId} records), and the
+-- game hands that copy to GameUIService:GetHud():SetEmotes. Mirror the slot
+-- buffer into it.
 function emoteRegSync()
     local lc = localChar()
     if not lc or type(lc.DataRegistry) ~= "table" then return end
@@ -770,11 +695,10 @@ function emoteRegSync()
     pcall(function() lc.DataRegistry:Set("Emotes", new) end)
 end
 
--- Skins are per item, not a loadout slot: the store keeps an `Attributes` table
--- keyed by item id, and attribute 3 is the skin id. The game equips through
--- SetSkin:FireServer(itemId, skinId), and the server drops a skin the account
--- does not own - the same dead click as the slots. While the local unlock is on
--- the write happens locally instead, so the tool, its icon and the menu update.
+-- Skins are per item: the store's `Attributes` table is keyed by item id and
+-- attribute 3 is the skin id. The server drops SetSkin:FireServer(itemId,
+-- skinId) for a skin the account does not own, so while the unlock is on the
+-- hub writes it locally.
 local SKIN_ATTR = 3
 
 local function attrsTable()
@@ -782,7 +706,6 @@ local function attrsTable()
     if not fs then return nil end
     local ok, t = pcall(function() return fs:Get("Attributes") end)
     if ok and type(t) == "table" then return t end
-    return nil
 end
 
 local function skinValue(itemId)
@@ -838,6 +761,7 @@ local function skinRestore()
     S.skinOrig, S.skinWant = {}, {}
     return n
 end
+
 -- Rebuilt from the buffer so it always matches what the hub just wrote.
 local function loadout()
     local buf = equipBuf()
@@ -886,14 +810,10 @@ local function vacateOtherSlot(id, keepSlot)
 end
 
 -- Every write is confirmed by re-reading the slot, never by trusting the
--- remote's silence.
---
--- Two paths. An emote the account really owns goes through the game's Equip
--- remote, so the server stores it and it survives a rejoin. An emote that is
--- only unlocked by the local spoof is written straight into the Equipped
--- buffer: the server would drop it, but every client menu reads that buffer,
--- so the wheel and the loadout board show it, and the actual animation is
--- played through the local EmoteService path when the slot is used.
+-- remote's silence. An emote the account really owns goes through the game's
+-- Equip remote, so the server stores it and it survives a rejoin. One that is
+-- only unlocked by the spoof is written straight into the Equipped buffer: the
+-- server would drop it, but every client menu reads that buffer.
 local function setSlot(slotIndex, id)
     if not Inventory then return false, "inventory module missing" end
     if slotIndex < 1 or slotIndex > 12 then return false, "slot out of range" end
@@ -939,10 +859,8 @@ end
 
 -- The game's own Use button goes through this remote. The server only accepts
 -- ids the account really owns, so an unlocked id is dropped there and the menu
--- looks dead: the tile is clickable but nothing sticks. While the local unlock
--- is on, take those calls, write the same loadout buffer the hub writes, and
--- do not send them. The picker, the slots and the emote wheel then show the
--- item locally; the server and other players still keep the real loadout.
+-- looks dead. While the local unlock is on, take those calls, write the same
+-- loadout buffer the hub writes, and do not send them.
 local playEmote, stopEmote   -- defined below; the emote intercept spawns them
 
 local function installEquipIntercept()
@@ -991,13 +909,10 @@ local function installEquipIntercept()
                         end
                     end
                 elseif self == CharacterTaskRemote then
-                    -- G opens the wheel, and the wheel plays through here. The
-                    -- server only animates emotes the account owns, so a spoofed
-                    -- one is dropped there and the key looks dead. Play it with
-                    -- the same local call the hub uses instead. Not gated on the
-                    -- unlock switch: the slot is only in the wheel because the
-                    -- hub put it there, and the unlock switch does not stop the
-                    -- hub's own emote buttons either.
+                    -- G opens the wheel, and the wheel plays through here; the
+                    -- server only animates emotes the account owns. Not gated on
+                    -- the unlock switch: the slot is in the wheel because the
+                    -- hub put it there.
                     local kind, id = ...
                     if kind == "Emote" and type(id) == "number" then
                         if id == 0 then
@@ -1023,37 +938,28 @@ end
 
 installEquipIntercept()
 
-------------------------------------------------------------------
--- COSMETICS
-------------------------------------------------------------------
--- The cosmetic path is a sibling of the emote path: RigService:AddCosmetics
--- clones a cosmetic model onto the visible rig. It never consults ownership and
--- it never writes the loadout, so it shows a cosmetic you do not own. It is
--- client-side only, exactly like the local emote call: other players keep
--- seeing your real cosmetics.
---
--- Removal is done by tracking the instances the call created. AddCosmetics
--- reparents its parts onto the limbs and destroys its own container, so there is
--- no single object to delete afterwards; the roots (new instances whose parent
--- was already on the rig) are the smallest set that can be destroyed safely.
+-- Cosmetics
+-- RigService:AddCosmetics clones a cosmetic model onto the visible rig. It
+-- never consults ownership, never writes the loadout, and is client-side only.
+-- It reparents its parts onto the limbs and destroys its own container, so
+-- removal tracks the instances the call created.
 local COS_KINDS = {
-    { key = "Cosmetics",   label = "Cosmetics"   },
-    { key = "Unusual",     label = "Unusual"     },
-    { key = "UnusualNew",  label = "Unusual New" },
-    { key = "UnusualNew2", label = "Unusual New 2" },
-    { key = "Boomboxes",   label = "Boombox"     },
-    { key = "Nametags",    label = "Nametags"    },
+    { key = "Cosmetics",       label = "Cosmetics"   },
+    { key = "Unusual",         label = "Unusual"     },
+    { key = "UnusualNew",      label = "Unusual New" },
+    { key = "UnusualNew2",     label = "Unusual New 2" },
+    { key = "Boomboxes",       label = "Boombox"     },
+    { key = "Nametags",        label = "Nametags"    },
+    { key = "CarryAnimations", label = "Carry"       },
 }
 
--- The category an id really belongs to. A click must write the slot that suits
--- the item, not whichever filter happened to be on screen, and the more
--- specific packs are checked first because their items can also sit under a
--- broader folder name.
+-- The category an id really belongs to. The specific packs are checked first
+-- because their items can also sit under a broader folder name.
 local COS_KIND_ORDER = {
-    "UnusualNew2", "UnusualNew", "Unusual", "Nametags", "Boomboxes", "Cosmetics",
+    "CarryAnimations", "UnusualNew2", "UnusualNew", "Unusual", "Nametags", "Boomboxes", "Cosmetics",
 }
 
-local cosKindOf, cosTagApply, rowTagPatch
+local cosKindOf, cosTagApply, rowTagPatch, stopCarry
 
 function cosKindOf(id)
     local entry = itemTable()[tonumber(id) or id]
@@ -1089,10 +995,8 @@ local function cosIndex(kind)
     return list
 end
 
--- A rig rebuild (respawn, round change) destroys the instances the hub added
--- along with the rest of the old rig. Those ids are no longer worn, so they are
--- dropped instead of being reported - and Clear all must not try to destroy
--- stale references that belong to a model the game has already replaced.
+-- A rig rebuild (respawn, round change) destroys the instances the hub added.
+-- Drop those ids so Clear all never destroys stale references.
 local function cosPrune()
     for id, list in pairs(S.cosWorn) do
         local alive = 0
@@ -1128,7 +1032,6 @@ local function cosWornNames()
 end
 
 local function cosRemove(id)
-    S.cosWant[id] = nil
     local list = S.cosWorn[id]
     if not list then return 0 end
     local n = 0
@@ -1161,17 +1064,15 @@ local function cosClearAll()
     S.cosWornOrder = {}
     S.rowTag = nil
     if rowTagPatch then pcall(rowTagPatch) end
+    stopCarry()
     return n
 end
 
--- AddCosmetics warns once per cosmetic whose model contains a limb the rig does
--- not have (every model ships a HumanoidRootPart, an R6 rig has none). The part
--- still attaches to the limb that does exist, so the warning is noise.
---
--- Silencing it by replacing getrenv().warn for the duration of the call, then
--- putting the original back on both paths. hookfunction is not used: this
--- executor hands back a wrapper that restorefunction refuses ("function is not
--- hooked"), which leaves warn swallowed for the rest of the session.
+-- AddCosmetics warns once per cosmetic whose model has a limb the rig does
+-- not have (every model ships a HumanoidRootPart, an R6 rig has none), so
+-- getrenv().warn is swapped for the call. Not hookfunction: this executor's
+-- wrapper makes restorefunction refuse ("function is not hooked") and warn
+-- stays swallowed for the rest of the session.
 local realWarn = nil
 local realEnv = nil
 do
@@ -1195,18 +1096,8 @@ local function addCosmeticQuiet(rig, ids)
     return ok, err
 end
 
--- Applies one cosmetic and records exactly what the call created.
---
--- Tracking is a synchronous before/after diff of the rig. AddCosmetics is
--- synchronous - measured at 1.5ms CPU with zero Heartbeat frames, it never
--- yields - and Lua cannot run another thread inside a call that does not yield,
--- so nothing but this call can appear between the two snapshots. A listener
--- cannot be used instead: DescendantAdded is deferred in this game, it reports
--- nothing until the next resumption, which is after the call has returned and
--- the hub has already stopped listening.
--- The rig the cosmetics are cloned onto. During a round that is the Rigs copy;
--- between rounds there is none, but the game keeps a cached avatar under
--- PlayerCache and that model can be dressed just as well.
+-- During a round that is the Rigs copy; between rounds the cached avatar
+-- under PlayerCache, or Player.Character, can be dressed just as well.
 local function cosRig()
     local rig = rigModel()
     if rig then return rig end
@@ -1219,6 +1110,9 @@ local function cosRig()
     return nil
 end
 
+-- Tracks what the call created with a synchronous before/after diff of the
+-- rig: AddCosmetics never yields, and DescendantAdded is deferred here, so a
+-- listener would see nothing until after the call returned.
 local function cosApply(id)
     local rig = cosRig()
     if not rig then return nil, "no rig (join a round first)" end
@@ -1243,11 +1137,8 @@ local function cosApply(id)
     return created
 end
 
--- Which game slot a cosmetic category occupies, so a worn model is also what
--- the game's own board and loadout show. Categories the hub does not browse
--- (Capes, Lights, Character, Perks) are left alone: their rig models are built
--- by the game's own dresser, not by AddCosmetics, so the hub writes nothing for
--- them instead of claiming a visual it cannot show.
+-- Game slot each browsed category occupies. Capes, Lights, Character and
+-- Perks are dressed by the game's own dresser, so the hub writes nothing.
 local COS_SLOT = {
     Cosmetics    = "CosmeticSlot_1",
     Unusual      = "UnusualSlot",
@@ -1257,10 +1148,9 @@ local COS_SLOT = {
     Nametags     = "NametagSlot",
 }
 
--- Nametags are not a model AddCosmetics can merge onto the rig: the game builds
--- them from the item's own TextLabel inside a BillboardGui over the head. This
--- is that same label under the same billboard shape, parented to the head, so
--- it shows immediately and is removed by the normal destroy path.
+-- Nametags are not rig models: the game builds them from the item's own
+-- TextLabel in a BillboardGui over the head. Same shape here, parented to the
+-- head, so it shows at once and goes away through the normal destroy path.
 function cosTagApply(rig, id)
     local head = rig:FindFirstChild("Head")
     if not head or not head:IsA("BasePart") then return nil, "rig has no head" end
@@ -1290,10 +1180,8 @@ function cosTagApply(rig, id)
     return { bb }
 end
 
--- The game draws no name over your own rig at all (its nametag code only
--- builds one for a target or a teammate), so a custom name needs a billboard of
--- the hub's own. Same shape as cosTagApply, but with a plain label: it exists
--- only while a custom name is set and no nametag item is already worn.
+-- The game draws no name over your own rig, so a custom name needs a billboard
+-- of the hub's own, with a plain label.
 function nameTagApply()
     local rig = cosRig()
     if not rig then return end
@@ -1333,8 +1221,7 @@ function nameTagApply()
     bb.Parent = head
 end
 
--- Changing the text while a nametag is already worn only needs the label
--- rewritten; rebuilding the billboard would drop the item's styling.
+-- A worn nametag keeps its item styling: only the label text is rewritten.
 local nameTextPatch
 
 local function tagTextUpdate()
@@ -1352,13 +1239,10 @@ local function tagTextUpdate()
     if rowTagPatch then pcall(rowTagPatch) end
 end
 
--- DisplayName is a server property and no script can write it. Everything the
--- client draws from a TextLabel can still be rewritten, so the name you see on
--- your own row and in the menu preview follows the same custom text. Only own
--- labels are touched: the leaderboard row whose text still equals the real
--- DisplayName, the nametag preview inside the Character board, and the hub's
--- own billboard. Chat and other players are untouched - they read the server
--- value, not this client.
+-- DisplayName is a server property. Every own TextLabel can still be
+-- rewritten: the leaderboard row that still shows the real name, the nametag
+-- preview in the Character board, and the hub's billboard. Chat and other
+-- players read the server value and are untouched.
 function nameTextPatch()
     local real = LP.DisplayName
     local want = (S.tagText ~= "" and S.tagText or real)
@@ -1374,9 +1258,8 @@ function nameTextPatch()
         end
     end
 
-    -- The game rewrites its own labels on every row resort, so a once-a-second
-    -- re-apply alone would flicker. Rewrite on write instead, one connection per
-    -- label, and only while this patch has something to say.
+    -- The game rewrites its own labels on every row resort, so rewrite on
+    -- write, one connection per label.
     local function watch(lbl, force)
         swap(lbl, force)
         if want == real or S.nameHooks[lbl] then return end
@@ -1384,9 +1267,8 @@ function nameTextPatch()
         local busy = false
         local conn = lbl:GetPropertyChangedSignal("Text"):Connect(function()
             if busy or S.dead then return end
-            -- Covers both directions: a custom text is re-stamped after the
-            -- game rewrites the label, and clearing it puts the real name back
-            -- instead of leaving the stale custom text behind.
+            -- Both directions: re-stamp a custom text after the game rewrote
+            -- the label, and put the real name back when it is cleared.
             local target = (S.tagText ~= "" and S.tagText or LP.DisplayName)
             if lbl.Text == target then return end
             busy = true
@@ -1402,8 +1284,7 @@ function nameTextPatch()
     local lb = popups and popups:FindFirstChild("Leaderboard")
     if lb then
         for _, d in ipairs(lb:GetDescendants()) do
-            -- Own row only, by player name: the game clears the label text on
-            -- every resort, so the text itself cannot be trusted to find it.
+            -- Own row only, by player name: the text is cleared on every resort.
             if d:IsA("TextLabel") and d.Name == "PlayerName" then
                 local row = d.Parent
                 if row and row.Name == LP.Name then watch(d, true) end
@@ -1431,11 +1312,9 @@ function nameTextPatch()
     S.nameLast = (want ~= real) and want or ""
 end
 
--- The player list (Tab) draws a tag from the character's own DataRegistry key
--- "Nametag", and only when that row updates - which happens on health or
--- character changes, never when the value is written. So the hub paints the row
--- itself: the chosen item's label where the row prints the name, with the game's
--- own tag hidden underneath. Rows are rebuilt by the game, so this re-applies.
+-- The player list (Tab) draws a tag from DataRegistry "Nametag" and only when
+-- the row updates, which a write never triggers. So paint the row: the item's
+-- label where the row prints the name, the game's own tag hidden underneath.
 function rowTagPatch()
     local pg = LP.PlayerGui
     local shared = pg and pg:FindFirstChild("Shared")
@@ -1490,7 +1369,7 @@ function rowTagPatch()
     if h <= 0 then h = 14 end
     local w = h * 4
     local okT, size = pcall(function()
-        local svc = game:GetService("TextService") :: any
+        local svc = game:GetService("TextService")
         return svc:GetTextSize(txt, math.floor(h), mine.Font, Vector2.new(1000, 100))
     end)
     if okT and typeof(size) == "Vector2" then w = math.max(size.X + 4, h) end
@@ -1501,11 +1380,105 @@ function rowTagPatch()
     if playerName and playerName.Visible then playerName.Visible = false end
 end
 
--- Returns true only when something actually appeared on the rig, so a cosmetic
--- with no model for this rig type can never be reported as worn.
+-- Carry animations
+-- The game only builds a carry while you carry someone, with the item the
+-- server took from the real loadout, so an id the unlock spoofed never shows.
+-- Play it through the same call, on the lobby rig or in a round, and swap the
+-- slot's item in where the game builds your own carry.
+local setCarry = CarryService and CarryService.SetCarry
+local setCarryWrap = nil   -- the function installed below, undone in S.teardown
+if setCarry then
+    setCarryWrap = function(svc, model, item, silent, anim, carried, rig)
+        -- anim is the character's Animations table, so anim.Parent is the
+        -- character itself: the same gate the game uses for its own UI calls.
+        local want = carried and anim and anim.Parent and anim.Parent.Local and slotValue("CarryAnimationSlot")
+        if want then
+            local ok, got = pcall(function() return ClientItemService:GetItemFromID(want) end)
+            if ok and got then item = got end
+        end
+        return setCarry(svc, model, item, silent, anim, carried, rig)
+    end
+    pcall(function() CarryService.SetCarry = setCarryWrap end)
+end
+
+function stopCarry()
+    local h = S.carryHandle
+    -- The slot can still be written even with no handle: a click that wrote it
+    -- and then failed, or a reload whose handle died with the character.
+    local slot = S.carrySlot
+    if h then
+        S.carryHandle = nil
+        local lc = localChar()
+        if lc and lc.Animations and lc.Animations.Carry == h then lc.Animations.Carry = nil end
+        pcall(function() h:Deactivate() end)
+    end
+    -- The preview also writes the carry slot so the game's own menu shows it.
+    -- Hand it back here: playEmote, Clear all and teardown all stop the carry
+    -- without touching the slot, and equipWatch keeps re-writing it once a second.
+    if slot then
+        S.carrySlot = nil
+        if slotValue("CarryAnimationSlot") == slot then restoreSlot("CarryAnimationSlot") end
+    end
+    if not h and not slot then return end
+end
+
+-- "NSMW" as the carried player's tag matches nobody: the pose without a partner.
+local function carryToggle(id)
+    local h = S.carryHandle
+    -- A track can finish (IsPlaying false) while the handle is still ours, and
+    -- the game then leaves its own Carry in lc.Animations. Both mean "this
+    -- preview is still holding something" and both must be stopped first.
+    local live = h and h.Active
+    if live then
+        stopCarry()
+        return true, "stopped"
+    end
+
+    -- Everything the build needs is checked before the running preview is
+    -- stopped, so a click that cannot start a carry never kills the one playing.
+    local rig = cosRig()
+    local lc = localChar()
+    local item = nil
+    pcall(function() item = ClientItemService:GetItemFromID(id) end)
+    if not setCarry then return false, "carry service missing" end
+    if not rig then return false, "no rig (join a round first)" end
+    if not item then return false, "no carry module for " .. tostring(id) end
+
+    -- Anything already on the carry slot is ours (the game only fills it while
+    -- someone is being carried for real), so hand it back before starting over.
+    local busy = lc and lc.Animations and lc.Animations.Carry
+    if busy and busy ~= h and busy.IsPlaying then return false, "already carrying" end
+
+    stopCarry()
+    stopEmote()
+    local ok, handle = pcall(function()
+        return setCarry(CarryService, lc and lc.Model or rig, item, false, lc and lc.Animations, "NSMW", rig)
+    end)
+    if not ok or type(handle) ~= "table" then return false, "SetCarry failed: " .. tostring(handle) end
+    S.carryHandle = handle
+    -- Where the game keeps its own, so a real carry takes over from it.
+    if lc and lc.Animations then lc.Animations.Carry = handle end
+
+    local note = "carrying"
+    if S.cosSetSlot then
+        -- Record the intent before the write: if the write lands and anything
+        -- after it fails, stopCarry still knows which value to hand back.
+        S.carrySlot = id
+        if writeSlot("CarryAnimationSlot", id) then
+            note = note .. ", CarryAnimationSlot set"
+        else
+            S.carrySlot = nil
+        end
+    end
+    return true, note
+end
+
+-- True only when something appeared on the rig, so a cosmetic with no model
+-- for this rig type is never reported as worn.
 local function cosToggle(id)
     id = tonumber(id)
     if not id then return false, "bad id" end
+    if cosKindOf(id) == "CarryAnimations" then return carryToggle(id) end
     if not AddCosmetics then return false, "AddCosmetics module missing" end
 
     local slotKey = COS_SLOT[cosKindOf(id)]
@@ -1521,7 +1494,6 @@ local function cosToggle(id)
 
     S.cosWorn[id] = created
     S.cosWornOrder[#S.cosWornOrder + 1] = id
-    S.cosWant[id] = true
 
     local note = "worn (" .. tostring(#created) .. " parts)"
     if slotKey and S.cosSetSlot then
@@ -1531,18 +1503,14 @@ local function cosToggle(id)
     return true, note
 end
 
-------------------------------------------------------------------
--- PLAYING
-------------------------------------------------------------------
+-- Playing
 local function trackSnapshot(an)
     local set = {}
-    local list = {}
     for _, tr in ipairs(an:GetPlayingAnimationTracks()) do
         local nm = tr.Animation and tr.Animation.Name or "?"
         set[nm] = (set[nm] or 0) + 1
-        list[#list + 1] = nm
     end
-    return set, list
+    return set
 end
 
 function stopEmote()
@@ -1555,9 +1523,8 @@ function stopEmote()
     return true
 end
 
--- Plays an emote through the same call the game itself uses. Success is only
--- reported when a new animation track actually appeared on the rig, so a
--- silently refused emote can never be counted as a play.
+-- Plays through the same call the game uses. Success needs a new track on the
+-- rig, so a silently refused emote is never counted as a play.
 function playEmote(id, quiet)
     id = tonumber(id)
     if not id then return false, "bad id" end
@@ -1583,6 +1550,7 @@ function playEmote(id, quiet)
         if isRagdolled() then return false, "rig is ragdolled" end
     end
 
+    stopCarry()
     stopEmote()
     task.wait(0.12)
 
@@ -1625,9 +1593,7 @@ function playEmote(id, quiet)
     return true, S.currentName
 end
 
-------------------------------------------------------------------
--- IMGUI
-------------------------------------------------------------------
+-- ImGui
 local ImGuiURL = "https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua"
 local ImGuiURLFallback = "https://github.com/RiseBlox/Depthso-Roblox-ImGui/raw/main/ImGui.lua"
 local FETCH_TIMEOUT = 12
@@ -1676,7 +1642,6 @@ G.ImGui = ImGui
 
 -- Shared window shape and About layout. The loader normally sets this before
 -- running a game file; a direct run fetches it once from the public repo.
--- Named Shell here because this hub already uses UI for widget handles.
 local Shell = G.NSMW_UI
 if type(Shell) ~= "table" then
     local okBody, uiBody = pcall(function()
@@ -1695,16 +1660,11 @@ if type(Shell) ~= "table" then
 end
 G.NSMW_UI = Shell
 
--- The library parents its ScreenGui to CoreGui, which makes widget writes need
--- the Plugin capability; a thread that has yielded loses it and label updates
--- fail silently. PlayerGui has no such restriction.
---
--- Every step is its own pcall: if the ScreenGui is not created yet, or PlayerGui
--- has not replicated yet, the rest must still run. The watchdog loop below
--- repeats this, because the library creates its ScreenGui lazily on the first
--- CreateWindow and that can land after this block.
+-- The library parents its ScreenGui to CoreGui, where widget writes need the
+-- Plugin capability and a yielded thread loses it (labels fail silently).
+-- PlayerGui has no such restriction. Each step is its own pcall: the gui is
+-- created lazily on the first CreateWindow, and the loop below repeats this.
 local function parkUI()
-    if not LP then return end
     local pg = LP:FindFirstChildOfClass("PlayerGui") or LP:WaitForChild("PlayerGui", 10)
     local sg = ImGui.ScreenGui
     if not pg or not sg then return end
@@ -1716,9 +1676,8 @@ end
 parkUI()
 
 for k in pairs(ImGui.Windows or {}) do ImGui.Windows[k] = nil end
--- ImGui.ScreenGui is reused across generations, so old windows survive a
--- reload inside it. Everything under that ScreenGui belongs to a previous run
--- of this hub, so drop all of it rather than only the other ScreenGuis.
+-- ImGui.ScreenGui is reused across generations, so drop everything under it:
+-- it all belongs to a previous run of this hub.
 pcall(function()
     local sg = ImGui.ScreenGui
     if sg then
@@ -1747,1302 +1706,1214 @@ local Window, Layout = Shell.window(ImGui, {
 })
 S.window = Window
 
-------------------------------------------------------------------
 -- UI
-------------------------------------------------------------------
 local T = {}
 local UI = {}
 
--- Hoisted so both the grid and the idle loop can call it.
+-- Hoisted: the idle loop calls it too.
 local filtered = nil
 
 local function buildUI()
 
-T.Emotes = Window:CreateTab({ Name = "Emotes" })
-T.Cos    = Window:CreateTab({ Name = "Cosmetics" })
-T.Inv    = Window:CreateTab({ Name = "Inventory" })
-T.Auto   = Window:CreateTab({ Name = "Automation" })
-T.Move   = Window:CreateTab({ Name = "Movement" })
-T.About  = Window:CreateTab({ Name = "About" })
+    T.Emotes = Window:CreateTab({ Name = "Emotes" })
+    T.Cos    = Window:CreateTab({ Name = "Cosmetics" })
+    T.Inv    = Window:CreateTab({ Name = "Inventory" })
+    T.Auto   = Window:CreateTab({ Name = "Automation" })
+    T.Move   = Window:CreateTab({ Name = "Movement" })
+    T.About  = Window:CreateTab({ Name = "About" })
 
-local function section(tab, title, open)
-    return tab:CollapsingHeader({ Title = title, Open = open ~= false })
-end
-
--- Every widget this library returns is a proxy, and its __newindex writes into
--- the config table rather than the instance whenever the key was supplied in
--- that config. So `button.Text = x` on a button built with Text = "1" edits a
--- dead table and the label never changes. Everything below therefore keeps the
--- real GuiObject: it is found by diffing the container around the call, which
--- needs no knowledge of the library's internals and makes writes behave like
--- ordinary Roblox writes (and work from a loop thread).
-local function containerOf(x)
-    local ok, c = pcall(function() return x.ChildContainer end)
-    if ok and typeof(c) == "Instance" then return c end
-    local ok2, c2 = pcall(function() return x.Content end)
-    if ok2 and typeof(c2) == "Instance" then return c2 end
-    return x
-end
-
--- CollapsingHeader()/CreateTab() hand back a proxy table, not an Instance, so
--- it cannot be used as a Parent. Both keep their real frame one key away:
--- ChildContainer for a header, Content for a tab.
-local function rawContainer(x)
-    return containerOf(x)
-end
-
--- Creation-order counter per container, used by mkWidget below.
-local widgetOrder = {}
-
--- Builds a widget on `container` and returns its real GuiObject (plus the
--- library proxy, when a caller needs the proxy API such as SetTicked). When
--- `frame` is given the instance is moved into that frame, which is how a plain
--- row layout gets library-styled widgets without the library owning the layout.
-local function mkWidget(container, frame, method, cfg)
-    local cb = cfg.Callback
-    if cb then
-        cfg.Callback = function(...)
-            if BUILDING then return end
-            return cb(...)
-        end
+    local function section(tab, title, open)
+        return tab:CollapsingHeader({ Title = title, Open = open ~= false })
     end
-    local box = containerOf(container)
-    local before = {}
-    for _, c in ipairs(box:GetChildren()) do before[c] = true end
-    local ok, proxy = pcall(function() return container[method](container, cfg) end)
-    if not ok then
-        say("widget " .. tostring(method) .. " failed: " .. tostring(proxy), "warn")
-        return nil, nil
+
+    -- Widget proxies write into their config table, not the instance, so
+    -- `button.Text = x` on a proxy-built button changes nothing. Everything
+    -- below keeps the real GuiObject that mkWidget digs out instead.
+    -- A header or tab is a proxy table too: its real frame is one key away
+    -- (ChildContainer for a header, Content for a tab).
+    local function containerOf(x)
+        local ok, c = pcall(function() return x.ChildContainer end)
+        if ok and typeof(c) == "Instance" then return c end
+        local ok2, c2 = pcall(function() return x.Content end)
+        if ok2 and typeof(c2) == "Instance" then return c2 end
+        return x
     end
-    local found = nil
-    for _, c in ipairs(box:GetChildren()) do
-        if not before[c] and c:IsA("GuiObject") then
-            found = c
-            break
-        end
-    end
-    if found and frame then pcall(function() found.Parent = frame end) end
-    -- The library never sets LayoutOrder, so every child of a list container is
-    -- tied at 0 and Roblox would sort the ties by instance name. Give each one
-    -- the order it was created in instead.
-    if found then
-        local host = found.Parent or box
-        widgetOrder[host] = (widgetOrder[host] or 0) + 1
-        pcall(function() found.LayoutOrder = widgetOrder[host] end)
-    end
-    return found, proxy
-end
 
-local function textLabel(parent, initial)
-    local inst = mkWidget(parent, nil, "Label", { Text = tostring(initial or "") })
-    local function set(text)
-        if inst then pcall(function() inst.Text = tostring(text) end) end
-    end
-    return inst, set
-end
+    -- Creation-order counter per container, used by mkWidget below.
+    local widgetOrder = {}
 
-local function textLabelIn(frame, container, initial)
-    local inst = mkWidget(container, frame, "Label", { Text = tostring(initial or "") })
-    local function set(text)
-        if inst then pcall(function() inst.Text = tostring(text) end) end
-    end
-    return inst, set
-end
-
-local function btnIn(frame, container, cfg)
-    return mkWidget(container, frame, "Button", cfg)
-end
-
-local function btn(parent, cfg)
-    return mkWidget(parent, nil, "Button", cfg)
-end
-
-local function inputIn(frame, container, cfg)
-    return mkWidget(container, frame, "InputText", cfg)
-end
-
-local function chk(parent, cfg)
-    return mkWidget(parent, nil, "Checkbox", cfg)
-end
-
--- Drive a checkbox's visual state from code. The library fires the widget's
--- callback from SetTicked unconditionally, so this is wrapped in a mute flag:
--- without it, unticking a box to keep two macros exclusive re-enters their
--- callbacks and can flip the box straight back on.
-local function setTicked(proxy, v)
-    if not (proxy and proxy.SetTicked) then return end
-    local prev = S.muting
-    S.muting = true
-    pcall(function() proxy:SetTicked(v and true or false, true) end)
-    S.muting = prev
-end
-
--- Plain Frames with a layout are easier to reason about than the library's
--- Row helper, and they inherit the parent's width for free.
-local function hbox(parent, height, gap, ord)
-    local box = rawContainer(parent)
-    widgetOrder[box] = (widgetOrder[box] or 0) + 1
-    local f = Instance.new("Frame")
-    f.Name = "HBox"
-    f.BackgroundTransparency = 1
-    f.Size = UDim2.new(1, 0, 0, height or 28)
-    f.LayoutOrder = ord or widgetOrder[box]
-    f.Parent = box
-    local l = Instance.new("UIListLayout")
-    l.FillDirection = Enum.FillDirection.Horizontal
-    l.SortOrder = Enum.SortOrder.LayoutOrder
-    l.VerticalAlignment = Enum.VerticalAlignment.Center
-    l.Padding = UDim.new(0, gap or 6)
-    l.Parent = f
-    return f
-end
-
--- Explicit LayoutOrder on a widget the library made. UIListLayout ties every
--- zero-order child, so without this the row order is not deterministic.
-local function order(inst, n)
-    if inst then pcall(function() inst.LayoutOrder = n end) end
-    return inst
-end
-
-
-------------------------------------------------------------------
--- TAB: EMOTES
-------------------------------------------------------------------
-T.Emotes:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Emotes" })
--- Two single-line labels rather than one two-line label: the label prefab is
--- AutomaticSize.XY with a 20px base height, and a wrapped string overflows it.
-local _, setStatus = textLabel(T.Emotes, "waiting for a round")
-local _, setStatus2 = textLabel(T.Emotes, "-")
-local _, setHint = textLabel(T.Emotes, "Ctrl+U  window")
-
--- Slot row doubles as the loadout view: the number and the emote it holds.
--- Three per row, because a slot label is "3 · RockinStride" and that needs
--- roughly 210px to stay readable at the hub's default width.
-local slotBox = section(T.Emotes, "Loadout slots  (click a slot, then an emote)")
-UI.slotBtns = {}
-local slotRows = { hbox(slotBox, 26, 6), hbox(slotBox, 26, 6) }
-for i = 1, 6 do
-    local row = slotRows[i <= 3 and 1 or 2]
-    local b = btnIn(row, T.Emotes, {
-        Text = tostring(i),
-        Size = UDim2.fromOffset(200, 26),
-        LayoutOrder = i,
-        Callback = function()
-            if S.assignSlot == i then
-                S.assignSlot = 0
-            else
-                S.assignSlot = i
+    -- Builds a widget and returns its real GuiObject (plus the library proxy,
+    -- for callers that need the proxy API such as SetTicked). With `frame` the
+    -- instance is moved into that frame.
+    local function mkWidget(container, frame, method, cfg)
+        local cb = cfg.Callback
+        if cb then
+            cfg.Callback = function(...)
+                if BUILDING then return end
+                return cb(...)
             end
+        end
+        local box = containerOf(container)
+        local before = {}
+        for _, c in ipairs(box:GetChildren()) do before[c] = true end
+        local ok, proxy = pcall(function() return container[method](container, cfg) end)
+        if not ok then
+            say("widget " .. tostring(method) .. " failed: " .. tostring(proxy), "warn")
+            return nil, nil
+        end
+        local found = nil
+        for _, c in ipairs(box:GetChildren()) do
+            if not before[c] and c:IsA("GuiObject") then
+                found = c
+                break
+            end
+        end
+        if found and frame then pcall(function() found.Parent = frame end) end
+        -- The library never sets LayoutOrder, so every child of a list container is
+        -- tied at 0 and Roblox would sort the ties by instance name. Give each one
+        -- the order it was created in instead.
+        if found then
+            local host = found.Parent or box
+            widgetOrder[host] = (widgetOrder[host] or 0) + 1
+            pcall(function() found.LayoutOrder = widgetOrder[host] end)
+        end
+        return found, proxy
+    end
+
+    local function textLabel(parent, initial)
+        local inst = mkWidget(parent, nil, "Label", { Text = tostring(initial or "") })
+        local function set(text)
+            if inst then pcall(function() inst.Text = tostring(text) end) end
+        end
+        return inst, set
+    end
+
+    local function textLabelIn(frame, container, initial)
+        local inst = mkWidget(container, frame, "Label", { Text = tostring(initial or "") })
+        local function set(text)
+            if inst then pcall(function() inst.Text = tostring(text) end) end
+        end
+        return inst, set
+    end
+
+    local function btnIn(frame, container, cfg)
+        return mkWidget(container, frame, "Button", cfg)
+    end
+
+    local function btn(parent, cfg)
+        return mkWidget(parent, nil, "Button", cfg)
+    end
+
+    local function inputIn(frame, container, cfg)
+        return mkWidget(container, frame, "InputText", cfg)
+    end
+
+    local function chk(parent, cfg)
+        return mkWidget(parent, nil, "Checkbox", cfg)
+    end
+
+    -- The input prefab carries a caption above the box. Drop it wherever the
+    -- box already sits under a header or in a plain row: there it is dead height.
+    local function hideCaption(box)
+        pcall(function()
+            local lbl = box and box:FindFirstChild("Label")
+            if lbl then
+                lbl.Visible = false
+                lbl.Size = UDim2.new(0, 0, 0, 0)
+            end
+        end)
+    end
+
+    -- SetTicked fires the callback unconditionally, so tick from code under a
+    -- mute flag; without it, unticking a box to keep two macros exclusive
+    -- re-enters their callbacks and can flip the box straight back on.
+    local function setTicked(proxy, v)
+        if not (proxy and proxy.SetTicked) then return end
+        local prev = S.muting
+        S.muting = true
+        pcall(function() proxy:SetTicked(v and true or false, true) end)
+        S.muting = prev
+    end
+
+    -- Plain Frame with a list layout: it inherits the parent's width, unlike
+    -- the library's Row helper.
+    local function hbox(parent, height, gap, ord)
+        local box = containerOf(parent)
+        widgetOrder[box] = (widgetOrder[box] or 0) + 1
+        local f = Instance.new("Frame")
+        f.Name = "HBox"
+        f.BackgroundTransparency = 1
+        f.Size = UDim2.new(1, 0, 0, height or 28)
+        f.LayoutOrder = ord or widgetOrder[box]
+        f.Parent = box
+        local l = Instance.new("UIListLayout")
+        l.FillDirection = Enum.FillDirection.Horizontal
+        l.SortOrder = Enum.SortOrder.LayoutOrder
+        l.VerticalAlignment = Enum.VerticalAlignment.Center
+        l.Padding = UDim.new(0, gap or 6)
+        l.Parent = f
+        return f
+    end
+
+    -- Explicit LayoutOrder on a widget the library made. UIListLayout ties every
+    -- zero-order child, so without this the row order is not deterministic.
+    local function order(inst, n)
+        if inst then pcall(function() inst.LayoutOrder = n end) end
+        return inst
+    end
+
+    -- Tab: Emotes
+    T.Emotes:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Emotes" })
+    -- Two single-line labels: the label prefab is AutomaticSize.XY on a 20px
+    -- base height, and a wrapped string overflows it.
+    local _, setStatus = textLabel(T.Emotes, "waiting for a round")
+    local _, setStatus2 = textLabel(T.Emotes, "-")
+    local _, setHint = textLabel(T.Emotes, "Ctrl+U  window")
+
+    -- Slot row doubles as the loadout view. Three per row: a slot label like
+    -- "3 · RockinStride" needs about 210px at the hub's default width.
+    local slotBox = section(T.Emotes, "Loadout slots  (click a slot, then an emote)")
+    UI.slotBtns = {}
+    local slotRows = { hbox(slotBox, 26, 6), hbox(slotBox, 26, 6) }
+    for i = 1, 6 do
+        local row = slotRows[i <= 3 and 1 or 2]
+        local b = btnIn(row, T.Emotes, {
+            Text = tostring(i),
+            Size = UDim2.fromOffset(200, 26),
+            LayoutOrder = i,
+            Callback = function()
+                if S.assignSlot == i then
+                    S.assignSlot = 0
+                else
+                    S.assignSlot = i
+                end
+                S.pendingRender = true
+                S.refreshSoon()
+            end,
+        })
+        UI.slotBtns[i] = b
+    end
+    local _, setSlotHint = textLabel(slotBox, "no slot selected - clicking an emote plays it")
+
+    local ctl = hbox(section(T.Emotes, "Controls"), 26, 6)
+    local playModeBtn = btnIn(ctl, T.Emotes, {
+        Text = "Play only",
+        Size = UDim2.fromOffset(96, 26),
+        LayoutOrder = 1,
+        Callback = function()
+            S.assignSlot = 0
             S.pendingRender = true
             S.refreshSoon()
         end,
     })
-    UI.slotBtns[i] = b
-end
-local _, setSlotHint = textLabel(slotBox, "no slot selected - clicking an emote plays it")
+    UI.playModeBtn = playModeBtn
+    btnIn(ctl, T.Emotes, {
+        Text = "Stop",
+        Size = UDim2.fromOffset(80, 26),
+        LayoutOrder = 2,
+        Callback = function()
+            stopCarry()
+            stopEmote()
+            S.refreshSoon()
+        end,
+    })
+    btnIn(ctl, T.Emotes, {
+        Text = "Re-apply",
+        Size = UDim2.fromOffset(90, 26),
+        LayoutOrder = 3,
+        Callback = function()
+            if S.currentId == 0 then return end
+            playEmote(S.currentId)
+            S.refreshSoon()
+        end,
+    })
+    btnIn(ctl, T.Emotes, {
+        Text = "Fix ragdoll",
+        Size = UDim2.fromOffset(105, 26),
+        LayoutOrder = 4,
+        Callback = function()
+            local ok, why = clearRagdoll()
+            say("ragdoll: " .. tostring(why), ok and "info" or "warn")
+            S.refreshSoon()
+        end,
+    })
+    btnIn(ctl, T.Emotes, {
+        Text = "Refresh items",
+        Size = UDim2.fromOffset(118, 26),
+        LayoutOrder = 5,
+        Callback = function()
+            S.emoteList, S.emoteById = nil, nil
+            ensureIndex()
+            refreshOwned()
+            S.pendingRender = true
+            S.refreshSoon()
+        end,
+    })
 
-local ctl = hbox(section(T.Emotes, "Controls"), 26, 6)
-local playModeBtn = btnIn(ctl, T.Emotes, {
-    Text = "Play only",
-    Size = UDim2.fromOffset(96, 26),
-    LayoutOrder = 1,
-    Callback = function()
-        S.assignSlot = 0
-        S.pendingRender = true
-        S.refreshSoon()
-    end,
-})
-UI.playModeBtn = playModeBtn
-btnIn(ctl, T.Emotes, {
-    Text = "Stop",
-    Size = UDim2.fromOffset(80, 26),
-    LayoutOrder = 2,
-    Callback = function()
-        stopEmote()
-        S.refreshSoon()
-    end,
-})
-btnIn(ctl, T.Emotes, {
-    Text = "Re-apply",
-    Size = UDim2.fromOffset(90, 26),
-    LayoutOrder = 3,
-    Callback = function()
-        if S.currentId == 0 then return end
-        playEmote(S.currentId)
-        S.refreshSoon()
-    end,
-})
-btnIn(ctl, T.Emotes, {
-    Text = "Fix ragdoll",
-    Size = UDim2.fromOffset(105, 26),
-    LayoutOrder = 4,
-    Callback = function()
-        local ok, why = clearRagdoll()
-        say("ragdoll: " .. tostring(why), ok and "info" or "warn")
-        S.refreshSoon()
-    end,
-})
-btnIn(ctl, T.Emotes, {
-    Text = "Refresh items",
-    Size = UDim2.fromOffset(118, 26),
-    LayoutOrder = 5,
-    Callback = function()
-        S.emoteList, S.emoteById = nil, nil
-        ensureIndex()
-        refreshOwned()
-        S.pendingRender = true
-        S.refreshSoon()
-    end,
-})
+    local filterBox = section(T.Emotes, "Filter")
+    UI.searchBox = mkWidget(filterBox, nil, "InputText", {
+        Label = "",
+        PlaceHolder = "search an emote",
+        Value = S.search,
+        Size = UDim2.new(1, 0, 0, 30),
+        Callback = function(_, v)
+            if BUILDING then return end
+            S.search = tostring(v or "")
+            S.page = 1
+            S.pendingRender = true
+        end,
+    })
+    hideCaption(UI.searchBox)
+    chk(filterBox, {
+        Label = "Owned only",
+        Value = S.ownedOnly,
+        Callback = function(_, v)
+            S.ownedOnly = v
+            S.page = 1
+            S.pendingRender = true
+        end,
+    })
 
-local filterBox = section(T.Emotes, "Filter")
-UI.searchBox = mkWidget(filterBox, nil, "InputText", {
-    Label = "",
-    PlaceHolder = "search an emote",
-    Value = S.search,
-    Size = UDim2.new(1, 0, 0, 30),
-    Callback = function(_, v)
-        if BUILDING then return end
-        S.search = tostring(v or "")
-        S.page = 1
-        S.pendingRender = true
-    end,
-})
--- The input prefab carries a caption above the box. This one is already inside
--- a "Filter" header, so drop the caption rather than leave it as dead height.
-pcall(function()
-    local lbl = UI.searchBox and UI.searchBox:FindFirstChild("Label")
-    if lbl then
-        lbl.Visible = false
-        lbl.Size = UDim2.new(0, 0, 0, 0)
+    local gridSection = section(T.Emotes, "Emotes", true)
+    local pagerRow = hbox(gridSection, 26, 6)
+    btnIn(pagerRow, T.Emotes, {
+        Text = "< Prev",
+        Size = UDim2.fromOffset(70, 26),
+        LayoutOrder = 1,
+        Callback = function()
+            if S.page > 1 then S.page = S.page - 1 end
+            S.pendingRender = true
+            S.refreshSoon()
+        end,
+    })
+    btnIn(pagerRow, T.Emotes, {
+        Text = "Next >",
+        Size = UDim2.fromOffset(70, 26),
+        LayoutOrder = 2,
+        Callback = function()
+            S.page = S.page + 1
+            S.pendingRender = true
+            S.refreshSoon()
+        end,
+    })
+    local pageLbl, setPage = textLabelIn(pagerRow, T.Emotes, "page 1")
+    order(pageLbl, 3)
+
+    local host = Instance.new("Frame")
+    host.Name = "EmoteGrid"
+    host.BackgroundTransparency = 1
+    host.Size = UDim2.new(1, 0, 0, 0)
+    host.AutomaticSize = Enum.AutomaticSize.Y
+    host.Parent = containerOf(gridSection)
+
+    local grid = Instance.new("UIGridLayout")
+    grid.CellSize = UDim2.fromOffset(150, 26)
+    grid.CellPadding = UDim2.fromOffset(6, 6)
+    grid.SortOrder = Enum.SortOrder.LayoutOrder
+    grid.Parent = host
+
+    -- Never rebuild the grid inside a widget callback; callbacks only mark it dirty.
+    local rendered = {}
+    local function clearGrid()
+        for _, b in ipairs(rendered) do
+            pcall(function() b:Destroy() end)
+        end
+        rendered = {}
     end
-end)
-local ownedCb = chk(filterBox, {
-    Label = "Owned only",
-    Value = S.ownedOnly,
-    Callback = function(_, v)
-        S.ownedOnly = v
-        S.page = 1
-        S.pendingRender = true
-    end,
-})
-UI.ownedCb = ownedCb
 
-local gridSection = section(T.Emotes, "Emotes", true)
-local pagerRow = hbox(gridSection, 26, 6)
-btnIn(pagerRow, T.Emotes, {
-    Text = "< Prev",
-    Size = UDim2.fromOffset(70, 26),
-    LayoutOrder = 1,
-    Callback = function()
-        if S.page > 1 then S.page = S.page - 1 end
-        S.pendingRender = true
-        S.refreshSoon()
-    end,
-})
-btnIn(pagerRow, T.Emotes, {
-    Text = "Next >",
-    Size = UDim2.fromOffset(70, 26),
-    LayoutOrder = 2,
-    Callback = function()
-        S.page = S.page + 1
-        S.pendingRender = true
-        S.refreshSoon()
-    end,
-})
-local pageLbl, setPage = textLabelIn(pagerRow, T.Emotes, "page 1")
-order(pageLbl, 3)
-
-local host = Instance.new("Frame")
-host.Name = "EmoteGrid"
-host.BackgroundTransparency = 1
-host.Size = UDim2.new(1, 0, 0, 0)
-host.AutomaticSize = Enum.AutomaticSize.Y
-host.Parent = rawContainer(gridSection)
-
-local grid = Instance.new("UIGridLayout")
-grid.CellSize = UDim2.fromOffset(150, 26)
-grid.CellPadding = UDim2.fromOffset(6, 6)
-grid.SortOrder = Enum.SortOrder.LayoutOrder
-grid.Parent = host
-
-S.gridHost = host
-S.gridLayout = grid
-
--- Rebuilding 48 buttons is cheap, but it must never happen inside a widget
--- callback, so the callback only marks the grid dirty.
-local rendered = {}
-local function clearGrid()
-    for _, b in ipairs(rendered) do
-        pcall(function() b:Destroy() end)
+    local function filteredList()
+        local list = ensureIndex()
+        local q = S.search:lower()
+        local out = {}
+        for _, e in ipairs(list) do
+            local keep = true
+            if q ~= "" and not e.name:lower():find(q, 1, true) then keep = false end
+            if keep and S.ownedOnly and not isOwned(e.id) then keep = false end
+            if keep then out[#out + 1] = e end
+        end
+        return out
     end
-    rendered = {}
-end
+    filtered = filteredList
 
-local function filteredList()
-    local list = ensureIndex()
-    local q = S.search:lower()
-    local out = {}
-    for _, e in ipairs(list) do
-        local keep = true
-        if q ~= "" and not e.name:lower():find(q, 1, true) then keep = false end
-        if keep and S.ownedOnly and not isOwned(e.id) then keep = false end
-        if keep then out[#out + 1] = e end
+    local function renderGrid()
+        clearGrid()
+        local list = filtered()
+        local total = #list
+        local pages = math.max(1, math.ceil(total / S.pageSize))
+        if S.page > pages then S.page = pages end
+        if S.page < 1 then S.page = 1 end
+        local first = (S.page - 1) * S.pageSize + 1
+        local last = math.min(total, first + S.pageSize - 1)
+        for i = first, last do
+            local e = list[i]
+            local b = btnIn(host, T.Emotes, {
+                Text = e.name,
+                Size = UDim2.fromOffset(150, 26),
+                LayoutOrder = i,
+                Callback = function()
+                    if S.assignSlot > 0 then
+                        local slot = S.assignSlot
+                        local ok, why = setSlot(slot, e.id)
+                        say(string.format("%s -> slot %d: %s",
+                            e.name, slot, tostring(why)), ok and "info" or "warn")
+                        S.pendingRender = true
+                        S.refreshSoon()
+                    else
+                        local ok, why = playEmote(e.id)
+                        if not ok then say(why, "warn") end
+                        S.refreshSoon()
+                    end
+                end,
+            })
+            if b then
+                b.Parent = host
+                rendered[#rendered + 1] = b
+            end
+        end
+        setPage(string.format("page %d / %d   %d emotes", S.page, pages, total))
+        S.pendingRender = false
     end
-    return out
-end
-filtered = filteredList
 
-local function renderGrid()
-    clearGrid()
-    local list = filtered()
-    local total = #list
-    local pages = math.max(1, math.ceil(total / S.pageSize))
-    if S.page > pages then S.page = pages end
-    if S.page < 1 then S.page = 1 end
-    local first = (S.page - 1) * S.pageSize + 1
-    local last = math.min(total, first + S.pageSize - 1)
-    for i = first, last do
-        local e = list[i]
-        local b = btnIn(host, T.Emotes, {
-            Text = e.name,
-            Size = UDim2.fromOffset(150, 26),
-            LayoutOrder = i,
-            Callback = function()
-                if S.assignSlot > 0 then
-                    local slot = S.assignSlot
-                    local ok, why = setSlot(slot, e.id)
-                    say(string.format("%s -> slot %d: %s",
-                        e.name, slot, tostring(why)), ok and "info" or "warn")
-                    S.pendingRender = true
+    -- Tab: Cosmetics
+    T.Cos:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Cosmetics" })
+    local _, setCosStatus = textLabel(T.Cos, "waiting for a round")
+    local _, setCosStatus2 = textLabel(T.Cos, "-")
+
+    local cosCtl = hbox(section(T.Cos, "Worn"), 26, 6)
+    btnIn(cosCtl, T.Cos, {
+        Text = "Clear all",
+        Size = UDim2.fromOffset(90, 26),
+        LayoutOrder = 1,
+        Callback = function()
+            local n = cosClearAll()
+            say("cosmetics cleared (" .. tostring(n) .. " parts)")
+            S.refreshSoon()
+        end,
+    })
+    btnIn(cosCtl, T.Cos, {
+        Text = "Re-apply",
+        Size = UDim2.fromOffset(90, 26),
+        LayoutOrder = 2,
+        Callback = function()
+            local ids = {}
+            for _, id in ipairs(S.cosWornOrder) do ids[#ids + 1] = id end
+            local n = cosClearAll()
+            local okCount, failCount = 0, 0
+            for _, id in ipairs(ids) do
+                local ok = cosToggle(id)
+                if ok then okCount = okCount + 1 else failCount = failCount + 1 end
+                task.wait(0.05)
+            end
+            say(string.format("re-applied %d, failed %d (cleared %d parts)",
+                okCount, failCount, n))
+            S.refreshSoon()
+        end,
+    })
+    local cosWornLbl, setCosWorn = textLabelIn(cosCtl, T.Cos, "nothing worn")
+    order(cosWornLbl, 3)
+
+    -- One row per worn item, so a single cosmetic can be taken off without
+    -- hunting for it in the grid. Rebuilt only when the worn set changes.
+    local wornSection = section(T.Cos, "Worn items (click to remove)", true)
+    local wornHost = Instance.new("Frame")
+    wornHost.Name = "WornList"
+    wornHost.BackgroundTransparency = 1
+    wornHost.Size = UDim2.new(1, 0, 0, 0)
+    wornHost.AutomaticSize = Enum.AutomaticSize.Y
+    wornHost.Parent = containerOf(wornSection)
+    local wornLayout = Instance.new("UIListLayout")
+    wornLayout.Padding = UDim.new(0, 4)
+    wornLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    wornLayout.Parent = wornHost
+
+    local wornRows = {}
+    local wornSig = ""
+
+    local function wornName(id)
+        local t = itemTable()
+        local e = t and t[id]
+        return (e and e.Name) or tostring(id)
+    end
+
+    local function renderWorn()
+        local ids, seen = {}, {}
+        for _, id in ipairs(S.cosWornOrder) do
+            if not seen[id] then seen[id] = true; ids[#ids + 1] = id end
+        end
+        for id in pairs(S.cosWorn) do
+            if not seen[id] then seen[id] = true; ids[#ids + 1] = id end
+        end
+        local sig = table.concat(ids, ",")
+        if sig == wornSig then return end
+        wornSig = sig
+        for _, b in ipairs(wornRows) do pcall(function() b:Destroy() end) end
+        wornRows = {}
+        for i, id in ipairs(ids) do
+            local b = btnIn(wornHost, T.Cos, {
+                Text = "x  " .. wornName(id),
+                Size = UDim2.fromOffset(320, 24),
+                LayoutOrder = i,
+                Callback = function()
+                    local ok, why = cosToggle(id)
+                    say((ok and "removed " or "cannot remove ") .. wornName(id) .. " " .. tostring(why),
+                        ok and "info" or "warn")
                     S.refreshSoon()
-                else
-                    local ok, why = playEmote(e.id)
-                    if not ok then say(why, "warn") end
-                    S.refreshSoon()
-                end
-            end,
-        })
-        if b then
-            b.Parent = host
-            rendered[#rendered + 1] = b
+                end,
+            })
+            if b then
+                b.Parent = wornHost
+                wornRows[#wornRows + 1] = b
+            end
         end
     end
-    setPage(string.format("page %d / %d   %d emotes", S.page, pages, total))
-    S.pendingRender = false
-end
 
-------------------------------------------------------------------
--- TAB: COSMETICS
-------------------------------------------------------------------
-T.Cos:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Cosmetics" })
-local _, setCosStatus = textLabel(T.Cos, "waiting for a round")
-local _, setCosStatus2 = textLabel(T.Cos, "-")
+    -- Empty tag text means the real DisplayName.
+    local tagSection = section(T.Cos, "Your name (local)")
+    local tagBox = inputIn(tagSection, T.Cos, {
+        PlaceHolder = "empty = real display name",
+        Value = S.tagText,
+        Size = UDim2.fromOffset(280, 28),
+        Callback = function(_, v)
+            if BUILDING then return end
+            S.tagText = tostring(v or "")
+            tagTextUpdate()
+            S.refreshSoon()
+        end,
+    })
+    hideCaption(tagBox)
 
-local cosCtl = hbox(section(T.Cos, "Worn"), 26, 6)
-btnIn(cosCtl, T.Cos, {
-    Text = "Clear all",
-    Size = UDim2.fromOffset(90, 26),
-    LayoutOrder = 1,
-    Callback = function()
-        local n = cosClearAll()
-        say("cosmetics cleared (" .. tostring(n) .. " parts)")
-        S.refreshSoon()
-    end,
-})
-btnIn(cosCtl, T.Cos, {
-    Text = "Re-apply",
-    Size = UDim2.fromOffset(90, 26),
-    LayoutOrder = 2,
-    Callback = function()
-        local ids = {}
-        for _, id in ipairs(S.cosWornOrder) do ids[#ids + 1] = id end
-        local n = cosClearAll()
-        local okCount, failCount = 0, 0
-        for _, id in ipairs(ids) do
-            local ok = cosToggle(id)
-            if ok then okCount = okCount + 1 else failCount = failCount + 1 end
-            task.wait(0.05)
-        end
-        say(string.format("re-applied %d, failed %d (cleared %d parts)",
-            okCount, failCount, n))
-        S.refreshSoon()
-    end,
-})
-local cosWornLbl, setCosWorn = textLabelIn(cosCtl, T.Cos, "nothing worn")
-order(cosWornLbl, 3)
-
--- One row per worn item so a single cosmetic can be taken off without hunting
--- it again in the grid. Rows are rebuilt only when the worn set changes.
-local wornSection = section(T.Cos, "Worn items (click to remove)", true)
-local wornHost = Instance.new("Frame")
-wornHost.Name = "WornList"
-wornHost.BackgroundTransparency = 1
-wornHost.Size = UDim2.new(1, 0, 0, 0)
-wornHost.AutomaticSize = Enum.AutomaticSize.Y
-wornHost.Parent = rawContainer(wornSection)
-local wornLayout = Instance.new("UIListLayout")
-wornLayout.Padding = UDim.new(0, 4)
-wornLayout.SortOrder = Enum.SortOrder.LayoutOrder
-wornLayout.Parent = wornHost
-
-local wornRows = {}
-local wornSig = ""
-
-local function wornName(id)
-    local t = itemTable()
-    local e = t and t[id]
-    return (e and e.Name) or tostring(id)
-end
-
-local function renderWorn()
-    local ids, seen = {}, {}
-    for _, id in ipairs(S.cosWornOrder) do
-        if not seen[id] then seen[id] = true; ids[#ids + 1] = id end
-    end
-    for id in pairs(S.cosWorn) do
-        if not seen[id] then seen[id] = true; ids[#ids + 1] = id end
-    end
-    local sig = table.concat(ids, ",")
-    if sig == wornSig then return end
-    wornSig = sig
-    for _, b in ipairs(wornRows) do pcall(function() b:Destroy() end) end
-    wornRows = {}
-    for i, id in ipairs(ids) do
-        local b = btnIn(wornHost, T.Cos, {
-            Text = "x  " .. wornName(id),
-            Size = UDim2.fromOffset(320, 24),
+    -- Kind selector. Only categories the hub can dress: capes need an R15
+    -- rig, lights are not rig models.
+    local kindRow = hbox(section(T.Cos, "Category"), 26, 6)
+    local kindBtns = {}
+    for i, k in ipairs(COS_KINDS) do
+        kindBtns[i] = btnIn(kindRow, T.Cos, {
+            Text = k.label,
+            Size = UDim2.fromOffset(84, 26),
             LayoutOrder = i,
             Callback = function()
-                local ok, why = cosToggle(id)
-                say((ok and "removed " or "cannot remove ") .. wornName(id) .. " " .. tostring(why),
-                    ok and "info" or "warn")
+                S.cosKind = k.key
+                S.cosList = nil
+                S.cosPage = 1
+                S.cosPendingRender = true
                 S.refreshSoon()
             end,
         })
-        if b then
-            b.Parent = wornHost
-            wornRows[#wornRows + 1] = b
-        end
     end
-end
 
--- The nametag billboard and your own name labels take their text from here;
--- empty means the real DisplayName.
-local tagSection = section(T.Cos, "Your name (local)")
-local tagBox = inputIn(tagSection, T.Cos, {
-    PlaceHolder = "empty = real display name",
-    Value = S.tagText,
-    Size = UDim2.fromOffset(280, 28),
-    Callback = function(_, v)
-        if BUILDING then return end
-        S.tagText = tostring(v or "")
-        tagTextUpdate()
-        S.refreshSoon()
-    end,
-})
-pcall(function()
-    local lbl = tagBox and tagBox:FindFirstChild("Label")
-    if lbl then
-        lbl.Visible = false
-        lbl.Size = UDim2.new(0, 0, 0, 0)
-    end
-end)
-
--- Kind selector. Only categories that AddCosmetics can actually dress are
--- offered; capes need an R15 rig and lights/nametags are not rig models, so
--- they would just fail here.
-local kindRow = hbox(section(T.Cos, "Category"), 26, 6)
-local kindBtns = {}
-for i, k in ipairs(COS_KINDS) do
-    kindBtns[i] = btnIn(kindRow, T.Cos, {
-        Text = k.label,
-        Size = UDim2.fromOffset(100, 26),
-        LayoutOrder = i,
-        Callback = function()
-            S.cosKind = k.key
-            S.cosList = nil
+    local cosFilter = section(T.Cos, "Filter")
+    local cosBox = inputIn(cosFilter, T.Cos, {
+        PlaceHolder = "search cosmetics",
+        Value = "",
+        Size = UDim2.fromOffset(260, 28),
+        Callback = function(_, v)
+            if BUILDING then return end
+            S.cosSearch = tostring(v or "")
             S.cosPage = 1
+            S.cosPendingRender = true
+        end,
+    })
+    hideCaption(cosBox)
+    chk(cosFilter, {
+        Label = "Owned only",
+        Value = false,
+        Callback = function(_, v)
+            S.cosOwnedOnly = v
+            S.cosPage = 1
+            S.cosPendingRender = true
+        end,
+    })
+
+    local cosGridSection = section(T.Cos, "Cosmetics", true)
+    local cosPager = hbox(cosGridSection, 26, 6)
+    btnIn(cosPager, T.Cos, {
+        Text = "< Prev",
+        Size = UDim2.fromOffset(70, 26),
+        LayoutOrder = 1,
+        Callback = function()
+            if S.cosPage > 1 then S.cosPage = S.cosPage - 1 end
             S.cosPendingRender = true
             S.refreshSoon()
         end,
     })
-end
-
-local cosFilter = section(T.Cos, "Filter")
-local cosBox = inputIn(cosFilter, T.Cos, {
-    PlaceHolder = "search cosmetics",
-    Value = "",
-    Size = UDim2.fromOffset(260, 28),
-    Callback = function(_, v)
-        if BUILDING then return end
-        S.cosSearch = tostring(v or "")
-        S.cosPage = 1
-        S.cosPendingRender = true
-    end,
-})
-pcall(function()
-    local lbl = cosBox and cosBox:FindFirstChild("Label")
-    if lbl then
-        lbl.Visible = false
-        lbl.Size = UDim2.new(0, 0, 0, 0)
-    end
-end)
-chk(cosFilter, {
-    Label = "Owned only",
-    Value = false,
-    Callback = function(_, v)
-        S.cosOwnedOnly = v
-        S.cosPage = 1
-        S.cosPendingRender = true
-    end,
-})
-
-local cosGridSection = section(T.Cos, "Cosmetics", true)
-local cosPager = hbox(cosGridSection, 26, 6)
-btnIn(cosPager, T.Cos, {
-    Text = "< Prev",
-    Size = UDim2.fromOffset(70, 26),
-    LayoutOrder = 1,
-    Callback = function()
-        if S.cosPage > 1 then S.cosPage = S.cosPage - 1 end
-        S.cosPendingRender = true
-        S.refreshSoon()
-    end,
-})
-btnIn(cosPager, T.Cos, {
-    Text = "Next >",
-    Size = UDim2.fromOffset(70, 26),
-    LayoutOrder = 2,
-    Callback = function()
-        S.cosPage = S.cosPage + 1
-        S.cosPendingRender = true
-        S.refreshSoon()
-    end,
-})
-local cosPageLbl, setCosPage = textLabelIn(cosPager, T.Cos, "page 1")
-order(cosPageLbl, 3)
-
-local cosHost = Instance.new("Frame")
-cosHost.Name = "CosmeticGrid"
-cosHost.BackgroundTransparency = 1
-cosHost.Size = UDim2.new(1, 0, 0, 0)
-cosHost.AutomaticSize = Enum.AutomaticSize.Y
-cosHost.Parent = rawContainer(cosGridSection)
-
-local cosGrid = Instance.new("UIGridLayout")
-cosGrid.CellSize = UDim2.fromOffset(150, 26)
-cosGrid.CellPadding = UDim2.fromOffset(6, 6)
-cosGrid.SortOrder = Enum.SortOrder.LayoutOrder
-cosGrid.Parent = cosHost
-
-S.cosHost = cosHost
-
-local cosRendered = {}
-local function clearCosGrid()
-    for _, b in ipairs(cosRendered) do
-        pcall(function() b:Destroy() end)
-    end
-    cosRendered = {}
-end
-
-local function cosFiltered()
-    local list = cosIndex(S.cosKind)
-    local q = S.cosSearch:lower()
-    local out = {}
-    for _, e in ipairs(list) do
-        local keep = true
-        if q ~= "" and not e.name:lower():find(q, 1, true) then keep = false end
-        if keep and S.cosOwnedOnly and not isOwned(e.id) then keep = false end
-        if keep then out[#out + 1] = e end
-    end
-    return out
-end
-
-local function renderCosGrid()
-    clearCosGrid()
-    local list = cosFiltered()
-    local total = #list
-    local pages = math.max(1, math.ceil(total / S.cosPageSize))
-    if S.cosPage > pages then S.cosPage = pages end
-    if S.cosPage < 1 then S.cosPage = 1 end
-    local first = (S.cosPage - 1) * S.cosPageSize + 1
-    local last = math.min(total, first + S.cosPageSize - 1)
-    for i = first, last do
-        local e = list[i]
-        local b = btnIn(cosHost, T.Cos, {
-            Text = e.name,
-            Size = UDim2.fromOffset(150, 26),
-            LayoutOrder = i,
-            Callback = function()
-                local ok, why = cosToggle(e.id)
-                if not ok then
-                    S.cosError = why
-                    say("cosmetic " .. e.name .. ": " .. tostring(why), "warn")
-                else
-                    S.cosLast = e.name .. " " .. tostring(why)
-                end
-                S.refreshSoon()
-            end,
-        })
-        if b then
-            b.Parent = cosHost
-            cosRendered[#cosRendered + 1] = b
-        end
-    end
-    setCosPage(string.format("page %d / %d   %d items", S.cosPage, pages, total))
-    S.cosPendingRender = false
-end
-
-------------------------------------------------------------------
--- TAB: INVENTORY  (local unlock-all)
-------------------------------------------------------------------
-T.Inv:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Inventory (local)" })
-local _, setInvStatus = textLabel(T.Inv, "reading inventory...")
-local _, setInvStatus2 = textLabel(T.Inv, "-")
-
-local invCtl = hbox(section(T.Inv, "Owned list"), 26, 6)
-local invUnlockBtn = btnIn(invCtl, T.Inv, {
-    Text = "Unlock all",
-    Size = UDim2.fromOffset(110, 26),
-    LayoutOrder = 1,
-    Callback = function()
-        local ok, why = invUnlockAll()
-        if ok then say(why) else say(why, "warn") end
-        if ok then
-            S.cosList = nil
+    btnIn(cosPager, T.Cos, {
+        Text = "Next >",
+        Size = UDim2.fromOffset(70, 26),
+        LayoutOrder = 2,
+        Callback = function()
+            S.cosPage = S.cosPage + 1
             S.cosPendingRender = true
+            S.refreshSoon()
+        end,
+    })
+    local cosPageLbl, setCosPage = textLabelIn(cosPager, T.Cos, "page 1")
+    order(cosPageLbl, 3)
+
+    local cosHost = Instance.new("Frame")
+    cosHost.Name = "CosmeticGrid"
+    cosHost.BackgroundTransparency = 1
+    cosHost.Size = UDim2.new(1, 0, 0, 0)
+    cosHost.AutomaticSize = Enum.AutomaticSize.Y
+    cosHost.Parent = containerOf(cosGridSection)
+
+    local cosGrid = Instance.new("UIGridLayout")
+    cosGrid.CellSize = UDim2.fromOffset(150, 26)
+    cosGrid.CellPadding = UDim2.fromOffset(6, 6)
+    cosGrid.SortOrder = Enum.SortOrder.LayoutOrder
+    cosGrid.Parent = cosHost
+
+    local cosRendered = {}
+    local function clearCosGrid()
+        for _, b in ipairs(cosRendered) do
+            pcall(function() b:Destroy() end)
         end
-        S.refreshSoon()
-    end,
-})
-btnIn(invCtl, T.Inv, {
-    Text = "Restore real",
-    Size = UDim2.fromOffset(110, 26),
-    LayoutOrder = 2,
-    Callback = function()
-        local ok, why = invRestore()
-        if ok then say(why) else say(why, "warn") end
-        if ok then
-            S.cosList = nil
-            S.cosPendingRender = true
-        end
-        S.refreshSoon()
-    end,
-})
-local invCountLbl, setInvCount = textLabelIn(invCtl, T.Inv, "0 ids")
-order(invCountLbl, 3)
-
-local invHint = section(T.Inv, "Equipped slots (local)")
-local eqCtl = hbox(invHint, 26, 6)
-btnIn(eqCtl, T.Inv, {
-    Text = "Restore slots",
-    Size = UDim2.fromOffset(110, 26),
-    LayoutOrder = 1,
-    Callback = function()
-        local ok, why = equipRestore()
-        local n = skinRestore()
-        if n and n > 0 then
-            why = (ok and why or "no slots to restore") .. "; " .. n .. " skin(s) restored"
-            ok = true
-        end
-        say(why, ok and "info" or "warn")
-        S.refreshSoon()
-    end,
-})
-local eqStatusLbl, setEqStatus = textLabelIn(eqCtl, T.Inv, "-")
-order(eqStatusLbl, 2)
-chk(invHint, {
-    Label = "Wearing a cosmetic also sets its game slot",
-    Value = S.cosSetSlot,
-    Callback = function(_, v) S.cosSetSlot = v end,
-})
-
-local invHint2 = section(T.Inv, "How it works", true)
-textLabel(invHint2, table.concat({
-    "The owned list is one bit per registry id in the Inventory store,",
-    "and every menu in the game reads that same bitfield: the picker,",
-    "the shop, the board, Owns() and OwnedIds(). Writing it locally",
-    "makes all of them believe the whole registry is yours.",
-    "",
-    "The equipped slots are a second buffer in the same store: three",
-    "bytes per slot (slot id, item id). The hub writes that buffer",
-    "too, so the board shows the item as worn.",
-    "",
-    "The G wheel reads neither of those. Each character keeps its own",
-    "copy of the six equipped emotes, and the game feeds that copy to",
-    "the wheel, so the hub mirrors the buffer into it. Pressing G then",
-    "lists the spoofed emotes; picking one is played with the same",
-    "local call the hub uses, because the server only animates emotes",
-    "the account owns.",
-    "",
-    "Skins are a third place: an Attributes table keyed by item id, and",
-    "attribute 3 is the skin id. SetSkin is intercepted the same way, so",
-    "picking a skin for a tool you own works while unlock is on.",
-    "",
-    "What the server will accept is a different question. An equip for",
-    "an id the account really owns is sent to the server and stored.",
-    "An id that only the spoof unlocked stays local: the menu shows it",
-    "and the hub plays it on your rig, but the server never agreed, so",
-    "it is gone after a rejoin. Other players never see either one.",
-    "",
-    "Restore slots puts the snapshot taken before the first local",
-    "write back. Unlock all / Restore real do the same for ownership.",
-}, "\n"))
-
-------------------------------------------------------------------
--- TAB: AUTOMATION
-------------------------------------------------------------------
-T.Auto:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Automation" })
-local _, setAutoStatus = textLabel(T.Auto, "-")
-
-local a1 = section(T.Auto, "Idle emote")
-chk(a1, {
-    Label = "Play a random emote while standing still",
-    Value = S.autoIdle,
-    Callback = function(_, v)
-        S.autoIdle = v
-        S.lastAutoAt = os.clock()
-        say("idle emote " .. (v and "on" or "off"))
-    end,
-})
-local erow = hbox(a1, 28, 6)
-local everyBox = inputIn(erow, T.Auto, {
-    PlaceHolder = "seconds",
-    Value = tostring(S.autoEvery),
-    Size = UDim2.fromOffset(90, 28),
-    Callback = function(_, v)
-        if BUILDING then return end
-        local n = tonumber(v)
-        if n and n >= 5 and n <= 600 then S.autoEvery = math.floor(n) end
-    end,
-})
--- The prefab always carries a "Label" caption above the box; inside a plain
--- row it would just add dead height.
-pcall(function()
-    local lbl = everyBox and everyBox:FindFirstChild("Label")
-    if lbl then
-        lbl.Visible = false
-        lbl.Size = UDim2.new(0, 0, 0, 0)
+        cosRendered = {}
     end
-end)
-btnIn(erow, T.Auto, {
-    Text = "Random now",
-    Size = UDim2.fromOffset(110, 28),
-    LayoutOrder = 2,
-    Callback = function()
-        local list = filtered()
-        if #list == 0 then
-            say("nothing to play", "warn")
+
+    local function cosFiltered()
+        local list = cosIndex(S.cosKind)
+        local q = S.cosSearch:lower()
+        local out = {}
+        for _, e in ipairs(list) do
+            local keep = true
+            if q ~= "" and not e.name:lower():find(q, 1, true) then keep = false end
+            if keep and S.cosOwnedOnly and not isOwned(e.id) then keep = false end
+            if keep then out[#out + 1] = e end
+        end
+        return out
+    end
+
+    local function renderCosGrid()
+        clearCosGrid()
+        local list = cosFiltered()
+        local total = #list
+        local pages = math.max(1, math.ceil(total / S.cosPageSize))
+        if S.cosPage > pages then S.cosPage = pages end
+        if S.cosPage < 1 then S.cosPage = 1 end
+        local first = (S.cosPage - 1) * S.cosPageSize + 1
+        local last = math.min(total, first + S.cosPageSize - 1)
+        for i = first, last do
+            local e = list[i]
+            local b = btnIn(cosHost, T.Cos, {
+                Text = e.name,
+                Size = UDim2.fromOffset(150, 26),
+                LayoutOrder = i,
+                Callback = function()
+                    local ok, why = cosToggle(e.id)
+                    if not ok then
+                        S.cosError = why
+                        say("cosmetic " .. e.name .. ": " .. tostring(why), "warn")
+                    else
+                        S.cosLast = e.name .. " " .. tostring(why)
+                    end
+                    S.refreshSoon()
+                end,
+            })
+            if b then
+                b.Parent = cosHost
+                cosRendered[#cosRendered + 1] = b
+            end
+        end
+        setCosPage(string.format("page %d / %d   %d items", S.cosPage, pages, total))
+        S.cosPendingRender = false
+    end
+
+    -- Tab: Inventory (local unlock-all)
+    T.Inv:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Inventory (local)" })
+    local _, setInvStatus = textLabel(T.Inv, "reading inventory...")
+    local _, setInvStatus2 = textLabel(T.Inv, "-")
+
+    local invCtl = hbox(section(T.Inv, "Owned list"), 26, 6)
+    local invUnlockBtn = btnIn(invCtl, T.Inv, {
+        Text = "Unlock all",
+        Size = UDim2.fromOffset(110, 26),
+        LayoutOrder = 1,
+        Callback = function()
+            local ok, why = invUnlockAll()
+            if ok then say(why) else say(why, "warn") end
+            if ok then
+                S.cosList = nil
+                S.cosPendingRender = true
+            end
+            S.refreshSoon()
+        end,
+    })
+    btnIn(invCtl, T.Inv, {
+        Text = "Restore real",
+        Size = UDim2.fromOffset(110, 26),
+        LayoutOrder = 2,
+        Callback = function()
+            local ok, why = invRestore()
+            if ok then say(why) else say(why, "warn") end
+            if ok then
+                S.cosList = nil
+                S.cosPendingRender = true
+            end
+            S.refreshSoon()
+        end,
+    })
+    local invCountLbl, setInvCount = textLabelIn(invCtl, T.Inv, "0 ids")
+    order(invCountLbl, 3)
+
+    local invHint = section(T.Inv, "Equipped slots (local)")
+    local eqCtl = hbox(invHint, 26, 6)
+    btnIn(eqCtl, T.Inv, {
+        Text = "Restore slots",
+        Size = UDim2.fromOffset(110, 26),
+        LayoutOrder = 1,
+        Callback = function()
+            local ok, why = equipRestore()
+            local n = skinRestore()
+            if n and n > 0 then
+                why = (ok and why or "no slots to restore") .. "; " .. n .. " skin(s) restored"
+                ok = true
+            end
+            say(why, ok and "info" or "warn")
+            S.refreshSoon()
+        end,
+    })
+    local eqStatusLbl, setEqStatus = textLabelIn(eqCtl, T.Inv, "-")
+    order(eqStatusLbl, 2)
+    chk(invHint, {
+        Label = "Wearing a cosmetic also sets its game slot",
+        Value = S.cosSetSlot,
+        Callback = function(_, v) S.cosSetSlot = v end,
+    })
+
+    local invHint2 = section(T.Inv, "How it works", true)
+    textLabel(invHint2, table.concat({
+        "The owned list is one bit per registry id in the Inventory store,",
+        "and every menu in the game reads that same bitfield: the picker,",
+        "the shop, the board, Owns() and OwnedIds(). Writing it locally",
+        "makes all of them believe the whole registry is yours.",
+        "",
+        "The equipped slots are a second buffer in the same store: three",
+        "bytes per slot (slot id, item id). The hub writes that buffer",
+        "too, so the board shows the item as worn.",
+        "",
+        "The G wheel reads neither of those. Each character keeps its own",
+        "copy of the six equipped emotes, and the game feeds that copy to",
+        "the wheel, so the hub mirrors the buffer into it. Pressing G then",
+        "lists the spoofed emotes; picking one is played with the same",
+        "local call the hub uses, because the server only animates emotes",
+        "the account owns.",
+        "",
+        "Skins are a third place: an Attributes table keyed by item id, and",
+        "attribute 3 is the skin id. SetSkin is intercepted the same way, so",
+        "picking a skin for a tool you own works while unlock is on.",
+        "",
+        "What the server will accept is a different question. An equip for",
+        "an id the account really owns is sent to the server and stored.",
+        "An id that only the spoof unlocked stays local: the menu shows it",
+        "and the hub plays it on your rig, but the server never agreed, so",
+        "it is gone after a rejoin. Other players never see either one.",
+        "",
+        "Restore slots puts the snapshot taken before the first local",
+        "write back. Unlock all / Restore real do the same for ownership.",
+    }, "\n"))
+
+    -- Tab: Automation
+    T.Auto:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Automation" })
+    local _, setAutoStatus = textLabel(T.Auto, "-")
+
+    local a1 = section(T.Auto, "Idle emote")
+    chk(a1, {
+        Label = "Play a random emote while standing still",
+        Value = S.autoIdle,
+        Callback = function(_, v)
+            S.autoIdle = v
+            S.lastAutoAt = os.clock()
+            say("idle emote " .. (v and "on" or "off"))
+        end,
+    })
+    local erow = hbox(a1, 28, 6)
+    local everyBox = inputIn(erow, T.Auto, {
+        PlaceHolder = "seconds",
+        Value = tostring(S.autoEvery),
+        Size = UDim2.fromOffset(90, 28),
+        Callback = function(_, v)
+            if BUILDING then return end
+            local n = tonumber(v)
+            if n and n >= 5 and n <= 600 then S.autoEvery = math.floor(n) end
+        end,
+    })
+    hideCaption(everyBox)
+    btnIn(erow, T.Auto, {
+        Text = "Random now",
+        Size = UDim2.fromOffset(110, 28),
+        LayoutOrder = 2,
+        Callback = function()
+            local list = filtered()
+            if #list == 0 then
+                say("nothing to play", "warn")
+                return
+            end
+            local e = list[math.random(1, #list)]
+            local ok, why = playEmote(e.id)
+            if not ok then say(why, "warn") end
+            S.refreshSoon()
+        end,
+    })
+    local _, setAutoCount = textLabel(a1, "-")
+
+    local a2 = section(T.Auto, "Ragdoll")
+    chk(a2, {
+        Label = "Clear the ragdoll flag before playing",
+        Value = S.autoFixRag,
+        Callback = function(_, v) S.autoFixRag = v end,
+    })
+    local _, setRagStatus = textLabel(a2, "-")
+    btn(a2, {
+        Text = "Clear now",
+        Size = UDim2.fromOffset(110, 26),
+        Callback = function()
+            local ok, why = clearRagdoll()
+            say("ragdoll: " .. tostring(why), ok and "info" or "warn")
+            S.refreshSoon()
+        end,
+    })
+
+    local a3 = section(T.Auto, "Window")
+    local _, setKey = textLabel(a3, "Ctrl+U  show / hide")
+    btn(a3, {
+        Text = "Reset layout",
+        Size = UDim2.fromOffset(120, 26),
+        Callback = function() S.resetLayout() end,
+    })
+
+    -- Tab: Movement
+    T.Move:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Movement" })
+
+    -- Read once, retry while a module is still absent from the streaming tree.
+    local MV = { triedAt = 0 }
+
+    local function at(root, ...)
+        local node = root
+        for _, name in ipairs({ ... }) do
+            node = node and node:FindFirstChild(name)
+        end
+        return node
+    end
+
+    local function mvModules()
+        if MV.base then return end
+        if os.clock() - MV.triedAt < 2 then return end
+        MV.triedAt = os.clock()
+        MV.base = need(at(ReplicatedStorage, "Objects", "Game", "Character",
+            "Client", "Movement", "MoveStats", "BaseStats"))
+    end
+
+    local mvLive = section(T.Move, "Live", true)
+    local _, setMvLive = textLabel(mvLive, "waiting for a round")
+    local _, setMvBase = textLabel(mvLive, "-")
+    local mvCtl = hbox(mvLive, 26, 6)
+    btnIn(mvCtl, T.Move, {
+        Text = "Refresh",
+        Size = UDim2.fromOffset(90, 26),
+        LayoutOrder = 1,
+        Callback = function()
+            S.refreshSoon()
+            say("movement: refresh")
+        end,
+    })
+    local mvSpeedLbl, setMvSpeed = textLabelIn(mvCtl, T.Move, "0 studs/s")
+    order(mvSpeedLbl, 2)
+
+    -- Movement macros
+    -- All off by default, reset on every reload, and they stop themselves the
+    -- moment the character dies or the hub is torn down.
+    local MC = {
+        bhop = false,
+        slide = false,
+        wallhop = false,
+        spam = false,
+        slideArmed = false,
+        airJumped = false,
+        lastJump = 0,
+        bhopCount = 0,
+        bhopPeak = 0,
+        djCount = 0,
+        djVy = 0,
+        slidePin = 0,
+        slideSpeed = 0,
+        dirF = -1,
+        dirB = 0,
+        dirL = 0,
+        dirR = 0,
+        dirAt = 0,
+        spamLast = 0,
+        note = "off",
+    }
+
+    -- CharacterService:GetLocalCharacter() is the client-side record
+    -- (Movement, DataRegistry, Model); the controller lives in PlayerModule and
+    -- is the only place a script can write a movement vector the game reads.
+    local function mvRig()
+        if not MV.cs then
+            MV.cs = need(at(ReplicatedStorage, "Services", "Asset", "CharacterService"))
+        end
+        if not MV.cm then
+            local ps = LP:FindFirstChild("PlayerScripts")
+            local pm = ps and ps:FindFirstChild("PlayerModule")
+            if pm then MV.cm = need(pm.ControlModule) end
+        end
+        if not MV.cs then return nil end
+        local ok, lc = pcall(function() return MV.cs:GetLocalCharacter() end)
+        if not ok or not lc then return nil end
+        local mv = lc.Movement
+        local dr = lc.DataRegistry
+        local hrp = lc.PrimaryPart
+        if not (mv and dr and hrp) then return nil end
+        local ac = nil
+        if MV.cm then
+            local ok2, v = pcall(function() return MV.cm.activeController end)
+            if ok2 then ac = v end
+        end
+        return lc, mv, dr, hrp, ac
+    end
+
+    local function crouchKey(mv, down)
+        pcall(function() mv:KeyUsed({ Key = "Crouching", Down = down }) end)
+    end
+
+    -- Writing forwardValue alone does nothing; UpdateMovement(Begin) is what makes
+    -- the controller publish the vector. Cancel is the key-up, so it is also how a
+    -- macro hands control back to the player.
+    local function setDir(ac, f, b, l, r)
+        if not ac then return end
+        if ac.forwardValue == f and ac.backwardValue == b
+            and ac.leftValue == l and ac.rightValue == r then
             return
         end
-        local e = list[math.random(1, #list)]
-        local ok, why = playEmote(e.id)
-        if not ok then say(why, "warn") end
-        S.refreshSoon()
-    end,
-})
-local _, setAutoCount = textLabel(a1, "-")
-
-local a2 = section(T.Auto, "Ragdoll")
-chk(a2, {
-    Label = "Clear the ragdoll flag before playing",
-    Value = S.autoFixRag,
-    Callback = function(_, v) S.autoFixRag = v end,
-})
-local _, setRagStatus = textLabel(a2, "-")
-btn(a2, {
-    Text = "Clear now",
-    Size = UDim2.fromOffset(110, 26),
-    Callback = function()
-        local ok, why = clearRagdoll()
-        say("ragdoll: " .. tostring(why), ok and "info" or "warn")
-        S.refreshSoon()
-    end,
-})
-
-local a3 = section(T.Auto, "Window")
-local _, setKey = textLabel(a3, "Ctrl+U  show / hide")
-btn(a3, {
-    Text = "Reset layout",
-    Size = UDim2.fromOffset(120, 26),
-    Callback = function() S.resetLayout() end,
-})
-
-------------------------------------------------------------------
--- TAB: MOVEMENT
-------------------------------------------------------------------
-T.Move:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Movement" })
-
--- Read once, retry while a module is still absent from the streaming tree.
-local MV = { base = nil, triedAt = 0, cs = nil, cm = nil }
-
-local function at(root, ...)
-    local node = root
-    for _, name in ipairs({ ... }) do
-        node = node and node:FindFirstChild(name)
-    end
-    return node
-end
-
-local function mvModules()
-    if MV.base then return end
-    if os.clock() - MV.triedAt < 2 then return end
-    MV.triedAt = os.clock()
-    MV.base = need(at(ReplicatedStorage, "Objects", "Game", "Character",
-        "Client", "Movement", "MoveStats", "BaseStats"))
-end
-
-local mvLive = section(T.Move, "Live", true)
-local _, setMvLive = textLabel(mvLive, "waiting for a round")
-local _, setMvBase = textLabel(mvLive, "-")
-local mvCtl = hbox(mvLive, 26, 6)
-btnIn(mvCtl, T.Move, {
-    Text = "Refresh",
-    Size = UDim2.fromOffset(90, 26),
-    LayoutOrder = 1,
-    Callback = function()
-        S.refreshSoon()
-        say("movement: refresh")
-    end,
-})
-local mvSpeedLbl, setMvSpeed = textLabelIn(mvCtl, T.Move, "0 studs/s")
-order(mvSpeedLbl, 2)
-
-
-------------------------------------------------------------------
--- TAB: MOVEMENT MACROS
-------------------------------------------------------------------
--- Every macro below was measured live in a round before it was wired up. The
--- numbers in these comments are the ones the test produced, not estimates:
---
---   bhop    6 jumps in 4s; peak horizontal 38.7 studs/s, plain run 33.3.
---   slide   velocity pinned at 4500 while the state is Slide: peak 50 studs/s
---           and the state holds 80-90% of a 4s run (measured 92/81/88% across
---           runs; the dips are re-aims and wall contact). The same slide left
---           alone covers 9.6 studs in 2s and falls back to CrouchMove. That is
---           the trick the game flags as "InfiniteSlide"; no counter fires.
---           Pin 3000, the first version, only held 31.7 - barely above a run.
---   jump 2  a second JumpReact in the air adds vy 15.9 and 3.0 studs of rise.
---           The game's own WallHop counter stayed 0 through it, and the same
---           jump works in open air, so this is the game's second jump and not
---           a wall-only technique. The row says exactly that.
---   spam    the Python gist the user found presses jump every 75ms while Space
---           is held. In-process the same call is JumpReact, so that cadence is
---           reproduced directly; no evdev and no virtual gamepad needed.
---
--- All three default off, are reset on every reload, and stop themselves the
--- moment the character dies or the hub is torn down.
-local MC = {
-    bhop = false,
-    slide = false,
-    wallhop = false,
-    spam = false,
-    slideArmed = false,
-    airJumped = false,
-    lastJump = 0,
-    bhopCount = 0,
-    bhopPeak = 0,
-    djCount = 0,
-    djVy = 0,
-    slidePin = 0,
-    slideSpeed = 0,
-    dirF = -1,
-    dirB = 0,
-    dirL = 0,
-    dirR = 0,
-    dirAt = 0,
-    spamLast = 0,
-    note = "off",
-}
-S.macro = MC
-
--- The three objects a macro needs, resolved through the same modules the game
--- itself uses. CharacterService:GetLocalCharacter() is the client-side record
--- (Movement, DataRegistry, Model); the controller lives in PlayerModule and is
--- the only place a script can write a movement vector that the game reads.
-local function mvRig()
-    if not MV.cs then
-        MV.cs = need(at(ReplicatedStorage, "Services", "Asset", "CharacterService"))
-    end
-    if not MV.cm then
-        local ps = LP:FindFirstChild("PlayerScripts")
-        local pm = ps and ps:FindFirstChild("PlayerModule")
-        if pm then MV.cm = need(pm.ControlModule) end
-    end
-    if not MV.cs then return nil end
-    local ok, lc = pcall(function() return MV.cs:GetLocalCharacter() end)
-    if not ok or not lc then return nil end
-    local mv = lc.Movement
-    local dr = lc.DataRegistry
-    local hrp = lc.PrimaryPart
-    if not (mv and dr and hrp) then return nil end
-    local ac = nil
-    if MV.cm then
-        local ok2, v = pcall(function() return MV.cm.activeController end)
-        if ok2 then ac = v end
-    end
-    return lc, mv, dr, hrp, ac
-end
-
-local function crouchKey(mv, down)
-    pcall(function() mv:KeyUsed({ Key = "Crouching", Down = down }) end)
-end
-
--- Writing forwardValue alone does nothing; UpdateMovement(Begin) is what makes
--- the controller publish the vector. Cancel is the key-up, so it is also how a
--- macro hands control back to the player.
-local function setDir(ac, f, b, l, r)
-    if not ac then return end
-    if ac.forwardValue == f and ac.backwardValue == b
-        and ac.leftValue == l and ac.rightValue == r then
-        return
-    end
-    ac.forwardValue, ac.backwardValue, ac.leftValue, ac.rightValue = f, b, l, r
-    pcall(function() ac:UpdateMovement(Enum.UserInputState.Begin) end)
-end
-
-local function clearDir(ac)
-    if not ac then return end
-    pcall(function() ac:UpdateMovement(Enum.UserInputState.Cancel) end)
-    ac.forwardValue, ac.backwardValue, ac.leftValue, ac.rightValue = 0, 0, 0, 0
-end
-
--- The game overwrites the camera every frame, so "forward" is whatever the
--- player happens to be looking at - and that is often a wall. Blindly holding
--- forward made the slide macro stall (measured: one run moved 0 studs). Picking
--- the openest of the four camera-relative directions is what made it reliable.
-local function pickDir(lc, hrp)
-    local cam = workspace.CurrentCamera
-    if not cam then return -1, 0, 0, 0 end
-    local f = cam.CFrame.LookVector
-    f = Vector3.new(f.X, 0, f.Z)
-    if f.Magnitude < 0.01 then f = Vector3.new(0, 0, -1) end
-    f = f.Unit
-    local r = Vector3.new(f.Z, 0, -f.X)
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    local filter = {}
-    if lc and lc.Model then filter[#filter + 1] = lc.Model end
-    filter[#filter + 1] = cam
-    local rig = rigModel()
-    if rig then filter[#filter + 1] = rig end
-    params.FilterDescendantsInstances = filter
-    local origin = hrp.Position + Vector3.new(0, 1.5, 0)
-    local cands = {
-        { -1, 0, 0, 0, f },
-        { 1, 0, 0, 0, -f },
-        { 0, 0, 0, -1, r },
-        { 0, 0, -1, 0, -r },
-    }
-    local best, bestD = cands[1], -1
-    for _, c in ipairs(cands) do
-        local hit = workspace:Raycast(origin, c[5] * 140, params)
-        local d = hit and hit.Distance or 140
-        if d > bestD then
-            bestD = d
-            best = c
-        end
-    end
-    return best[1], best[2], best[3], best[4]
-end
-
-local function macroStop(reason)
-    MC.bhop, MC.slide, MC.wallhop, MC.spam = false, false, false, false
-    MC.slideArmed = false
-    MC.airJumped = false
-    MC.slidePin, MC.slideSpeed = 0, 0
-    local _, mv, _, _, ac = mvRig()
-    if mv then crouchKey(mv, false) end
-    if ac then clearDir(ac) end
-    -- Keep the checkboxes honest when a macro stops itself (death, teardown).
-    if S.macroChk then
-        for _, w in pairs(S.macroChk) do setTicked(w, false) end
-    end
-    MC.note = reason or "off"
-end
-
-local function macroTick()
-    local lc, mv, dr, hrp, ac = mvRig()
-    if not lc or not mv or not dr or not hrp then
-        MC.note = "waiting for character"
-        return
-    end
-    local okAlive, isAlive = pcall(function() return mv:IsAlive() end)
-    local hum = lc.Humanoid
-    if not okAlive or not isAlive or not hum or hum.Health <= 0 then
-        if MC.bhop or MC.slide or MC.wallhop or MC.spam then macroStop("character died") end
-        return
+        ac.forwardValue, ac.backwardValue, ac.leftValue, ac.rightValue = f, b, l, r
+        pcall(function() ac:UpdateMovement(Enum.UserInputState.Begin) end)
     end
 
-    local grounded = dr:Get("Grounded") and true or false
-    local state = tostring(mv.State)
-    local v = hrp.AssemblyLinearVelocity
-    local hs = math.sqrt(v.X * v.X + v.Z * v.Z)
-    if hs > MC.bhopPeak then MC.bhopPeak = hs end
-
-    -- Auto bhop: one jump per landing. The 0.12s floor keeps the loop from
-    -- re-firing while the Grounded flag is still true on the take-off frame.
-    if MC.bhop and grounded and state ~= "Slide" and state ~= "SlideAir"
-        and (os.clock() - MC.lastJump) > 0.12 then
-        MC.lastJump = os.clock()
-        local ok = pcall(function() mv:JumpReact(true) end)
-        if ok then
-            MC.bhopCount = MC.bhopCount + 1
-            pcall(function() mv.JumpHeldDown = false end)
-        end
+    local function clearDir(ac)
+        if not ac then return end
+        pcall(function() ac:UpdateMovement(Enum.UserInputState.Cancel) end)
+        ac.forwardValue, ac.backwardValue, ac.leftValue, ac.rightValue = 0, 0, 0, 0
     end
 
-    -- Auto slide: drive forward, crouch once there is enough speed for the
-    -- Slide requirement (RelativeSpeed > 19), then keep re-pinning Velocity so
-    -- the friction in the Slide move function never wins. The pin only runs in
-    -- Slide/SlideAir - outside those states Velocity is the game's business.
-    if MC.slide then
-        if not MC.slideArmed then
-            MC.dirF, MC.dirB, MC.dirL, MC.dirR = pickDir(lc, hrp)
-            MC.dirAt = os.clock()
-            setDir(ac, MC.dirF, MC.dirB, MC.dirL, MC.dirR)
-            MC.slideArmed = true
-            MC.slidePin = 0
-        elseif state ~= "Slide" and state ~= "SlideAir"
-            and (os.clock() - (MC.dirAt or 0)) > 0.5 then
-            -- Re-aim only while off-slide: switching direction mid-slide drops
-            -- RelativeSpeed below 19 and ends the state, which is what made the
-            -- first version stall for a third of the run.
-            MC.dirF, MC.dirB, MC.dirL, MC.dirR = pickDir(lc, hrp)
-            MC.dirAt = os.clock()
-            setDir(ac, MC.dirF, MC.dirB, MC.dirL, MC.dirR)
-        end
-        if hs >= 20 then crouchKey(mv, true) end
-        if state == "Slide" or state == "SlideAir" then
-            local vel = dr:Get("Velocity")
-            if typeof(vel) == "Vector3" and vel.Magnitude > 1 then
-                -- 4500 measured in the lobby: median 47.7 studs/s over 3 runs
-                -- (3000 gave 31.7). 6000 was unstable and dropped the state.
-                dr:Set("Velocity", vel.Unit * 4500)
-                MC.slidePin = MC.slidePin + 1
+    -- The game overwrites the camera every frame, so "forward" is often a wall.
+    -- Pick the openest of the four camera-relative directions.
+    local function pickDir(lc, hrp)
+        local cam = workspace.CurrentCamera
+        if not cam then return -1, 0, 0, 0 end
+        local f = cam.CFrame.LookVector
+        f = Vector3.new(f.X, 0, f.Z)
+        if f.Magnitude < 0.01 then f = Vector3.new(0, 0, -1) end
+        f = f.Unit
+        local r = Vector3.new(f.Z, 0, -f.X)
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        local filter = {}
+        if lc and lc.Model then filter[#filter + 1] = lc.Model end
+        filter[#filter + 1] = cam
+        local rig = rigModel()
+        if rig then filter[#filter + 1] = rig end
+        params.FilterDescendantsInstances = filter
+        local origin = hrp.Position + Vector3.new(0, 1.5, 0)
+        local cands = {
+            { -1, 0, 0, 0, f },
+            { 1, 0, 0, 0, -f },
+            { 0, 0, 0, -1, r },
+            { 0, 0, -1, 0, -r },
+        }
+        local best, bestD = cands[1], -1
+        for _, c in ipairs(cands) do
+            local hit = workspace:Raycast(origin, c[5] * 140, params)
+            local d = hit and hit.Distance or 140
+            if d > bestD then
+                bestD = d
+                best = c
             end
-            MC.slideSpeed = hs
         end
-    elseif MC.slideArmed then
+        return best[1], best[2], best[3], best[4]
+    end
+
+    local function macroStop(reason)
+        MC.bhop, MC.slide, MC.wallhop, MC.spam = false, false, false, false
         MC.slideArmed = false
-        crouchKey(mv, false)
-        clearDir(ac)
-    end
-
-    -- Auto jump 2: launch, then fire the second jump near the top of the arc
-    -- (vy < 8), once per airtime. Taken on its own it jumps for you; with bhop
-    -- on, bhop owns the ground jump and this only adds the air jump.
-    if MC.wallhop then
-        if grounded then
-            MC.airJumped = false
-            if not MC.bhop and (os.clock() - MC.lastJump) > 0.15 then
-                MC.lastJump = os.clock()
-                pcall(function() mv:JumpReact(true) end)
-                pcall(function() mv.JumpHeldDown = false end)
-            end
-        elseif not MC.airJumped and v.Y < 8 then
-            local ok = pcall(function() mv:JumpReact(true) end)
-            if ok then
-                MC.airJumped = true
-                MC.djCount = MC.djCount + 1
-                local vy = hrp.AssemblyLinearVelocity.Y
-                if vy > MC.djVy then MC.djVy = vy end
-                pcall(function() mv.JumpHeldDown = false end)
-            end
-        end
-    end
-
-    -- Spam jump, translated from the Python gist the user found: while active it
-    -- presses jump every 75ms with no regard for Grounded, exactly like the
-    -- "hold A" branch of that script. The gist needs evdev + a virtual gamepad
-    -- because it lives outside the game; in-process we can just call the game's
-    -- own jump, which is the same input the game already accepts from us.
-    if MC.spam then
-        if (os.clock() - MC.spamLast) >= 0.075 then
-            MC.spamLast = os.clock()
-            local ok = pcall(function() mv:JumpReact(true) end)
-            if ok then MC.spamCount = MC.spamCount + 1 end
-            pcall(function() mv.JumpHeldDown = false end)
-        end
-    end
-
-    if MC.bhop or MC.slide or MC.wallhop or MC.spam then
-        MC.note = "running"
-    else
-        MC.note = "off"
-    end
-end
-
--- Idle cost when all macros are off: one boolean test every 0.25s, no module
--- lookups and no DataRegistry reads.
-loop(function()
-    while alive() do
-        if MC.bhop or MC.slide or MC.wallhop or MC.spam then
-            task.wait(0.03)
-            pcall(macroTick)
-        else
-            task.wait(0.25)
-        end
-    end
-end)
-
-local macroBox = section(T.Move, "Movement macros (off by default)", true)
-local _, setMacroStatus = textLabel(macroBox, "-")
-local _, setMacroStat = textLabel(macroBox, "-")
-
-local MC_CHK = {} :: { [string]: any }
-
-local function mcBhop(_, v)
-    if S.muting then return end
-    MC.bhop = v and true or false
-    if v then MC.bhopCount, MC.bhopPeak = 0, 0 end
-    say("macro bhop " .. (v and "on" or "off"))
-end
-local function mcSlide(_, v)
-    if S.muting then return end
-    MC.slide = v and true or false
-    if v then
-        MC.slidePin, MC.slideSpeed = 0, 0
-    else
-        MC.slideArmed = false
+        MC.airJumped = false
         MC.slidePin, MC.slideSpeed = 0, 0
         local _, mv, _, _, ac = mvRig()
         if mv then crouchKey(mv, false) end
-        clearDir(ac)
+        if ac then clearDir(ac) end
+        -- Keep the checkboxes honest when a macro stops itself (death, teardown).
+        if S.macroChk then
+            for _, w in pairs(S.macroChk) do setTicked(w, false) end
+        end
+        MC.note = reason or "off"
     end
-    say("macro slide " .. (v and "on" or "off"))
-end
-local function mcWallhop(_, v)
-    if S.muting then return end
-    MC.wallhop = v and true or false
-    if not v then MC.airJumped = false end
-    say("macro jump2 " .. (v and "on" or "off"))
-end
-local function mcSpam(_, v)
-    if S.muting then return end
-    MC.spam = v and true or false
-    if v then MC.spamCount, MC.spamLast = 0, 0 end
-    say("macro spam jump " .. (v and "on" or "off"))
-end
 
-local _, bhopW   = chk(macroBox, {
-    Label = "Auto Bhop - jump on every landing",
-    Value = false, Callback = mcBhop,
-})
-local _, slideW  = chk(macroBox, {
-    Label = "Auto Slide - slide that never loses speed",
-    Value = false, Callback = mcSlide,
-})
-local _, wallhopW = chk(macroBox, {
-    Label = "Auto Jump 2 (wallhop) - second jump in mid-air",
-    Value = false, Callback = mcWallhop,
-})
-local _, spamW   = chk(macroBox, {
-    Label = "Spam Jump - jump every 75ms (the Python gist cadence)",
-    Value = false, Callback = mcSpam,
-})
-MC_CHK.bhop, MC_CHK.slide = bhopW, slideW
-MC_CHK.wallhop, MC_CHK.spam = wallhopW, spamW
-S.macroChk = MC_CHK
+    local function macroTick()
+        local lc, mv, dr, hrp, ac = mvRig()
+        if not lc or not mv or not dr or not hrp then
+            MC.note = "waiting for character"
+            return
+        end
+        local okAlive, isAlive = pcall(function() return mv:IsAlive() end)
+        local hum = lc.Humanoid
+        if not okAlive or not isAlive or not hum or hum.Health <= 0 then
+            if MC.bhop or MC.slide or MC.wallhop or MC.spam then macroStop("character died") end
+            return
+        end
 
-btn(macroBox, {
-    Text = "Stop all macros",
-    Size = UDim2.fromOffset(150, 26),
-    Callback = function()
-        macroStop("stopped manually")
-        say("macro: all off")
-    end,
-})
-textLabel(macroBox, table.concat({
-    "Bhop   tested: 6 jumps / 4s, peak 42.7 vs 33.3 studs/s running.",
-    "Slide  tested: peak ~50 studs/s, stays in Slide 80-90% of the time.",
-    "       old pin 3000 = 31.7; plain run 33.3.",
-    "Jump2  tested: vy 15.9, 3.0 studs of rise. WallHop counter stays 0.",
-    "Spam   tested: 75ms cadence from the Python gist, straight into JumpReact.",
-    "Slide drives itself forward while the macro is on.",
-    "",
-    "No E-Dash here. Tested live once more: playing any emote through the",
-    "local SetEmote path drops the rig to Idle and it stops dead (run 86",
-    "studs / 2.5s, emote 0). A 40-emote sweep with forward held left 38 at",
-    "Idle, the other 2 at 5-7 studs/s. The game's own CharacterTask emote",
-    "remote is no better while the id is not really owned: 23 studs then",
-    "Idle. The emote wheel is a taunt in this build, not a dash.",
-}, "\n"))
-
--- One refresh writes both lines only when the text changed, so the 4Hz tick
--- costs nothing while the tab is closed and the macro state is steady.
-local macroSeen = {}
-local function macroSet(setter, key, text)
-    if macroSeen[key] == text then return end
-    macroSeen[key] = text
-    if setter then setter(text) end
-end
-
-local function refreshMacro()
-    local lc, mv, _, hrp = mvRig()
-    local state, hs = "-", 0
-    if lc and mv and hrp then
-        state = tostring(mv.State)
+        local grounded = dr:Get("Grounded") and true or false
+        local state = tostring(mv.State)
         local v = hrp.AssemblyLinearVelocity
-        hs = math.sqrt(v.X * v.X + v.Z * v.Z)
+        local hs = math.sqrt(v.X * v.X + v.Z * v.Z)
+        if hs > MC.bhopPeak then MC.bhopPeak = hs end
+
+        -- Auto bhop: one jump per landing. The 0.12s floor keeps the loop from
+        -- re-firing while the Grounded flag is still true on the take-off frame.
+        if MC.bhop and grounded and state ~= "Slide" and state ~= "SlideAir"
+            and (os.clock() - MC.lastJump) > 0.12 then
+            MC.lastJump = os.clock()
+            local ok = pcall(function() mv:JumpReact(true) end)
+            if ok then
+                MC.bhopCount = MC.bhopCount + 1
+                pcall(function() mv.JumpHeldDown = false end)
+            end
+        end
+
+        -- Auto slide: drive forward, crouch once there is enough speed for the
+        -- Slide requirement (RelativeSpeed > 19), then keep re-pinning Velocity so
+        -- the friction in the Slide move function never wins. The pin only runs in
+        -- Slide/SlideAir - outside those states Velocity is the game's business.
+        if MC.slide then
+            if not MC.slideArmed then
+                MC.dirF, MC.dirB, MC.dirL, MC.dirR = pickDir(lc, hrp)
+                MC.dirAt = os.clock()
+                setDir(ac, MC.dirF, MC.dirB, MC.dirL, MC.dirR)
+                MC.slideArmed = true
+                MC.slidePin = 0
+            elseif state ~= "Slide" and state ~= "SlideAir"
+                and (os.clock() - (MC.dirAt or 0)) > 0.5 then
+                -- Re-aim only while off-slide: switching direction mid-slide
+                -- drops RelativeSpeed below 19 and ends the state.
+                MC.dirF, MC.dirB, MC.dirL, MC.dirR = pickDir(lc, hrp)
+                MC.dirAt = os.clock()
+                setDir(ac, MC.dirF, MC.dirB, MC.dirL, MC.dirR)
+            end
+            if hs >= 20 then crouchKey(mv, true) end
+            if state == "Slide" or state == "SlideAir" then
+                local vel = dr:Get("Velocity")
+                if typeof(vel) == "Vector3" and vel.Magnitude > 1 then
+                    -- 4500 measured: ~48 studs/s (3000 gave 31.7, 6000 dropped the state).
+                    dr:Set("Velocity", vel.Unit * 4500)
+                    MC.slidePin = MC.slidePin + 1
+                end
+                MC.slideSpeed = hs
+            end
+        elseif MC.slideArmed then
+            MC.slideArmed = false
+            crouchKey(mv, false)
+            clearDir(ac)
+        end
+
+        -- Auto jump 2: launch, then fire the second jump near the top of the arc
+        -- (vy < 8), once per airtime. Taken on its own it jumps for you; with bhop
+        -- on, bhop owns the ground jump and this only adds the air jump.
+        -- Not a wall technique: the game's WallHop counter stays 0 and the same
+        -- jump works in open air.
+        if MC.wallhop then
+            if grounded then
+                MC.airJumped = false
+                if not MC.bhop and (os.clock() - MC.lastJump) > 0.15 then
+                    MC.lastJump = os.clock()
+                    pcall(function() mv:JumpReact(true) end)
+                    pcall(function() mv.JumpHeldDown = false end)
+                end
+            elseif not MC.airJumped and v.Y < 8 then
+                local ok = pcall(function() mv:JumpReact(true) end)
+                if ok then
+                    MC.airJumped = true
+                    MC.djCount = MC.djCount + 1
+                    local vy = hrp.AssemblyLinearVelocity.Y
+                    if vy > MC.djVy then MC.djVy = vy end
+                    pcall(function() mv.JumpHeldDown = false end)
+                end
+            end
+        end
+
+        -- Spam jump: presses jump every 75ms with no regard for Grounded, the
+        -- cadence of the Python gist, straight into the game's own jump.
+        if MC.spam then
+            if (os.clock() - MC.spamLast) >= 0.075 then
+                MC.spamLast = os.clock()
+                local ok = pcall(function() mv:JumpReact(true) end)
+                if ok then MC.spamCount = MC.spamCount + 1 end
+                pcall(function() mv.JumpHeldDown = false end)
+            end
+        end
+
+        if MC.bhop or MC.slide or MC.wallhop or MC.spam then
+            MC.note = "running"
+        else
+            MC.note = "off"
+        end
     end
-    local function flag(on)
-        return on and "ON" or "off"
+
+    loop(function()
+        while alive() do
+            if MC.bhop or MC.slide or MC.wallhop or MC.spam then
+                task.wait(0.03)
+                pcall(macroTick)
+            else
+                task.wait(0.25)
+            end
+        end
+    end)
+
+    local macroBox = section(T.Move, "Movement macros (off by default)", true)
+    local _, setMacroStatus = textLabel(macroBox, "-")
+    local _, setMacroStat = textLabel(macroBox, "-")
+
+    local function mcBhop(_, v)
+        if S.muting then return end
+        MC.bhop = v and true or false
+        if v then MC.bhopCount, MC.bhopPeak = 0, 0 end
+        say("macro bhop " .. (v and "on" or "off"))
     end
-    macroSet(setMacroStatus, "status", string.format(
-        "bhop %s   slide %s   jump2 %s   spam %s   %s   %s   %.0f studs/s",
-        flag(MC.bhop), flag(MC.slide), flag(MC.wallhop), flag(MC.spam),
-        MC.note, state, hs
-    ))
-    macroSet(setMacroStat, "stat", string.format(
-        "bhop %d jumps peak %.0f   slide pin %d @%.0f   jump2 %dx vy %.1f   spam %d",
-        MC.bhopCount, MC.bhopPeak, MC.slidePin, MC.slideSpeed,
-        MC.djCount, MC.djVy, MC.spamCount
-    ))
-end
+    local function mcSlide(_, v)
+        if S.muting then return end
+        MC.slide = v and true or false
+        if v then
+            MC.slidePin, MC.slideSpeed = 0, 0
+        else
+            MC.slideArmed = false
+            MC.slidePin, MC.slideSpeed = 0, 0
+            local _, mv, _, _, ac = mvRig()
+            if mv then crouchKey(mv, false) end
+            clearDir(ac)
+        end
+        say("macro slide " .. (v and "on" or "off"))
+    end
+    local function mcWallhop(_, v)
+        if S.muting then return end
+        MC.wallhop = v and true or false
+        if not v then MC.airJumped = false end
+        say("macro jump2 " .. (v and "on" or "off"))
+    end
+    local function mcSpam(_, v)
+        if S.muting then return end
+        MC.spam = v and true or false
+        if v then MC.spamCount, MC.spamLast = 0, 0 end
+        say("macro spam jump " .. (v and "on" or "off"))
+    end
 
-S.macroStop = macroStop
-S.macroRefresh = refreshMacro
+    local _, bhopW   = chk(macroBox, {
+        Label = "Auto Bhop - jump on every landing",
+        Value = false, Callback = mcBhop,
+    })
+    local _, slideW  = chk(macroBox, {
+        Label = "Auto Slide - slide that never loses speed",
+        Value = false, Callback = mcSlide,
+    })
+    local _, wallhopW = chk(macroBox, {
+        Label = "Auto Jump 2 (wallhop) - second jump in mid-air",
+        Value = false, Callback = mcWallhop,
+    })
+    local _, spamW   = chk(macroBox, {
+        Label = "Spam Jump - jump every 75ms (the Python gist cadence)",
+        Value = false, Callback = mcSpam,
+    })
+    S.macroChk = { bhop = bhopW, slide = slideW, wallhop = wallhopW, spam = spamW }
 
-------------------------------------------------------------------
--- TAB: ABOUT
-------------------------------------------------------------------
-Shell.about(T.About, {
-    game = "Evade",
-    tagline = "Emote, loadout and cosmetic changer for Evade.",
-    build = "NSMW hub v1  |  loader build",
-    what = {
-        "Emotes play through the game's local path, including ids you do not own.",
-        "Loadout writes slots 1-6 through the game's own Equip remote and verifies the result.",
-        "Cosmetics clone onto the rig with RigService.AddCosmetics.",
-        "Inventory unlock-all rewrites the local owned bitfield; Restore puts the snapshot back.",
-        "Automation re-applies an emote on a timer, and Movement has the traversal macros.",
-    },
-    notes = {
-        "The visible body is workspace.Rigs[yourName], not Player.Character.",
-        "Local plays are client-side only: other players see your normal animation.",
-        "Server emotes only accept equipped slots 1-6 while the rig is not ragdolled.",
-        "Slots 7-12 are locked behind a purchase, so only 1-6 are offered.",
-        "Cosmetics and unlock-all never change server state.",
-    },
-    controls = "Ctrl+U  window",
-})
+    btn(macroBox, {
+        Text = "Stop all macros",
+        Size = UDim2.fromOffset(150, 26),
+        Callback = function()
+            macroStop("stopped manually")
+            say("macro: all off")
+        end,
+    })
+    textLabel(macroBox, table.concat({
+        "Bhop   tested: 6 jumps / 4s, peak 42.7 vs 33.3 studs/s running.",
+        "Slide  tested: peak ~50 studs/s, stays in Slide 80-90% of the time.",
+        "       old pin 3000 = 31.7; plain run 33.3.",
+        "Jump2  tested: vy 15.9, 3.0 studs of rise. WallHop counter stays 0.",
+        "Spam   tested: 75ms cadence from the Python gist, straight into JumpReact.",
+        "Slide drives itself forward while the macro is on.",
+        "",
+        "No E-Dash here. Tested live once more: playing any emote through the",
+        "local SetEmote path drops the rig to Idle and it stops dead (run 86",
+        "studs / 2.5s, emote 0). A 40-emote sweep with forward held left 38 at",
+        "Idle, the other 2 at 5-7 studs/s. The game's own CharacterTask emote",
+        "remote is no better while the id is not really owned: 23 studs then",
+        "Idle. The emote wheel is a taunt in this build, not a dash.",
+    }, "\n"))
 
-------------------------------------------------------------------
--- REFRESH
-------------------------------------------------------------------
+    -- A label is written only when its text changed, so the 0.25s tick rewrites
+    -- nothing while the macro state is steady.
+    local macroSeen = {}
+    local function macroSet(setter, key, text)
+        if macroSeen[key] == text then return end
+        macroSeen[key] = text
+        if setter then setter(text) end
+    end
+
+    local function refreshMacro()
+        local lc, mv, _, hrp = mvRig()
+        local state, hs = "-", 0
+        if lc and mv and hrp then
+            state = tostring(mv.State)
+            local v = hrp.AssemblyLinearVelocity
+            hs = math.sqrt(v.X * v.X + v.Z * v.Z)
+        end
+        local function flag(on)
+            return on and "ON" or "off"
+        end
+        macroSet(setMacroStatus, "status", string.format(
+            "bhop %s   slide %s   jump2 %s   spam %s   %s   %s   %.0f studs/s",
+            flag(MC.bhop), flag(MC.slide), flag(MC.wallhop), flag(MC.spam),
+            MC.note, state, hs
+        ))
+        macroSet(setMacroStat, "stat", string.format(
+            "bhop %d jumps peak %.0f   slide pin %d @%.0f   jump2 %dx vy %.1f   spam %d",
+            MC.bhopCount, MC.bhopPeak, MC.slidePin, MC.slideSpeed,
+            MC.djCount, MC.djVy, MC.spamCount
+        ))
+    end
+
+    S.macroStop = macroStop
+
+    -- Tab: About
+    Shell.about(T.About, {
+        game = "Evade",
+        tagline = "Emote, loadout and cosmetic changer for Evade.",
+        build = "NSMW hub v1  |  loader build",
+        what = {
+            "Emotes play through the game's local path, including ids you do not own.",
+            "Loadout writes slots 1-6 through the game's own Equip remote and verifies the result.",
+            "Cosmetics clone onto the rig with RigService.AddCosmetics.",
+            "Inventory unlock-all rewrites the local owned bitfield; Restore puts the snapshot back.",
+            "Automation re-applies an emote on a timer, and Movement has the traversal macros.",
+        },
+        notes = {
+            "The visible body is workspace.Rigs[yourName], not Player.Character.",
+            "Local plays are client-side only: other players see your normal animation.",
+            "Server emotes only accept equipped slots 1-6 while the rig is not ragdolled.",
+            "Slots 7-12 are locked behind a purchase, so only 1-6 are offered.",
+            "Cosmetics and unlock-all never change server state.",
+        },
+        controls = "Ctrl+U  window",
+    })
+
+-- Refresh
 local function refreshStatus()
     local lc = localChar()
     local rig = rigModel()
     local lo = loadout()
-    local slots = 0
+    local slots, owned = 0, 0
     if lo then
         for i = 1, 6 do
             if tonumber(lo["EmoteSlot_" .. tostring(i)]) then slots = slots + 1 end
         end
     end
-    S.slotCount = slots
+    for _ in pairs(S.ownedSet or {}) do owned = owned + 1 end
     local state = "-"
     if lc then
         local ok, v = pcall(function() return lc.DataRegistry:Get("State") end)
@@ -3062,11 +2933,7 @@ local function refreshStatus()
         S.currentName,
         S.playCount,
         slots,
-        (function()
-            local n = 0
-            for _ in pairs(S.ownedSet or {}) do n = n + 1 end
-            return n
-        end)()
+        owned
     ))
     if S.lastError ~= "" then
         setHint("last error: " .. S.lastError)
@@ -3196,11 +3063,9 @@ local function refreshInv()
     end)
 end
 
--- MOVEMENT refresh: reads the live modules each tick so the numbers are the
--- game's own, and never prints a state it could not read. It only touches the
--- labels when the text changed and only runs while its tab is on screen, so an
--- idle hub does not rewrite 20 labels four times a second.
-local mvFrame = rawContainer(T.Move)
+-- Reads the live modules each tick. A label is written only when its text
+-- changed, and nothing is read while the Movement tab is off screen.
+local mvFrame = containerOf(T.Move)
 local mvSeen = {}
 local function setOnce(setter, key, text)
     if mvSeen[key] == text then return end
@@ -3243,8 +3108,8 @@ end
 S.moveRefresh = refreshMove
 
 -- The library sizes each tab to its full content height but leaves the body
--- canvas at 0, so anything past the window edge cannot be reached and the
--- built-in scrollbar does nothing. Point the canvas at the visible tab.
+-- canvas at 0, so the built-in scrollbar does nothing. Point the canvas at the
+-- visible tab.
 local function fitBodyScroll()
     Shell.fit(Window)
 end
@@ -3298,9 +3163,8 @@ S.setWindowVisible = function(v)
 end
 S.toggleWindow = function() return S.setWindowVisible(not S.windowVisible) end
 
--- Normalise the vertical order of every top-level child in each tab. The
--- library leaves them all at LayoutOrder 0, and UIListLayout breaks ties by
--- name, which is why a label could sort above the section it belongs to.
+-- The library leaves every top-level tab child at LayoutOrder 0, and
+-- UIListLayout breaks ties by name.
 do
     local seen = {}
     for _, tab in pairs(T) do
@@ -3331,8 +3195,7 @@ end -- buildUI
 buildUI()
 BUILDING = false
 
--- The library builds the window collapsed and animates Size on ShowTab, so the
--- intended size and open state are forced once the tabs exist.
+-- The library builds the window collapsed and animates Size on ShowTab.
 S.windowVisible = true
 pcall(function()
     Window:SetOpen(true, true)
@@ -3344,8 +3207,8 @@ refreshOwned()
 pcall(cosIndex, S.cosKind)
 pcall(function() S.refreshAll() end)
 
--- A tab switch changes which child is visible, so the scroll canvas has to be
--- recomputed right after it, not only on the next refresh tick.
+-- A tab switch changes which child is visible, so the canvas must be resized
+-- right after it, not only on the next refresh tick.
 pcall(function()
     local body = Window.Window.Content.Body
     conn(body.ChildAdded:Connect(function()
@@ -3360,17 +3223,19 @@ pcall(function()
     end
 end)
 
-------------------------------------------------------------------
--- TEARDOWN / KEYS
-------------------------------------------------------------------
+-- Teardown / keys
 S.teardown = function()
     S.dead = true
     pcall(function() if S.macroStop then S.macroStop("reload") end end)
     pcall(stopEmote)
+    -- Undo the SetCarry wrapper before the next generation can stack on it.
+    if setCarryWrap and CarryService and CarryService.SetCarry == setCarryWrap then
+        pcall(function() CarryService.SetCarry = setCarry end)
+    end
+    pcall(stopCarry)
     pcall(cosClearAll)
-    -- Hand the real owned list and the real slots back before the new
-    -- generation starts, so a reload never snapshots a spoofed buffer as
-    -- "the original".
+    -- Hand the real owned list and slots back before the new generation
+    -- starts, so a reload never snapshots a spoofed buffer as "the original".
     pcall(equipRestore)
     pcall(skinRestore)
     pcall(function()
@@ -3407,10 +3272,7 @@ conn(UserInputService.InputBegan:Connect(function(input, processed)
     end
 end))
 
-------------------------------------------------------------------
--- LOOPS
-------------------------------------------------------------------
--- UI refresh. Cheap: three labels and the slot buttons.
+-- Loops
 loop(function()
     while alive() do
         task.wait(0.25)
@@ -3418,9 +3280,8 @@ loop(function()
     end
 end)
 
--- Keeps the local unlock-all alive: the store replaces its buffer whenever the
--- server reconciles, and that silently drops the spoofed bits. The equipped
--- buffer gets the same treatment for the same reason.
+-- The store replaces both buffers whenever the server reconciles, which
+-- silently drops the spoofed owned bits and the local slot writes.
 loop(function()
     while alive() do
         task.wait(1)
@@ -3445,8 +3306,7 @@ loop(function()
         if alive() then
             pcall(parkUI)
             -- The item folder fills in over the first seconds of a join, so an
-            -- index built from a partial tree stays short for the whole
-            -- session. Rebuild both lists when it grows.
+            -- index built from a partial tree stays short. Rebuild when it grows.
             local _, n = itemTable()
             if n > (S.regCount or 0) then
                 S.regCount = n
@@ -3463,8 +3323,8 @@ loop(function()
     end
 end)
 
--- Idle emote. Only fires when the game itself reports Idle and the rig is
--- genuinely still, so it never fights a movement or a ragdoll.
+-- Idle emote. Only fires when the game reports Idle and the rig is still, so
+-- it never fights a movement or a ragdoll.
 loop(function()
     while alive() do
         task.wait(0.5)
@@ -3490,8 +3350,7 @@ loop(function()
     end
 end)
 
--- The buttons call these; so does a live check, so a test can drive the exact
--- same path a click does instead of a second copy of the logic.
+-- Same functions the buttons call, so a test drives the exact path a click does.
 S.api = {
     writeSlot = writeSlot,
     equipWatch = equipWatch,
@@ -3503,6 +3362,7 @@ S.api = {
     slotValue = slotValue,
     loadout = loadout,
     cosToggle = cosToggle,
+    carryToggle = carryToggle,
     cosApply = cosApply,
     playEmote = playEmote,
     moveRefresh = function() return S.moveRefresh(true) end,

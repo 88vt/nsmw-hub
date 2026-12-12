@@ -1,12 +1,9 @@
 --[[
     NSMW  ·  Blade Ball  ·  v65
-    ------------------------------------------------------------------
-    Autoparry on genuine input. Every press is a real F key event through
-    VirtualInputManager -> UserInputService, so SwordsController handles it
-    exactly like a keyboard press. Remotes.ParryAttempt is never touched:
-    that is the hotbar-button path and it is kick 267 (hsh-p3). The F key
-    path runs through the PRY module instead, which is why it is not the
-    same code path the anti-cheat rejects.
+    Autoparry on genuine input: every press is a real F key event through
+    VirtualInputManager -> UserInputService, handled like a keyboard press.
+    Never fire Remotes.ParryAttempt: that is the hotbar-button path and an
+    instant kick 267 (hsh-p3). The F key path runs through the PRY module.
 
     DWYOR - do with your own risk. Automating a Roblox game can get the
     account banned and that decision is yours alone.
@@ -22,9 +19,7 @@ local G = getgenv()
 
 local HEADLESS = G.BBAP_HEADLESS == true
 
--- =====================================================================
 -- config
--- =====================================================================
 
 local DEFAULTS = {
     -- master
@@ -32,52 +27,30 @@ local DEFAULTS = {
     fpsCap           = 240,
     fflags           = true,
 
-    -- timing model (verified against live data)
+    -- timing model, tuned on live data (seconds unless stated)
     ttrLo            = 0.08,
     ttrHi            = 0.18,
-    minClosing       = 12,
-    minNet           = 25,
+    minClosing       = 12,      -- studs/s
+    minNet           = 25,      -- studs/s
     curveMax         = 0.8,
-    contactMargin    = 2.5,
-    shield           = 0.55,
-    whiffLock        = 2.10,
-    holdMs           = 60,
+    contactMargin    = 2.5,     -- studs
+    shield           = 0.55,    -- the in-game parry shield lasts 0.5 s
+    whiffLock        = 2.10,    -- lock that follows a whiff
+    holdMs           = 60,      -- ms the F key is held
     fitWindow        = 0.25,
     fitMin           = 3,
     sampleDt         = 0.012,
     targetStable     = 0.08,
     stableNear       = 0.04,
-    rearmDist        = 12,
-    maxPressDist     = 55,
-    -- Ceiling for a fast ball that has been observed travelling STRAIGHT for
-    -- long enough to trust the projection. 55 studs is only ~0.12 s of travel
-    -- at 380 sps on the client, which is already past impact on the server, so
-    -- a ball that fast must be committed to from further out. The earlier
-    -- attempt at this (v65 r12) whiffed at 85 studs because it trusted a single
-    -- instantaneous velocity sample on a ball that then curved away; this one
-    -- additionally requires slope-vs-instant agreement over time.
-    fastPressDist    = 55,
-    -- The rendered ball lags the server by a fixed amount that has nothing to
-    -- do with ping: the client interpolates the replicated position, so at
-    -- 330-400 sps the ball shown 40-55 studs out is already ~20-40 studs out
-    -- on the server. Measured from the log: every press that died did so
-    -- 30-80 ms after the press, while every successful deflect reached its
-    -- minimum 130-275 ms after the press - the window's late edge was simply
-    -- past the server-side impact. This is applied scaled by ball speed
-    -- (fast balls cover more ground per unit of lag).
+    rearmDist        = 12,      -- studs
+    maxPressDist     = 55,      -- studs, a hard cap with no speed scaling
+    fastPressDist    = 55,      -- studs, extended cap for a ball proven straight
+    -- the client shows the ball behind the server; scaled by speed, full by 300 sps
     renderLag        = 0.07,
     latPad           = 0.0,
-    -- Close-range commit press (historical). The idea was that a curving ball
-    -- which orbits at 20-33 studs has one moment where its instantaneous
-    -- velocity points at us. Measured live over several runs, committing on
-    -- that instant was a whiff factory: every such press ended with the ball
-    -- 14-17 studs away (a miss), and the 2.1 s lock that followed is what got
-    -- us killed by the NEXT ball. The commit path is therefore gone; only
-    -- commitLead survives, used as the "does it really arrive" bound by the
-    -- clash path.
-    commitDist       = 40,
+    commitDist       = 40,      -- not read, kept so G.BBAP_CFG keeps its keys
     commitLead       = 0.32,
-    fastLead         = 0.10,
+    fastLead         = 0.10,    -- not read, kept so G.BBAP_CFG keeps its keys
 
     -- tier 1
     parryDistance    = 0,    -- 0 -> read workspace PARRY_RANGE
@@ -95,7 +68,7 @@ local DEFAULTS = {
     -- clash / close range
     clashSpam        = true,
     clashDist        = 22,
-    clashEnemyDist   = 16,
+    clashEnemyDist   = 16,      -- not read, kept so G.BBAP_CFG keeps its keys
 
     -- spam
     manualSpamKey    = Enum.KeyCode.X,
@@ -134,10 +107,9 @@ if C.parryDistance <= 0 then
     C.parryDistance = workspace:GetAttribute("PARRY_RANGE") or 9.5
 end
 
--- =====================================================================
 -- state
--- =====================================================================
 
+-- rejected is never used; it stays because ST is shared through api.st
 local ST = {
     press = 0, deflect = 0, whiff = 0, death = 0, abort = 0,
     spam = 0, clash = 0, ability = 0, rejected = 0, panic = 0,
@@ -152,9 +124,7 @@ local function bump(reason, field, n)
     t[field] = (t[field] or 0) + (n or 1)
 end
 
--- =====================================================================
 -- fps
--- =====================================================================
 
 if C.fflags then
     pcall(function()
@@ -167,9 +137,7 @@ if C.fflags then
     end)
 end
 
--- =====================================================================
 -- log
--- =====================================================================
 
 local LOG = G.BBLOG or {}
 G.BBLOG = LOG
@@ -179,18 +147,15 @@ local function L(s)
     ST.last = s
 end
 
--- Clearing must happen in place. Replacing getgenv().BBLOG with a new table
--- leaves this build writing into the old one, which is what made a cleared log
--- look empty while the engine was still logging.
+-- Clear in place: a new table would leave this build writing into the old one.
 local function clearLog()
     table.clear(LOG)
     ST.last = "-"
 end
 
--- =====================================================================
 -- teardown the previous build
--- =====================================================================
-
+-- G.BBAP, G.BBAP_CFG, G.BBLOG, G.BBAP_CONN, G.BBAP_WINDOW and G.BBAP_HEADLESS
+-- outlive a reload and are read by the build being replaced: never rename them.
 local OLD = G.BBAP
 if OLD and type(OLD.unload) == "function" then pcall(OLD.unload) end
 if G.BBAP_CONN then
@@ -200,14 +165,14 @@ end
 pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
 
 local pressing, pressAt, lockUntil, readyAt, nextPressAt = false, 0, 0, 0, 0
-local pending = nil
+local pending
 local hist = {}
 local bstate = {}
-local lastNear, prevNear, prevNearT = {}, {}, 0
+local lastNear, prevNear = {}, {}
 local lastDiag = 0
 local lastPing = 0
 local lastHp, lastAlive = nil, false
-local lastPressInfo = nil
+local lastPressInfo
 local deathHits = 0      -- incremented by Humanoid.Died, drained by the engine
 
 -- connections owned by this build; all dropped by unload()
@@ -217,14 +182,10 @@ local function track(conn)
     return conn
 end
 
--- =====================================================================
 -- latency (smoothed)
--- =====================================================================
 
--- BASE_LAT is the one-way latency at which TTR_LO/TTR_HI were tuned (49 ms
--- ping). Only the EXCESS latency is compensated, so a healthy connection keeps
--- the measured window and a laggy one presses earlier by exactly the extra
--- delay.
+-- TTR_LO / TTR_HI were tuned at a 49 ms ping (one-way BASE_LAT); only the
+-- excess latency is compensated.
 local BASE_LAT = 0.025
 local latency = BASE_LAT
 local pingMs = 0
@@ -253,9 +214,7 @@ local function refreshPing()
     ST.ping = pingMs
 end
 
--- =====================================================================
 -- helpers
--- =====================================================================
 
 local function root()
     local ch = lp.Character
@@ -272,11 +231,10 @@ local function charAttr(name)
     return ok and v or nil
 end
 
--- Humanoid.Died is the one signal the client always sees when it is killed.
--- The heartbeat samples every few ms, which can miss a character that is
--- reparented in the same frame, so the hook is the primary death counter.
--- CharacterAdded can fire before the Humanoid exists, so this waits for it.
-local hookedHum = nil
+-- Humanoid.Died is the one signal the client always sees when it is killed;
+-- the heartbeat can miss a character reparented in the same frame.
+-- CharacterAdded can fire before the Humanoid exists, hence the wait.
+local hookedHum
 local function hookDeath(ch)
     if not ch then return end
     task.spawn(function()
@@ -292,9 +250,7 @@ local function hookDeath(ch)
     end)
 end
 
-track(lp.CharacterAdded:Connect(function(ch)
-    hookDeath(ch)
-end))
+track(lp.CharacterAdded:Connect(function(ch) hookDeath(ch) end))
 if lp.Character then hookDeath(lp.Character) end
 
 local function press()
@@ -311,8 +267,8 @@ local function press()
     return true
 end
 
--- ability hotkey is read from the hotbar label, because the player may have
--- rebound it. Default in game is Q.
+-- the ability hotkey is read from the hotbar label: the player may have
+-- rebound it (in-game default Q)
 local function abilityKey()
     local ok, key = pcall(function()
         local hb = lp.PlayerGui and lp.PlayerGui:FindFirstChild("Hotbar")
@@ -327,6 +283,7 @@ local function abilityKey()
     return (ok and key) or Enum.KeyCode.Q
 end
 
+-- readiness is the hotbar cooldown gradient
 local function abilityReady()
     local ok, ready = pcall(function()
         local g = lp.PlayerGui.Hotbar.Ability.UIGradient
@@ -374,7 +331,7 @@ local P2W = {
     ["Rapture"] = true,
 }
 
--- Per-ball state: target stability and one-press-per-pass bookkeeping.
+-- per-ball state: target stability and one-press-per-pass bookkeeping
 local function stateOf(b, now)
     local st = bstate[b]
     if not st then
@@ -427,14 +384,9 @@ local function sample(b, d, now)
     return closing, decreasing, net
 end
 
--- How long the ball's horizontal direction has stayed constant, in seconds.
--- `hist` only stores ball-to-player DISTANCE, so direction is tracked in the
--- per-ball state instead: each frame the horizontal direction of the relative
--- velocity is compared against the direction held so far, and the timestamp is
--- reset whenever it turns by more than ~5 degrees. This is what distinguishes
--- a genuinely straight fast ball (safe to commit to from far out) from one that
--- happens to be pointing at us this frame and then curves away - the failure
--- mode behind the 83-89 stud whiffs in r12 and r18.
+-- Seconds the ball's horizontal direction has held; reset when it turns more
+-- than ~5 deg. Separates a genuinely straight fast ball (safe to press from far
+-- out) from one that points at us for one frame and then curves away.
 local COS_STRAIGHT = 0.996  -- cos(5 deg)
 local function straightFor(st, relV, now)
     local sp = relV.Magnitude
@@ -453,20 +405,16 @@ local function straightFor(st, relV, now)
     return 0
 end
 
--- How far away a ball may be and still be pressed. Kept as a hard cap: measured
--- live, raising it to 84-97 studs for fast balls produced whiffs where the
--- pressed ball never got closer than 16-20 studs - a ball that looks like it is
--- inbound at that range can still curve away, and the 2.1 s lock that follows
--- is what actually gets us killed. A 600 sps ball at 55 studs is still 0.08 s
--- out, so the cap needs no speed scaling.
+-- Hard cap in studs with no speed scaling: a 600 sps ball at 55 studs is still
+-- 0.08 s out. Higher caps for fast balls whiffed, and the 2.1 s lock that
+-- follows is what gets the character killed.
 local function pressCap(speed, fastOk)
     if fastOk then return C.fastPressDist end
     return C.maxPressDist
 end
 
--- =====================================================================
 -- result tracking
--- =====================================================================
+
 local function resolve(now, r, h)
     if not pending then return end
     local b = pending.ball
@@ -485,16 +433,12 @@ local function resolve(now, r, h)
     if not rebound and not gone and now - pending.t < (pending.life or 1.2) then return end
     local range = pending.range
 
-    -- A dead character has no Humanoid, so h.Health cannot be read. Any health
-    -- loss is recorded by the independent DEATH detector as the single source
-    -- of truth; here we just abandon the press.
+    -- A dead character has no Humanoid, so h.Health cannot be read; deaths are
+    -- counted by Humanoid.Died and the press is only abandoned here.
     local lost = h and h.Health < pending.hp - 0.5
     local inRange = pending.minD <= range + C.contactMargin
-    -- Reaching parry range only counts if the shield was still active at that
-    -- moment. Measured: pressing 800 ms early still ends with the ball passing
-    -- through the 12-stud band (and killing us), which was being logged as a
-    -- "deflect" while the death happened. The shield is 0.5 s, so a ball that
-    -- only reaches range after that is a miss, not a parry.
+    -- Reaching parry range only counts while the shield was still active: a ball
+    -- that arrives after the 0.5 s shield is a miss, however close it came.
     local inWindow = inRange and (pending.tMin - pending.t) <= C.shield + 0.05
     if lost or (not h) then
         ST.abort = ST.abort + 1
@@ -503,41 +447,28 @@ local function resolve(now, r, h)
         local st = bstate[b]
         if st then st.handled = false end
     elseif inWindow then
-        -- The ball entered parry range while our shield was up. That IS the
-        -- result; waiting for a rebound mislabels a slow ball as a whiff when
-        -- the sampling window is short.
+        -- Reaching range inside the shield IS the result; waiting for a rebound
+        -- mislabels a slow ball as a whiff.
         ST.deflect = ST.deflect + 1
         bump(pending.reason, "deflect")
-        -- The distance history describes the ball's INBOUND leg. After the
-        -- bounce that history is a lie: the slope still says "closing" while
-        -- the ball is flying away. Measured in r15 - a ball deflected at min=9
-        -- was pressed again 0.4 s later and ended at min=14 (a whiff plus a
-        -- 2.1 s lock) purely from the pre-bounce slope. Drop it so the next
-        -- estimate is built from post-bounce samples only. The direction
-        -- history is stale for the same reason: pre-bounce straightness says
-        -- nothing about the return leg.
+        -- Drop the inbound history: after the bounce its slope still says
+        -- "closing" and it made a second, whiffing press.
         hist[b] = nil
         local dst = bstate[b]
         if dst then
             dst.dir = nil
-            -- The ball can stay "targeted at us" across the bounce (it is still
-            -- our ball, returning). `tgtSince` therefore survived the deflect and
-            -- let the far-press gate believe we had owned this target for 0.35 s
-            -- when in fact the return leg was one frame old. Reset it so the
-            -- extended cap cannot be used on a fresh inbound leg.
+            -- The ball can stay "targeted at us" across the bounce, so restart
+            -- the ownership timer: the far-press gate must not fire on a return
+            -- leg that is one frame old.
             dst.tgtSince = now
         end
-        -- Re-arm at the shield edge, exactly like v64 (which measured 0 deaths
-        -- in 80 s). An earlier version of this re-armed immediately (+0.10 s)
-        -- on the theory that a rally ball returns in ~300 ms. Live, that made
-        -- the script press a ball that was still flying AWAY after the bounce:
-        -- every death in that run was a press 60-600 ms after a DEFLECT.
+        -- Re-arm 0.12 s after the press, not at once: an immediate re-arm
+        -- pressed balls that were still flying away after the bounce.
         readyAt = pending.t + 0.12
         L(string.format("RESULT DEFLECT d0=%.0f min=%.0f dt=%.0fms%s", pending.d0, pending.minD, (pending.tMin - pending.t) * 1000, rebound and " rebound" or (gone and " gone" or "")))
     elseif not pending.strict then
-        -- spam / clash / panic presses are made on purpose without a timing
-        -- prediction, so "did it reach range" is not a verdict on the model.
-        -- Do not invent a whiff (and its 2.1 s lock) out of them.
+        -- spam / clash presses are made without a timing prediction, so they
+        -- are never scored as a whiff (and its 2.1 s lock)
         bump(pending.reason, "spam")
         L(string.format("RESULT SPAM min=%.0f d0=%.0f", pending.minD, pending.d0))
     else
@@ -552,9 +483,7 @@ local function resolve(now, r, h)
     pending = nil
 end
 
--- =====================================================================
 -- presets
--- =====================================================================
 
 local PRESETS = {
     Safe = {
@@ -584,9 +513,7 @@ local function applyPreset(name)
     return true
 end
 
--- =====================================================================
 -- manual spam key (hold)
--- =====================================================================
 
 local spamHeld = false
 track(UIS.InputBegan:Connect(function(input, gp)
@@ -600,19 +527,15 @@ track(UIS.InputEnded:Connect(function(input)
     end
 end))
 
--- =====================================================================
 -- engine
--- =====================================================================
 
--- Judge an unresolved press before a new one is allowed. A press that never
--- reached range is a whiff and the server lock is real, so mashing again would
--- only pile rejected input on top of a lock we already owe.
+-- Judge an unresolved press before a new one is allowed: a press that never
+-- reached range was a whiff and the server lock is real, so mashing would only
+-- add input on top of a lock already owed.
 local function settlePending(now, nextBall)
     if not pending then return true end
-    -- A press on the SAME ball cannot be replaced while its shield is still
-    -- running, but once the shield has expired the press is over: holding the
-    -- slot on a ball that is still in flight made the second attempt (after a
-    -- curve) impossible, which is the failure this whole block exists for.
+    -- A press on the SAME ball keeps the slot until its shield has expired;
+    -- holding it longer made a second attempt (after a curve) impossible.
     if pending.ball == nextBall and now - pending.t <= C.shield then return false end
     local reached = pending.minD <= pending.range + C.contactMargin
     if reached then
@@ -633,8 +556,8 @@ end
 -- One press gate for every mode. Returns true when the press was accepted.
 local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     if not C.enabled then return false end
-    -- Spam is a probe, so it is allowed to fire while a Predictive press is
-    -- still in flight, but it never claims or replaces that press's slot.
+    -- Spam is a probe, so it may fire while a Predictive press is still in
+    -- flight, but it never claims or replaces that press's slot.
     if reason ~= "manual" and reason ~= "autospam" then
         if pressing or now <= lockUntil or now <= readyAt or now <= nextPressAt then return false end
     end
@@ -650,10 +573,7 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     end
     nextPressAt = now + math.max(C.shield, cd)
     -- Spam presses are cheap probes, not commitments: they must not own the
-    -- pending slot or the 0.55 s cooldown. Measured: an auto-spam press at d=10
-    -- occupied `pending`, the real Predictive press for the same ball was then
-    -- refused ("pressed already"), and the death followed 50 ms later. Spam now
-    -- presses and returns, leaving the parry engine free to do its job.
+    -- pending slot or the cooldown, or they starve the real parry press.
     if reason == "manual" or reason == "autospam" then
         bump(reason, "spam")
         ST.spam = ST.spam + 1
@@ -663,12 +583,11 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     end
     bump(reason, "press")
     if b and r and h then
-        pending = { ball = b, t = now, d0 = d0, minD = d0, tMin = now, hp0 = h.Health, hp = h.Health, range = C.parryDistance,
+        pending = { ball = b, t = now, d0 = d0, minD = d0, tMin = now, hp = h.Health, range = C.parryDistance,
             reason = reason,
             strict = (reason == "Predictive" or reason == "Reactive"),
-            -- How long to watch this press before judging it. Long enough for a
-            -- slow ball to actually arrive, capped so a stalled ball cannot
-            -- hold the slot.
+            -- how long to watch the press before judging it: long enough for a
+            -- slow ball to arrive, capped so a stalled ball cannot hold the slot
             life = math.clamp(d0 / math.max(40, b.AssemblyLinearVelocity.Magnitude) + 0.30, 0.45, 1.5) }
         if st then st.handled = true; st.handledAt = now end
         lastPressInfo = string.format("%s d0=%.0f v=%.0f", reason, d0, b.AssemblyLinearVelocity.Magnitude)
@@ -701,9 +620,8 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
     ST.lock = math.max(0, lockUntil - now)
     ST.mode = C.pressMode
 
-    -- Round bookkeeping. A health drop is NOT counted as a death here: the
-    -- authoritative signal is the death animation / zero health below. This
-    -- block only records round resets so the log is readable.
+    -- A health drop is NOT a death here (Humanoid.Died is the only counter);
+    -- this only logs round resets.
     if h then
         lastHp = h.Health
         lastAlive = true
@@ -717,10 +635,9 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
 
     resolve(now, r, h)
 
-    -- Character death. Humanoid.Died is the authoritative signal and the only
-    -- one used for the counter: a round ending also removes the character, and
-    -- the workspace.Dead entry appears for both, so neither of those is a death.
-    -- Died fires once per life, so it needs no debounce of its own.
+    -- Humanoid.Died is the authoritative death signal: a round ending also
+    -- removes the character, and the workspace.Dead entry appears for both,
+    -- so neither of those is a death.
     if deathHits > 0 then
         ST.death = ST.death + 1
         L(string.format("DEATH pending=%s press=%s", pending and "yes" or "no", tostring(lastPressInfo)))
@@ -732,19 +649,14 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
     deathHits = 0
 
     -- blocked by the game itself: the client refuses to start a parry while
-    -- Stunned / DoNotParry / charging adrenaline. Pressing there is a wasted
-    -- input, so wait it out.
+    -- Stunned / DoNotParry, so pressing there is a wasted input
     local blocked = charAttr("Stunned") == true or charAttr("DoNotParry") == true
 
     table.clear(lastNear)
-    local cand, candT, candNet, candSt = nil, math.huge, nil, nil
+    local cand, candT, candSt = nil, math.huge, nil
     local nFast, nTgt, nLate, nBlocked = 0, 0, 0, 0
     local clashBall, clashSt, clashD = nil, nil, math.huge
     local spamBall, spamSt, spamD = nil, nil, math.huge
-    local panicBall, panicSt, panicD = nil, nil, math.huge
-    -- how many balls are inbound on us at all. Pressing early is only safe when
-    -- nothing else can steal the shield in the meantime.
-    local inbound = 0
     if balls and r then
         local me = r.Position
         for _, b in ipairs(balls:GetChildren()) do
@@ -761,20 +673,11 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
                     if not st.wasTgt then
                         st.wasTgt = true
                         st.tgtSince = now
-                        -- The distance history is collected for EVERY ball, target
-                        -- or not. When a ball switches its target to us, the last
-                        -- ~250 ms of samples belong to its previous trajectory
-                        -- (usually outbound from someone else), and the least
-                        -- squares slope built from them describes the OLD motion.
-                        -- targetStable only waits 80 ms but fitWindow is 250 ms, so
-                        -- the first estimate after acquisition was polluted. Clear
-                        -- it so the first fit is made only of post-acquisition
-                        -- samples.
+                        -- hist covers every ball, so on acquisition its last
+                        -- 250 ms describe the OLD trajectory (targetStable only
+                        -- waits 80 ms): clear it before the first fit.
                         hist[b] = nil
-                        -- Direction history is also stale: the ball was flying
-                        -- on its old course, so any "straight for X s" claim
-                        -- built before this moment is about the wrong
-                        -- trajectory.
+                        -- The direction history is stale for the same reason.
                         st.dir = nil
                         st.dirSince = now
                     end
@@ -786,12 +689,9 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
                 if st.handled and d > C.rearmDist then
                     st.handled = false
                 end
-                -- Time-based re-arm. This is the bug behind every unexplained
-                -- death: one press was spent while a curving ball was still
-                -- far out, the shield expired, the ball turned back in - and
-                -- `handled` was still true, so the only ball that mattered
-                -- could never be pressed again until it went past rearmDist
-                -- (which it never does once it is diving at us).
+                -- Time-based re-arm: a press spent on a curving ball that later
+                -- turned back in left `handled` set, so the only ball that
+                -- mattered could never be pressed again.
                 if st.handled and st.handledAt and now - st.handledAt > C.shield
                     and not (pending and pending.ball == b) then
                     st.handled = false
@@ -801,74 +701,47 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
                     lastNear[#lastNear + 1] = { d, isTgt, v.Magnitude }
                 end
 
-                -- clash candidate: a ball that is ours, close, and still coming.
-                -- A ball parked in front of us at 9 studs is not a threat and
-                -- pressing at it only burns the cooldown.
-                -- Relative velocity, computed once and used by every consumer in
-                -- this iteration: the candidate pickers below, the closing speed
-                -- and the closest-approach projection. Using raw ball velocity for
-                -- some of them and relative velocity for others made them disagree
-                -- whenever the character moved - a ball that was closing because WE
-                -- ran into it looked like an inbound threat to one estimator and
-                -- not to the other.
-                local pv = Vector3.new(0, 0, 0)
-                if r then
-                    local a = r.AssemblyLinearVelocity
-                    pv = Vector3.new(a.X, 0, a.Z)
-                end
+                -- One relative velocity (ball minus ours, flat) for every
+                -- estimator below. Mixing in the raw ball velocity made them
+                -- disagree whenever the character moved.
+                local a = r.AssemblyLinearVelocity
+                local pv = Vector3.new(a.X, 0, a.Z)
                 local relV = Vector3.new(v.X - pv.X, 0, v.Z - pv.Z)
                 local toUs = d > 0.5 and (flat - me).Unit or Vector3.new()
                 local approachV = -toUs:Dot(relV)
-                -- Direction tracking runs every frame for every ball, from the
-                -- moment we see it, so that by the time a fast ball becomes
-                -- pressable we already know whether it has been flying straight.
+                -- Direction tracking runs every frame for every ball, so
+                -- straightness is already known when a fast ball is pressable.
                 local straightDur = straightFor(st, relV, now)
+                -- clash candidate: ours, close and still coming. A ball parked
+                -- in front of us is no threat; pressing it burns the cooldown.
                 if isTgt and d <= C.clashDist and approachV > C.minClosing * 0.5 and d < clashD then
                     clashBall, clashSt, clashD = b, st, d
                 end
-                -- panic candidate: ours, inside contact range, inbound, never pressed
-                if isTgt and not st.handled and approachV > 0 and d <= range + C.contactMargin and d < panicD then
-                    panicBall, panicSt, panicD = b, st, d
-                end
-                -- auto spam candidate: ours, inbound, and still FAR ENOUGH that the
-                -- shield would be up when it arrives. Pressing at contact range is
-                -- already too late (server ball leads the client) - measured, every
-                -- auto-spam press at d=10 ended in a death 50 ms later. Spam exists
-                -- to cover the gap between cooldowns, not to replace the parry.
+                -- auto spam candidate: ours, inbound and still FAR ENOUGH that
+                -- the shield is up when it arrives. Pressing at contact range is
+                -- too late: the server ball leads the client.
                 if isTgt and approachV > 0 and d < spamD
                     and d <= C.autoSpamDist and d > range + C.contactMargin then
                     spamBall, spamSt, spamD = b, st, d
                 end
-                -- count everything heading at us, not just the chosen candidate
-                if isTgt and approachV > C.minClosing * 0.4 and d < 120 then
-                    inbound = inbound + 1
-                end
-
                 if d < 120 and v.Magnitude > C.minClosing then
                     local closing, decreasing, net = sample(b, d, now)
                     local inst = approachV
 
-                    -- Projected closest approach in the flat plane, using relative
-                    -- velocity. A ball whose line passes well outside parry range is
-                    -- not going to hit us even if the distance is shrinking.
-                    -- Measured: pressing such a ball at 84 studs ended at min=16-20
-                    -- studs - a whiff and a 2.1 s lock.
+                    -- Projected closest approach in the flat plane: a ball
+                    -- whose line passes outside parry range will not hit us
+                    -- even while the distance is shrinking.
                     local missD = math.huge
-                    local vf = relV
-                    local spf = vf.Magnitude
+                    local spf = relV.Magnitude
                     if spf > 5 then
                         local rel = flat - me
-                        local tca = -rel:Dot(vf) / (spf * spf)
+                        local tca = -rel:Dot(relV) / (spf * spf)
                         if tca > 0 then
-                            missD = (rel + vf * tca).Magnitude
+                            missD = (rel + relV * tca).Magnitude
                         end
                     end
-                    -- Confidence in the projection, not a boolean. 1.0 = the ball
-                    -- line passes through the centre of parry range, 0 = it passes
-                    -- contactMargin outside it. Gates far presses: a ball whose
-                    -- line misses parry range entirely is the measured WHIFF
-                    -- (d=52, 241 sps, min=20 studs), while a ball that merely
-                    -- grazes the edge is still parryable.
+                    -- 1.0 = the line passes through the centre of parry range,
+                    -- 0 = contactMargin outside it. Gates far presses.
                     local missConf = math.clamp(
                         (range + C.contactMargin - missD) / (range * 0.5), 0, 1)
                     local willHit = missD <= range - 3.0
@@ -883,33 +756,21 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
                             if st.handled then
                                 nBlocked = nBlocked + 1
                             elseif C.pressMode == "Reactive" then
-                                -- Triggerbot. Same quantity as Predictive - time
-                                -- until the ball reaches parry range - but with a
-                                -- single late threshold instead of a window. A
-                                -- pure distance trigger is not usable: at 106 sps
-                                -- the replicated position is already ~3 studs
-                                -- stale, so "13 studs" is really 10 and the press
-                                -- lands after the ball. Leading by time fixes it.
-                                -- Reactive now requires BOTH estimators to agree
-                                -- the ball is inbound: the slope-based `closing`
-                                -- AND the instantaneous `inst` must be positive
-                                -- and above minClosing. Before, `decreasing` (a
-                                -- two-sample comparison) could be true while `inst`
-                                -- was already negative (ball had started curving
-                                -- away), and the press would fire on stale history.
+                                -- Triggerbot: time-to-range with one late threshold
+                                -- (a pure distance trigger reads a stale position).
+                                -- Both estimators must agree the ball is inbound.
                                 local est0 = math.max(closing or 0, inst)
                                 if inst > C.minClosing and (closing or 0) > C.minClosing and decreasing ~= false then
                                     local t0 = (d - range) / est0
-                                    -- A rally ball accelerates hard: 113 -> 251 sps
-                                    -- inside two seconds. A fixed lead is therefore
-                                    -- late on the later hits, so the lead grows with
-                                    -- speed and is capped just under the shield.
+                                    -- A rally ball accelerates hard (113 -> 251
+                                    -- sps in two seconds), so the lead grows with
+                                    -- speed and is capped under the shield.
                                     local lead = math.clamp(C.triggerTime + (est0 - 100) / 1200, C.triggerTime, C.shield - 0.30)
                                     local thr = lead + (latency - BASE_LAT) * math.clamp(est0 / 250, 0, 1) + C.latPad
                                     if t0 <= thr and t0 >= 0.02
                                         and d <= pressCap(est0) and not blocked then
                                         if t0 < candT then
-                                            cand, candT, candNet, candSt = b, t0, net, st
+                                            cand, candT, candSt = b, t0, st
                                         end
                                     end
                                 end
@@ -919,42 +780,20 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
                                 if net and net < netFloor then approaching = false end
                                 local curvOk = true
                                 if inst > 0 then
-                                    -- Curvature check must use the HORIZONTAL
-                                    -- relative velocity only. The old code used
-                                    -- full 3D `v`, so a ball with a strong Y
-                                    -- component (a lob) looked like it was
-                                    -- curving laterally when it was going
-                                    -- straight in the X/Z plane.
+                                    -- Horizontal relative velocity only: the Y
+                                    -- component of a lob would look like curve.
                                     local lateral = (relV + toUs * inst).Magnitude
                                     curvOk = lateral <= inst * C.curveMax
                                 end
                                 if approaching and curvOk then
-                                    -- Smoothed estimator: blend the slope-based
-                                    -- closing speed with the instantaneous relative
-                                    -- closing speed. `math.max` always picks the
-                                    -- optimistic (faster) value, which makes TTR
-                                    -- too small and presses early. A blend is
-                                    -- stabler - BUT when the history was just
-                                    -- cleared (new target acquisition), `closing`
-                                    -- is nil and the blend must fall back to
-                                    -- `inst` ALONE, not to inst/2: halving a
-                                    -- 392 sps ball's closing speed doubles its
-                                    -- TTR and the press arrives after impact
-                                    -- (measured: 2 deaths at v=317/392 in r15).
+                                    -- Blend slope and instantaneous closing speed.
+                                    -- On a fresh target `closing` is nil: use inst
+                                    -- alone (halving it doubled a fast ball's TTR).
                                     local est
                                     if closing then
-                                        -- A rally ball accelerates hard (measured
-                                        -- 113 -> 251 sps in two seconds), and a
-                                        -- blend of slope and instantaneous speed
-                                        -- UNDERSTATES an accelerating ball: the
-                                        -- slope is averaged over older, slower
-                                        -- samples. That produced the r21 deaths -
-                                        -- pressed at ttr 0.11-0.13 and dead 40-50 ms
-                                        -- later, i.e. the ball arrived at roughly
-                                        -- twice the predicted rate. When the
-                                        -- instantaneous speed clearly exceeds the
-                                        -- slope, the ball is speeding up, so trust
-                                        -- the instantaneous value.
+                                        -- The slope is averaged over older,
+                                        -- slower samples, so it understates an
+                                        -- accelerating ball: trust inst.
                                         if inst > closing * 1.15 then
                                             est = inst
                                         else
@@ -965,71 +804,34 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
                                     end
                                     if est > C.minClosing then
                                         local t = (d - range) / est
-                                        -- Latency shift. The client's ball position
-                                        -- lags the server by roughly one-way ping,
-                                        -- but that only matters for a fast ball: a
-                                        -- 45 sps ball moves 4 studs in 100 ms while
-                                        -- a 400 sps ball moves 40. Applying the full
-                                        -- ping shift to every ball was measured to
-                                        -- break slow shots badly - with a 233 ms
-                                        -- ping spike the window slid to 0.29-0.39 s
-                                        -- and pressed a 28-stud, 45 sps ball that
-                                        -- never arrived (whiff + 2.1 s lock).
+                                        -- The shown ball lags the server, but only
+                                        -- a fast ball cares: the full ping shift on
+                                        -- slow shots pressed balls that never arrived.
                                         local speedK = math.clamp(est / 250, 0, 1)
-                                        -- renderLag compensates the fact that the
-                                        -- client shows the ball behind the server.
-                                        -- It must only apply to genuinely FAST balls:
-                                        -- applied to a 115-170 sps ball it pushed the
-                                        -- window to ttr 0.15-0.23 and produced 5
-                                        -- whiffs in one run (balls that curved and
-                                        -- passed 12-16 studs wide). The measured
-                                        -- deaths it fixes were all 290-400 sps, and
-                                        -- the timing evidence says the shift must be
-                                        -- FULL by 300 sps: a 311 sps ball pressed at
-                                        -- the old window (d=44) reached the server
-                                        -- only ~12 studs out and killed 40 ms later,
-                                        -- while every successful deflect reached its
-                                        -- closest point 157-212 ms after the press.
+                                        -- renderLag only for genuinely fast balls;
+                                        -- on 115-170 sps it pushed the window out
+                                        -- and produced whiffs.
                                         local lagK = math.clamp((est - 200) / 100, 0, 1)
                                         local shift = (latency - BASE_LAT) * speedK + C.renderLag * lagK
                                         local lo = math.max(0.03, C.ttrLo + shift)
                                         local hi = math.min(0.40, C.ttrHi + shift)
-                                        -- Fast straight balls are lost at the LATE edge:
-                                        -- measured deaths ~100 ms after a press made at
-                                        -- d=53 ttr=0.13 v=280-350, i.e. the client's
-                                        -- rendered position lags the server enough that
-                                        -- the normal window presses after arrival. The
-                                        -- shield is 0.5 s, so pressing earlier is free
-                                        -- UNLESS the ball curves away and never arrives -
-                                        -- which is exactly what `willHit` rules out. A
-                                        -- projected miss inside parry range is the only
-                                        -- condition for the wider window; everything else
-                                        -- keeps the normal one.
+                                        -- Fast straight balls are lost at the LATE
+                                        -- edge, so they may also press before `lo`;
+                                        -- willHit rules out the ones that curve away.
                                         local straightFast = willHit and est > 330
                                             and v.Magnitude > 330 and curvOk
                                             and (not net or net > est * 0.5)
-                                        -- Closest approach as a confidence score,
-                                        -- not just a boolean for fast balls. A ball
-                                        -- whose projected line runs through the
-                                        -- MIDDLE of parry range is safe to press
-                                        -- earlier than one that only grazes the
-                                        -- edge, because the shield stays up while
-                                        -- it travels. That lead is graded by
-                                        -- missConf and only starts above 250 sps,
-                                        -- where the client/server gap is large
-                                        -- enough to matter. dCap is untouched, so
-                                        -- this cannot recreate the far-press
-                                        -- whiffs that were measured at 75+ studs.
+                                        -- Extra lead graded by how centrally the
+                                        -- line crosses parry range; dCap is not
+                                        -- touched, so no far-press whiffs.
                                         local hiEff = hi
                                         if est > 330 and missConf > 0.55 then
                                             local lead = (missConf - 0.55) * 0.55
                                                 * math.clamp((est - 330) / 120, 0, 1)
                                             hiEff = math.min(C.shield - 0.10, hi + lead)
                                         end
-                                        -- A very slow ball that stalls (measured: 65 sps
-                                        -- pressed at 21 studs reached range only after
-                                        -- 632 ms, i.e. after the 0.5 s shield) must not
-                                        -- be pressed from range. Only press it up close.
+                                        -- A stalled slow ball can outlast the
+                                        -- shield: only press it up close.
                                         local slowOk = est > 80 or d <= range * 2.0
                                         if C.minReactionMs > 0 then
                                             local wait = (C.minReactionMs / 1000) - (now - st.tgtSince)
@@ -1037,35 +839,11 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
                                                 lo = math.max(lo, t + 0.001)
                                             end
                                         end
-                                        -- The extended cap is only for a ball that
-                                        -- has PROVEN it is straight, not one that
-                                        -- merely looks straight right now. It needs
-                                        -- willHit (projection through parry
-                                        -- range), curvOk (horizontal lateral speed
-                                        -- small vs closing), slope-vs-instant
-                                        -- agreement, AND a direction history that
-                                        -- has stayed within a few degrees for
-                                        -- >= 0.12 s. r12 (85 studs, one sample)
-                                        -- and r18 (83-89 studs, one frame of
-                                        -- agreement) both whiffed at exactly this
-                                        -- distance: the ball was straight until it
-                                        -- was pressed, then turned.
+                                        -- The extended cap needs a PROVEN straight
+                                        -- ball: one that just bounced off us and
+                                        -- pointed our way whiffed at 83-94 studs.
                                         local fastOk = straightFast and missConf >= 0.5
                                             and straightDur >= 0.12
-                                            -- ...and only for a target that has been
-                                            -- ours long enough to be trusted. Every
-                                            -- measured whiff at 83-94 studs was a
-                                            -- ball that had just been deflected off
-                                            -- us and then re-acquired as a target
-                                            -- from far out: the projection was
-                                            -- right, but the ball's target changed
-                                            -- again before arrival and it sailed
-                                            -- past at min=16-18 studs. Requiring
-                                            -- 0.35 s of uninterrupted ownership
-                                            -- means a far, fast commitment is only
-                                            -- made on a ball that has genuinely been
-                                            -- coming at us, not one that just
-                                            -- bounced off and pointed our way.
                                             and (now - st.tgtSince) >= 0.35
                                         local dCap = pressCap(est, fastOk)
                                         if not blocked and slowOk and d <= dCap and t >= 0.02 then
@@ -1073,29 +851,18 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
                                             if t >= lo and t <= hiEff then
                                                 take = true
                                             elseif straightFast and t < lo and t >= 0.05 then
-                                                -- already inside the window on the client:
-                                                -- the true ball is even closer than shown
-                                                -- and the shield covers the rest. BUT only
-                                                -- if there is still time for the press to
-                                                -- reach the server before the ball does:
-                                                -- the press travels one-way latency, the
-                                                -- rendered ball is renderLag behind the
-                                                -- server one, so t must cover both plus a
-                                                -- margin. Measured r21 deaths: pressed at
-                                                -- ttr 0.11-0.13, dead 40-50 ms later -
-                                                -- the attempt had not arrived yet.
+                                                -- Already inside the window on the client (the
+                                                -- true ball is closer still); t >= 0.05 leaves
+                                                -- the press time to reach the server.
                                                 take = true
                                             end
                                             if take then
-                                                -- Smooth version of the old binary
-                                                -- missOk gate. Close balls bypass it
-                                                -- (a late curve can still hit at
-                                                -- that range); far presses must be
-                                                -- on a line that passes through
-                                                -- parry range.
+                                                -- Close balls bypass the miss
+                                                -- gate; far presses must be on a
+                                                -- line through parry range.
                                                 if d <= range * 1.8 or missConf >= 0.20 then
                                                     if t < candT then
-                                                        cand, candT, candNet, candSt = b, t, net, st
+                                                        cand, candT, candSt = b, t, st
                                                     end
                                                 else
                                                     nLate = nLate + 1
@@ -1106,15 +873,9 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
                                         end
                                     end
                                 end
-                                -- Commit press removed on purpose. Measured over
-                                -- several runs: every press it added ended at
-                                -- min=14-17 studs, i.e. the ball never actually
-                                -- arrived, which the server scores as a WHIFF.
-                                -- The 2.1 s lock that follows is then what lets
-                                -- the next real ball kill us. A curving ball that
-                                -- orbits and turns in is not predictable enough
-                                -- to press early; the slope model's silence is
-                                -- the correct behaviour.
+                                -- No commit press on a curving ball that turns
+                                -- in: every such press whiffed, and the lock that
+                                -- followed let the next real ball kill.
                             end
                         end
                     end
@@ -1126,40 +887,26 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
     if #lastNear > 0 then
         table.sort(lastNear, function(a, b) return a[1] < b[1] end)
         prevNear = table.clone(lastNear)
-        prevNearT = now
     end
 
-    -- 1. predictive / reactive autoparry
-    local fired = false
+    -- predictive / reactive autoparry
     if cand and not blocked then
         local t = candT
         if C.jitter > 0 then t = t + (math.random() * 2 - 1) * C.jitter end
         local skip = C.skipChance > 0 and math.random() < C.skipChance
         if not skip then
             local d0 = (Vector3.new(cand.Position.X, r.Position.Y, cand.Position.Z) - r.Position).Magnitude
-            if tryPress(now, cand, r, h, ST.mode, d0, candSt, C.cooldownMs / 1000, t) then
-                fired = true
-            end
+            tryPress(now, cand, r, h, ST.mode, d0, candSt, C.cooldownMs / 1000, t)
         end
     end
 
-    -- 1b. late press: removed. lateBall was never assigned anywhere in the
-    -- loop, so this block was dead code. The straightFast early-press path
-    -- already covers the "already inside window" case.
+    -- No panic press at contact range: the server ball runs ~0.1 s ahead of
+    -- the rendered one, so a press at d=11 lands after impact and spends the
+    -- shield the NEXT ball needs.
 
-    -- 2. panic press: deliberately removed. Measured repeatedly: a ball that
-    -- reaches contact range unpressed is already lost - the server ball runs
-    -- ~0.1 s ahead of the rendered one, so pressing at d=11 lands after impact.
-    -- It also spends the shield and cooldown that the NEXT ball needs. 3 of the
-    -- 5 deaths in one measured run were exactly this: DEFLECT, then a panic
-    -- press 0.5 s later, then death 30 ms after the panic press.
-
-    -- 3. clash: close-range re-press. A ball already at 10-11 studs is NOT
-    -- winnable: measured, every clash press made that close ended in a death
-    -- 30-50 ms later (the server ball is already at the target). So a clash
-    -- press is only allowed while the ball still has 0.16 s of travel left -
-    -- enough for the input round-trip plus the shield - which also keeps it
-    -- from duplicating the panic failure.
+    -- clash: close-range re-press. A ball already at 10-11 studs is NOT
+    -- winnable (the server ball is already at the target), so a clash press
+    -- needs at least 0.16 s of travel left: input round-trip plus the shield.
     if C.clashSpam and clashBall and not blocked and not pending then
         local hv = clashBall.AssemblyLinearVelocity
         local toMe = (Vector3.new(clashBall.Position.X, r.Position.Y, clashBall.Position.Z) - r.Position)
@@ -1172,17 +919,17 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
         end
     end
 
-    -- 4. manual spam: the player is holding the key
+    -- manual spam: the player is holding the key
     if spamHeld and not blocked then
         tryPress(now, spamBall, r, h, "manual", spamD, spamSt, C.spamIntervalMs / 1000)
     end
 
-    -- 5. auto spam: blind press rate while a ball is on us
+    -- auto spam: blind press rate while a ball is on us
     if C.autoSpam and spamBall and not blocked then
         tryPress(now, spamBall, r, h, "autospam", spamD, spamSt, C.spamIntervalMs / 1000)
     end
 
-    -- 6. auto ability: cast our own defensive ability when a fast ball is on us
+    -- auto ability: cast our own defensive ability when a fast ball is on us
     if C.autoAbility and C.abilityMode ~= "Off" and spamBall and not blocked then
         local speed = spamBall.AssemblyLinearVelocity.Magnitude
         local allowed = C.abilityMode == "Any" or DEFENSIVE[equippedAbility() or ""] == true
@@ -1217,9 +964,7 @@ end)
 
 L("autoparry v65 mode=" .. C.pressMode .. " ttr=" .. C.ttrLo .. "-" .. C.ttrHi .. " dist=" .. string.format("%.1f", C.parryDistance) .. " cd=" .. C.cooldownMs .. " clash=" .. tostring(C.clashSpam))
 
--- =====================================================================
 -- visuals (local only)
--- =====================================================================
 
 local ESP = { conn = nil, items = {}, active = false }
 
@@ -1255,7 +1000,7 @@ local function espClear()
     ESP.items = {}
 end
 
-local ballDraw = nil
+local ballDraw
 
 local function espTick()
     local cam = workspace.CurrentCamera
@@ -1370,14 +1115,12 @@ end
 
 track(Players.PlayerRemoving:Connect(function(plr) espRemove(plr) end))
 
--- =====================================================================
--- cosmetics (local only: only this client sees them)
--- =====================================================================
+-- cosmetics (local only)
 
 local KORBLOX_MESH = "rbxassetid://101851696"
 local KORBLOX_TEX = "rbxassetid://115727863"
 
-local COSM = { conn = nil, streakConn = nil, streakLabel = nil }
+local COSM = { streakConn = nil, streakLabel = nil }
 
 local function applyKorblox(ch)
     local leg = ch and (ch:FindFirstChild("Right Leg") or ch:FindFirstChild("RightLeg"))
@@ -1465,9 +1208,7 @@ track(lp.CharacterAdded:Connect(function(ch)
 end))
 if lp.Character then task.spawn(function() task.wait(0.2) applyCosmetics(lp.Character) end) end
 
--- =====================================================================
 -- API
--- =====================================================================
 
 local api = {
     version = "v65",
@@ -1513,9 +1254,7 @@ end
 
 G.BBAP = api
 
--- =====================================================================
 -- UI
--- =====================================================================
 
 if HEADLESS then return api end
 
@@ -1533,7 +1272,6 @@ local function fetchImGui()
             end
         end
     end
-    return nil
 end
 
 local ImGui = G.ImGui
@@ -1704,9 +1442,7 @@ local function repaint()
 end
 api.repaint = repaint
 
-----------------------------------------------------------------------
 -- TAB: PARRY
-----------------------------------------------------------------------
 T.Parry:Separator({ Text = "NSMW  ·  Blade Ball" })
 textLabel(T.Parry, "Genuine input via VirtualInputManager. No remote calls, ever.")
 
@@ -1771,10 +1507,9 @@ sld(p1, "triggerTime", {
 
 local p2 = section(T.Parry, "Preset", true)
 
-local PRESET_ITEMS = { "Safe", "Balanced", "Human", "Clash" }
 cmb(p2, "preset", {
     Label = "Apply Preset",
-    Items = PRESET_ITEMS,
+    Items = { "Safe", "Balanced", "Human", "Clash" },
     Selected = "Balanced",
     NoAnimation = true,
     Callback = function(_, v)
@@ -1813,9 +1548,7 @@ task.spawn(function()
     end
 end)
 
-----------------------------------------------------------------------
 -- TAB: CLASH & SPAM
-----------------------------------------------------------------------
 local c1 = section(T.Clash, "Clash", true)
 textLabel(T.Clash, "Clash is not a special mechanic. The wiki defines it as two\nplayers very close spamming parry, and the live client confirms\nit: Standoff is only a SHOWDOWN banner, there is no clash mode.\nSo the counter is honest close-range spam.")
 
@@ -1871,9 +1604,7 @@ sld(c2, "spamIntervalMs", {
 
 textLabel(c2, "Hold the spam key to send F repeatedly at the interval.\nThe floor is 560 ms because the game ignores a parry while\nthe previous 0.5 s shield or its 1.3 s lock is still running.\nSpam is a real F key, so it lands in the same place as any\nother press.")
 
-----------------------------------------------------------------------
 -- TAB: ABILITY
-----------------------------------------------------------------------
 local a1 = section(T.Ability, "Auto Ability", true)
 
 chk(a1, "autoAbility", {
@@ -1908,7 +1639,8 @@ sld(a1, "abilitySpeed", {
     MaxValue = 300,
     Format = "%.0f",
     Callback = function(_, v) C.abilityMinSpeed = v end,
-})textLabel(a1, "Defensive only casts when your equipped ability is one that\nsaves you: Raging / Calming Deflection, Flash Counter, Absolute\nConfidence, Infinity, Guardian Angel, Freeze, Time Hole, Fracture.\nIt sends the ability hotkey (read from the hotbar, default Q)\nthrough VirtualInputManager, exactly like pressing the button.\nReadiness is the hotbar cooldown gradient, so it will not spam.")
+})
+textLabel(a1, "Defensive only casts when your equipped ability is one that\nsaves you: Raging / Calming Deflection, Flash Counter, Absolute\nConfidence, Infinity, Guardian Angel, Freeze, Time Hole, Fracture.\nIt sends the ability hotkey (read from the hotbar, default Q)\nthrough VirtualInputManager, exactly like pressing the button.\nReadiness is the hotbar cooldown gradient, so it will not spam.")
 
 local a2 = section(T.Ability, "P2W Detection", true)
 local _, setThreat = textLabel(a2, "scanning...")
@@ -1937,9 +1669,7 @@ end)
 
 textLabel(a2, "Detection reads each player's CurrentlyEquippedAbility\nattribute, which the server replicates. There is no counter\nthat erases an opponent's ability: the honest options are to\nknow who has one (Visuals -> Ability ESP) and to cast your own\ndefensive ability at the right moment (Auto Ability above).")
 
-----------------------------------------------------------------------
 -- TAB: VISUALS
-----------------------------------------------------------------------
 local v1 = section(T.Visuals, "ESP", true)
 textLabel(T.Visuals, "All drawing happens on this client only. Nothing is sent\nanywhere and other players see no change.")
 
@@ -2000,9 +1730,7 @@ btn(v1, "espOff", {
     end,
 })
 
-----------------------------------------------------------------------
 -- TAB: COSMETICS
-----------------------------------------------------------------------
 local k1 = section(T.Cosmetics, "Avatar", true)
 textLabel(T.Cosmetics, "These are local visuals. They change what you see on your\nown character; other players still see the normal avatar.")
 
@@ -2037,9 +1765,7 @@ sld(k2, "fakeStreakValue", {
 
 textLabel(k2, "The winstreak counter is a TextLabel on your own character,\nso it is purely client-side. Other players do not see it.\nSwords are not included: the sword model is inventory data and\ncannot be changed without inventory-side calls, and faking it\nwas not worth the risk.")
 
-----------------------------------------------------------------------
 -- TAB: HUMANIZE
-----------------------------------------------------------------------
 local h1 = section(T.Human, "Humanize Parry", true)
 
 chk(h1, "humanize", {
@@ -2090,9 +1816,7 @@ textLabel(h2, "Native Parry Input: ON (always)\n\nEvery press is a real F key ev
 
 textLabel(h2, "Whiff Rate costs a 2.1 s lock and the lock is the only\nthing measured to cause deaths here. 0% is safest.")
 
-----------------------------------------------------------------------
 -- TAB: LIVE
-----------------------------------------------------------------------
 local l1 = section(T.Live, "Session", true)
 local _, setLive = textLabel(l1, "starting...")
 
@@ -2148,9 +1872,7 @@ sld(l2, "ttrHi", {
     Callback = function(_, v) C.ttrHi = v end,
 })
 
-----------------------------------------------------------------------
 -- TAB: ABOUT
-----------------------------------------------------------------------
 UI.about(T.About, {
     game = "Blade Ball",
     tagline = "Distance-slope autoparry on genuine input.",
