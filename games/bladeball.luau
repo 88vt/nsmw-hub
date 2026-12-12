@@ -1,5 +1,5 @@
 --[[
-    NSMW  ·  Blade Ball  ·  v66
+    NSMW  ·  Blade Ball  ·  v65
     Autoparry on genuine input: every press is a real F key event through
     VirtualInputManager -> UserInputService, handled like a keyboard press.
     Never fire Remotes.ParryAttempt: that is the hotbar-button path and an
@@ -962,7 +962,7 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
     end
 end)
 
-L("autoparry v66 mode=" .. C.pressMode .. " ttr=" .. C.ttrLo .. "-" .. C.ttrHi .. " dist=" .. string.format("%.1f", C.parryDistance) .. " cd=" .. C.cooldownMs .. " clash=" .. tostring(C.clashSpam))
+L("autoparry v65 mode=" .. C.pressMode .. " ttr=" .. C.ttrLo .. "-" .. C.ttrHi .. " dist=" .. string.format("%.1f", C.parryDistance) .. " cd=" .. C.cooldownMs .. " clash=" .. tostring(C.clashSpam))
 
 -- visuals (local only)
 
@@ -1211,7 +1211,7 @@ if lp.Character then task.spawn(function() task.wait(0.2) applyCosmetics(lp.Char
 -- API
 
 local api = {
-    version = "v66",
+    version = "v65",
     build = "r23",
     cfg = C,
     st = ST,
@@ -1876,7 +1876,7 @@ sld(l2, "ttrHi", {
 UI.about(T.About, {
     game = "Blade Ball",
     tagline = "Distance-slope autoparry on genuine input.",
-    build = "v66  ·  placeId 15234596844",
+    build = "v65  ·  placeId 15234596844",
     what = {
         "Presses F through VirtualInputManager, the same path a keyboard uses.",
         "Predicts contact from the least-squares slope of ball DISTANCE, so curving balls need no separate curve model.",

@@ -5,7 +5,6 @@
 ]]
 
 local BASE = "https://raw.githubusercontent.com/88vt/nsmw-hub/main/"
-if BASE:sub(-1) ~= "/" then BASE = BASE .. "/" end  -- every fetch appends a path
 
 local PLACES = {
     [101348054552567] = { slug = "dance",     name = "Dance Now!" },
