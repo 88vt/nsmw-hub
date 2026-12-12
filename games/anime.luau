@@ -1,12 +1,101 @@
 --[[
-    NSMW  ·  My Anime Mine  ·  hub v1
+    NSMW  ·  My Anime Mine  ·  hub v1  (phase 1 + 2 + 3 + 4 + 5)
 
-    No HUD on purpose: everything lives in the window (Ctrl+U).
-    Every action goes through GameState.SendEvent, the game's thin FireServer
-    for ReplicatedStorage.Remotes.GamestateEvent. The server warns above ~40
-    events/s per player and drops them when RemoteBudgetEnforce is set, so all
-    sends go through fire() and its rate cap. GameState.GetData() is the whole
-    player table, so every number shown is real state.
+    Phase 1  foundation : read player state, throttled event bus, ImGui shell
+    Phase 2  passive    : auto chest, auto sell, auto equip, claim sweepers
+    Phase 3  progress   : auto upgrade (characters, skill pips, core nodes),
+                          best pickaxe equip, mutation roll, consumables
+    Phase 4  reach      : server teleport sell cycle, crew view + steering,
+                          code redeem
+    Phase 5  operations : overnight preset, boost-aware potions, auto
+                          containers, income meter, Discord webhook, config
+                          file
+
+    Mining exists in the hub as an opt-in extra. It is not armed on load: it
+    moves the character, and the requested phase 2 did not include it.
+
+    Deliberately NO HUD. This game is a chill idle miner; a permanent overlay
+    fights with the game's own UI. Everything lives in the window (Ctrl+U).
+
+    Facts this file is built on, all verified live on the real client:
+
+      * Every action goes through ReplicatedStorage.Remotes.GamestateEvent.
+        GameState.SendEvent(name, ...) is a thin FireServer, so the hub calls
+        the module directly instead of re-implementing the wire format.
+      * The server refuses more than ~40 events per second per player and
+        starts warning, then drops them if RemoteBudgetEnforce is set. All
+        sends therefore go through one queue with a hard rate cap.
+      * Claim events are NOT guessable names. They come from the game's own
+        config modules and were read out of them:
+            MineDailyQuestClaim   arg questId
+            MineEventsClaim       args id, tier, index
+            MineIndexClaim        args category, tierKey, index
+            MineClaimCrateDaily   arg tier number
+            MineDailySpin         no args
+            MineDailyRoll         no args
+            ClaimMailboxReward    args mailId, rewardIndex
+        "ClaimQuest" and "ClaimMilestone" do not exist. Firing them does
+        nothing at all and prints no error, which is exactly how a hub ends up
+        reporting fake claims.
+      * Mining hits: GameState.SendEvent("HitBreakable", node). The node's
+        Instance or its Name both work. The server is authoritative on node
+        HP, so this can only send hits as fast as the server accepts them.
+        Measured: ~2.9 ore/s at 3 hits/s on a single node, ~8.7 ore/s at
+        20 hits/s, and ~24.6 ore/s at 20 hits/s spread across all live nodes.
+        The bottleneck is node respawn, not hit rate, so round-robin across
+        every live node is what actually raises throughput.
+      * Nodes are Models tagged "MineNode" under MineWorld.Plots.<plot>.Nodes
+        with attributes NodeHP / NodeMaxHP / NodeBroken / NodeOre / NodeTier.
+        They do NOT carry NodeId in this build.
+      * SELLING REQUIRES STANDING AT THE SELL STAND. The server ignores
+        MineSellItems from anywhere else (verified: 0 gain until the character
+        was teleported to Workspace.SellStand, then +1,153,656 in one sale).
+      * MineTeleport accepts exactly two strings: "Hub" and "Plot". "Hub"
+        lands 24 studs from SellStand, inside the ~22-25 stud sell radius, so
+        a full sell cycle is Hub -> sell -> Plot with no walking. Any other
+        target string ("Base", "Mine", "Annex", ...) is silently ignored and
+        leaves the character where it was.
+      * The crew mines on its own. Measured +1168 ore/min over 60s with the
+        hub completely idle and no taps fired, so AFK income is the game's
+        own behaviour, not something the hub fakes.
+      * MineFocusMany(holderKeys, nodeIndex) is the game's own multi-select.
+        It steers which rock the crew works; it does not move them.
+      * MineAutoSellRaritySet(name, bool) exists but is gated behind the
+        "Auto Sell" gamepass (MineAutoSellRarity.Allowed -> PlayerHasPass),
+        which this account does not own. The hub does not pretend otherwise.
+      * A sale is also refused while the previous one is still settling. Three
+        back to back sales measured gain / 0 / gain, and the refused one
+        vanished with no error. So one fire is not a sale -- only an observed
+        coin delta is. sellNow() retries until the coin moves.
+      * Ores live in MineGame.Ores (amounts mined) and MineGame.Chest (what is
+        actually sellable). MineTakeChest moves chest -> bag; MineSellItems
+        sells bag entries, keyed by ore name.
+      * MineInventory.Collect(MineGame, "All", KindOrder.OreFirst) is the
+        game's own sellable list. The hub reuses it instead of guessing what
+        is sellable, so it can never invent items or prices.
+      * GameState.GetData() exposes the whole player table client-side, so
+        every number shown in the UI is real state, never a local counter.
+
+    Phase 5 facts, all verified live:
+
+      * MineGame.Boosts is keyed by potion Family, each record
+        {Until = <os.time>, Add/Mult}. MineConfig.GetPotionDef(name) returns
+        {Family, Duration, Add|Mult}. A potion is only re-dosed when that
+        family's Until is inside the lead window, so a live boost is never
+        stacked on. Verified: expired Unearth -> +1 used, x2 -> x1; an
+        immediate second run fired 0 and reported "1 already active".
+      * MineConfig.GetOreDef(name) returns {Name, Rarity, Value, ...} and
+        RarityOrder is {Common..Scaled}. Rarity alerts read that table, so the
+        hub carries no ore list of its own. Verified: Moltenite -> Mythical.
+      * Coin only moves when a sale lands, so between sales it reads 0 even
+        while the crew works. The income meter therefore tracks ore units as
+        well. Verified: 648 ore/min with the hub idle, coin/hour 0 unsold.
+      * Executor globals request(), writefile() and readfile() all exist here.
+        request() yields, so webhook sends go through a queue drained by one
+        loop and a button callback never blocks on Discord. Verified: postman
+        echo 200, fake Discord URL -> 404, non-url string -> "no valid url".
+      * autoSell and autoUpgrade are deliberately absent from the saved config
+        key list. Verified: arm both, save, load -> both come back false.
 ]]
 
 local Players = game:GetService("Players")
@@ -16,25 +105,35 @@ local UserInputService = game:GetService("UserInputService")
 local LP = Players.LocalPlayer
 local G = getgenv()
 
--- Reload: the previous build is torn down first so loops never stack. It is
--- read back only through G.NSMW_ANIME.gen and .teardown.
+-- One hub per client. A reload tears the previous generation down first so
+-- duplicate loops can never stack (same rule as the Cursed Blade hub).
 local MYGEN = ((G.NSMW_ANIME and G.NSMW_ANIME.gen) or 0) + 1
 if G.NSMW_ANIME and G.NSMW_ANIME.teardown then
     pcall(G.NSMW_ANIME.teardown)
 end
 
-local S = {}
+-- Broad type on purpose: this table is a live settings bag that every loop
+-- and the UI read and write, so a strict shape would only produce noise.
+local S: any = {}
 S.gen = MYGEN
 S.conns = {}
+S.loops = {}
 G.NSMW_ANIME = S
 
 local function say(msg, kind)
-    print((kind == "warn" and "[anime:warn] " or "[anime] ") .. tostring(msg))
+    local tag = kind == "warn" and "[anime:warn] " or (kind == "success" and "[anime] " or "[anime] ")
+    print(tag .. tostring(msg))
 end
 
 local function conn(c)
     table.insert(S.conns, c)
     return c
+end
+
+local function loop(fn)
+    local t = task.spawn(fn)
+    table.insert(S.loops, t)
+    return t
 end
 
 S.teardown = function()
@@ -44,10 +143,13 @@ S.teardown = function()
     S.dead = true
 end
 
--- Modules, all optional: a game update must not kill the hub.
+------------------------------------------------------------------
+-- MODULES  (all optional: a game update must not kill the hub)
+------------------------------------------------------------------
 local function mod(name)
     local ok, m = pcall(function() return require(ReplicatedStorage.Modules[name]) end)
     if ok and type(m) == "table" then return m end
+    return nil
 end
 
 local GameState   = mod("GameState")
@@ -57,6 +159,7 @@ if not GameState then
     return "NSMW ANIME: GameState module missing"
 end
 
+-- data() is the single source of truth for every number in this hub.
 local function data()
     local ok, d = pcall(function() return GameState.GetData and GameState.GetData(GameState) end)
     if ok and type(d) == "table" then return d end
@@ -75,7 +178,11 @@ local function money()
     return tonumber(d and d.Money) or 0
 end
 
--- Thousands separators; the coin counter reaches 1e11.
+------------------------------------------------------------------
+-- NUMBERS
+------------------------------------------------------------------
+-- Plain thousands separators. Luau has no locale formatting and the coin
+-- counter reaches 1e11, which is unreadable as a raw integer.
 local function fmtNum(n)
     n = tonumber(n) or 0
     local sign = n < 0 and "-" or ""
@@ -84,8 +191,14 @@ local function fmtNum(n)
     if rev:sub(1, 1) == "," then rev = rev:sub(2) end
     return sign .. rev
 end
+S.fmtNum = fmtNum
 
--- Event bus: one queue, one rate, so no feature starves another.
+------------------------------------------------------------------
+-- THROTTLED EVENT BUS
+--
+-- The server warns above 40 events/second and can drop them outright. One
+-- queue, one rate, so no feature can starve another or trip the limiter.
+------------------------------------------------------------------
 S.eventCap = 30          -- events per second, safely under the server's 40
 local bus = { queue = {}, sent = 0, windowStart = os.clock(), dropped = 0 }
 
@@ -124,16 +237,20 @@ local function fireNow(name, ...)
     return ok
 end
 
-task.spawn(function()
+loop(function()
     while not S.dead and S.gen == MYGEN do
         pcall(pump)
         task.wait(0.05)
     end
 end)
 
--- Sell stand
--- The server only accepts MineSellItems at the stand: without going there
--- first, selling silently does nothing.
+------------------------------------------------------------------
+-- SELL STAND
+--
+-- The server only accepts MineSellItems when the character is at the stand,
+-- so the hub walks there first. This is the single most important detail in
+-- the whole file: without it selling silently does nothing.
+------------------------------------------------------------------
 local function findStand()
     local ws = workspace
     local direct = ws:FindFirstChild("SellStand")
@@ -145,6 +262,7 @@ local function findStand()
             if c.Name == "SellStand" then return c end
         end
     end
+    return nil
 end
 
 local function charParts()
@@ -174,9 +292,12 @@ local function atStand()
     return (hrp.Position - pos).Magnitude < 22
 end
 
--- MineTeleport accepts only "Hub" and "Plot"; anything else is silently ignored.
--- "Hub" lands 24 studs from SellStand, inside the sell radius, and being
--- server-side it survives anti-teleport that would rubber-band a CFrame write.
+-- MineTeleport is the game's own arrival pad, and "Hub" is the only target
+-- besides "Plot" that the server accepts (everything else is silently
+-- ignored). "Hub" drops the character 24 studs from SellStand, which is inside
+-- the sell radius, so this replaces the CFrame shove as the primary route: it
+-- goes through the server, so it survives anti-teleport checks that would
+-- rubber-band a local CFrame write back.
 local function teleport(target)
     if target ~= "Hub" and target ~= "Plot" then return false end
     fireNow("MineTeleport", target)
@@ -191,7 +312,7 @@ local function goStand()
             if atStand() then return true, "teleport" end
         end
     end
-    -- Fallback: the local CFrame shove.
+    -- Fallback: the local CFrame shove that shipped in phase 1.
     local pos = standPos()
     local _, _, hrp = charParts()
     if not pos or not hrp then return false, "no stand" end
@@ -201,8 +322,9 @@ local function goStand()
     return true, "cframe"
 end
 
--- Sell
--- The game's own sellable list, so the hub can never invent items or prices.
+------------------------------------------------------------------
+-- SELL
+------------------------------------------------------------------
 local function sellableList()
     local m = mine()
     if not m or not MineInventory or not MineInventory.Collect then return {} end
@@ -231,8 +353,8 @@ local function keepKey(name)
     return S.sellKeep[tostring(name)] == true
 end
 
--- key -> { name, kind, worth } from that list, so the keep list and the filters
--- match what the server actually sells.
+-- key -> { name, kind } from the game's own sellable list, so the keep list
+-- and the ore-only filter can match what the server actually sells.
 local function sellLookup()
     local map = {}
     for _, e in ipairs(sellableList()) do
@@ -250,7 +372,8 @@ local function sellAllowed(key, map)
     return true
 end
 
--- MineGame.Ores is the bag; the server takes MineGame.Chest keys directly too.
+-- Bag keys (MineGame.Ores). The server accepts these as sell keys directly,
+-- which is what makes a sale work without a second chest round-trip.
 local function bagKeys()
     local m = mine()
     if not m then return {} end
@@ -276,15 +399,23 @@ local function chestKeys()
     return out
 end
 
--- Defined below as a plain `function`, not `local function`, so that it is
--- this local that sellNow binds.
-local chestCount
+local function chestCountRaw()
+    local m = mine()
+    if not m then return 0 end
+    local n = 0
+    for _ in pairs(m.Chest or {}) do n += 1 end
+    return n
+end
 
 S.sellStats = S.sellStats or { runs = 0, items = 0, coin = 0, last = "-", route = "-" }
 
--- One fire is not a sale: the server refuses a batch while the previous one is
--- still settling, with no error, so only an observed coin delta counts.
--- (The game's own MineAutoSellRaritySet is gated behind the "Auto Sell" gamepass.)
+-- One real sale, retried until the coin actually moves.
+--
+-- The server accepts a MineSellItems batch and then refuses the next one
+-- while the previous sale is still settling. Verified live: three back to
+-- back single-key sales produced gain / 0 / gain, and the failed one simply
+-- vanished with no error. So a single fire is not a sale — a sale is a fire
+-- whose coin delta was observed. That is what this loop measures.
 function S.sellNow()
     if not mine() then return 0, "no data" end
     if not standPos() then return 0, "sell stand not found" end
@@ -297,7 +428,7 @@ function S.sellNow()
     end
 
     -- Chest -> bag first, otherwise the ore is not sellable yet.
-    if S.sellTakeChest and chestCount() > 0 then
+    if S.sellTakeChest and chestCountRaw() > 0 then
         fireNow("MineTakeChest")
         task.wait(1.5)
     end
@@ -306,7 +437,8 @@ function S.sellNow()
     for round = 1, 4 do
         local keys = bagKeys()
         if #keys == 0 then
-            -- nothing in the bag: the server takes chest keys directly
+            -- nothing in the bag: try the chest keys directly, which the
+            -- server also accepts
             keys = chestKeys()
         end
         if #keys == 0 then break end
@@ -333,12 +465,14 @@ function S.sellNow()
             S.sellStats.coin += gained
             lastMsg = string.format("%d stacks, +%d", #keys, gained)
         else
-            -- Refused after a sale went through: the rest is unsellable (kept
-            -- / filtered), so stop instead of burning retries on it.
+            -- A refusal after a successful sale means the remainder is
+            -- unsellable (kept / filtered / character), not that the sale
+            -- failed. Stop rather than burning retries and mislabelling it.
             if sold > 0 then break end
             lastMsg = "refused (still settling)"
         end
 
+        -- Stop once a round finds nothing left to sell.
         if #bagKeys() == 0 and #chestKeys() == 0 then break end
         task.wait(1.2)
     end
@@ -346,7 +480,9 @@ function S.sellNow()
     S.sellStats.last = lastMsg
     if total > 0 then
         say(string.format("sold for +%d in %d attempt(s)", total, attempts), "success")
-        -- Webhook only above the threshold: a drip of small sales is noise.
+        -- Only worth a webhook when the sale is large enough to care about.
+        -- The threshold is a coin amount, so a 5 minute drip of small sales
+        -- does not turn the channel into noise.
         if total >= (tonumber(S.webhookMinGain) or 0) then
             S.notify({
                 kind = "sale",
@@ -362,8 +498,8 @@ function S.sellNow()
         say("sale not accepted after " .. attempts .. " attempt(s)", "warn")
     end
 
-    -- Back to the plot so the crew's own mining resumes; only when a teleport
-    -- actually took the character away.
+    -- Send the character back to its plot so the crew's own mining resumes.
+    -- Only when we actually left; a manual sell from the plot is already home.
     if S.sellReturn and S.sellStats.route == "teleport" then
         teleport("Plot")
         task.wait(1.2)
@@ -373,9 +509,10 @@ function S.sellNow()
     return total, lastMsg
 end
 
--- Chest / equip
--- No `local` here: it must assign the chestCount declared above sellNow.
-function chestCount()
+------------------------------------------------------------------
+-- CHEST / EQUIP
+------------------------------------------------------------------
+local function chestCount()
     local m = mine()
     if not m then return 0 end
     local n = 0
@@ -393,9 +530,24 @@ function S.equipBest()
     fire("MineEquipBest")
 end
 
--- Claim sweep. Event names and args come from the game's own config modules;
--- nothing is fired unless the matching module says it is claimable.
--- "ClaimQuest" and "ClaimMilestone" do not exist.
+------------------------------------------------------------------
+-- CLAIM SWEEP
+--
+-- Every event name here was read out of the game's own config modules, not
+-- guessed. The ones that matter:
+--
+--   MineDailyQuestClaim      MineDailyQuestsCatalog.Events.Claim, arg = questId
+--   MineEventsClaim          MineEventsConfig.Events.Claim, args = id, tier, index
+--   MineIndexClaim           MineIndexRewardsConfig.Events.Claim, args = category, tierKey, index
+--   MineClaimCrateDaily      arg = tier number
+--   MineDailySpin            no args
+--   MineDailyRoll            no args
+--   ClaimMailboxReward       args = mailId, rewardIndex
+--
+-- Nothing is fired blindly: each family is only entered when the game's own
+-- module says there is something claimable, and the sweep reports the real
+-- delta in the player table afterwards.
+------------------------------------------------------------------
 local IndexCfg    = mod("MineIndexRewardsConfig")
 local QuestsCfg   = mod("MineDailyQuestsCatalog")
 local CrateCfg    = mod("MineCrateDaily")
@@ -450,8 +602,9 @@ local function mailClaims()
     return rows
 end
 
--- ClaimableTiers(d).ByKey is the count still claimable per key; walk at most 40
--- tiers per key.
+-- Index rewards: the config exposes a per-key claimable count, so there is no
+-- need to brute-force every tier. Only keys with a non-zero count are walked,
+-- and the per-slot check is just the Claimed test.
 local function indexClaims()
     local d = data()
     local rows = {}
@@ -482,7 +635,7 @@ local function indexClaims()
     return rows
 end
 
--- OwedList gives exactly the quest ids that are done and unpaid.
+-- Daily quests: OwedList gives exactly the quest ids that are done and unpaid.
 local function questClaims()
     local d = data()
     local rows = {}
@@ -497,6 +650,7 @@ local function questClaims()
     return rows
 end
 
+-- Crate daily: only tiers whose Need is met and which are not yet claimed.
 local function crateClaims()
     local d, m = mine()
     local rows = {}
@@ -597,8 +751,9 @@ function S.claimSweep()
     S.claimStats.coin += coin
     S.claimStats.gems += gems
 
-    -- Only a money/gems delta is proof of a payout: a chest moving into the
-    -- bag is housekeeping, not a claim.
+    -- Money/gems are the only honest proof that a claim paid. A chest moving
+    -- from chest to bag is housekeeping, not a reward, so it must not be
+    -- reported as "claimed".
     if coin > 0 or gems > 0 then
         S.claimStats.last = string.format("+%d money, +%d gems", coin, gems)
     elseif sent == 0 then
@@ -611,9 +766,13 @@ function S.claimSweep()
     return S.claimStats.last
 end
 
--- Mining
--- Node HP is server-authoritative; nodes carry NodeHP / NodeMaxHP / NodeBroken /
--- NodeOre attributes and no NodeId, so HitBreakable takes the Instance.
+------------------------------------------------------------------
+-- MINING
+--
+-- Node HP is server-authoritative. The hub only decides WHICH node to hit and
+-- HOW OFTEN; it never touches HP locally. Rate is capped because measured
+-- throughput stops improving past ~20 hits/s (node respawn is the wall).
+------------------------------------------------------------------
 local function plotFolder()
     local mw = workspace:FindFirstChild("MineWorld")
     local plots = mw and mw:FindFirstChild("Plots")
@@ -623,11 +782,12 @@ local function plotFolder()
         local named = plots:FindFirstChild("MinePlot" .. tostring(idx))
         if named then return named end
     end
-    -- fall back to any plot that has a Nodes folder
+    -- fall back to any plot that has live nodes
     for _, p in ipairs(plots:GetChildren()) do
         local nodes = p:FindFirstChild("Nodes")
         if nodes then return p end
     end
+    return nil
 end
 
 local function liveNodes()
@@ -644,9 +804,10 @@ local function liveNodes()
     return out
 end
 
-S.mine = S.mine or { hits = 0, ore0 = 0, oreAt = os.clock(), perMin = 0, target = "-", cursor = 0 }
+S.mine = S.mine or { hits = 0, nodes = 0, ore0 = 0, oreAt = os.clock(), perMin = 0, target = "-", cursor = 0 }
 
--- Ore lands in Ores or Chest depending on the game, so both are counted.
+-- Ore lands in whichever of Ores/Chest the game puts it in, so both are
+-- counted. Reporting only Chest made mining look like it was doing nothing.
 local function oreTotal()
     local m = mine()
     if not m then return 0 end
@@ -659,8 +820,10 @@ local function oreTotal()
     return t
 end
 
--- Round-robin over every live node: node respawn, not hit rate, is the bottleneck.
-task.spawn(function()
+-- Hits are spread round-robin across every live node instead of hammering the
+-- first one. Node respawn is the real bottleneck (measured), so keeping all
+-- live nodes under fire is what actually raises throughput.
+loop(function()
     while not S.dead and S.gen == MYGEN do
         if not S.mineOn then
             task.wait(0.5)
@@ -697,9 +860,38 @@ task.spawn(function()
     end
 end)
 
--- Upgrades
--- Buys need the game's module to say open and affordable, plus the reserve intact.
--- Chest level has no client event: displayed, never bought.
+------------------------------------------------------------------
+-- UPGRADES  (phase 3)
+--
+-- Everything here spends money, so the gate is never a guess. The hub asks
+-- the game's own module whether the upgrade is open AND affordable, and only
+-- then fires. Every line below was measured on this account:
+--
+--   MineUpgradeCharacter(key, "Speed"|"MineSpeed"|nil, true)
+--        -212 / -740 / -1048   level 3->4, speed 1->2, mine speed 1->2
+--   MineBuySkill(zone, family, id)
+--        -19   NodeCount 1->2   (the real research path)
+--   MineUpgradeTap
+--        -1250   tap level 1->2
+--   MineBuyMinerSlot
+--        -1,620,953   miner slots 5->6
+--   MineEquipPickaxe(key, name)
+--        M1.Pickaxe = "Iron Pickaxe"   (free)
+--   MineRollMutation(key)
+--        -14681   CharVariant = "Frozen"
+--   MineUsePotion(name, count)
+--        Unearth Elixir 2->1
+--
+-- Two things are deliberately NOT wired:
+--
+--   * Chest level. The client never sends an event that raises ChestLevel;
+--     the cost table exists but nothing fires it. The hub shows the level and
+--     says so instead of pretending.
+--   * Auto-buying pickaxes. The catalog has no price field, so the price is
+--     only known after the fact. Buying is a manual button that reports the
+--     real coin delta; an auto-buy with an unknown price is how a hub quietly
+--     drains an account.
+------------------------------------------------------------------
 local MineConfig     = mod("MineConfig")
 local MineHoldLevel  = mod("MineHoldLevel")
 local PickaxeCatalog = mod("MinePickaxeCatalog")
@@ -710,12 +902,18 @@ local function reserve()
     return tonumber(S.upReserve) or 0
 end
 
+-- True only when the purchase still leaves the reserve untouched.
 local function canSpend(cost)
     return money() - reserve() >= (tonumber(cost) or 0)
 end
 
--- LadderState is the game's gate but knows nothing about the hub's reserve, so
--- the cost is re-derived from the game's cost functions for the reserve check.
+-- Character ladder.
+--
+-- LadderState is the game's own gate, but it only knows whether the player can
+-- afford a buy at all -- it knows nothing about the hub's reserve. So the hub
+-- re-derives the exact same cost from the game's cost functions and applies the
+-- reserve on top. Verified live: level 4 costs 1174, speed 2 costs 275, mine
+-- speed 2 costs 999, and PassiveCost(mg, cost, "Speed") is the final price.
 local function charCost(m, holderKey, stat)
     if not MineConfig or type(MineConfig.GetCharacterUpgradeCost) ~= "function" then
         return nil
@@ -790,8 +988,9 @@ function S.upgradeCharacters(maxPerStat)
     return fired
 end
 
--- Cheapest open pip first: the cost is flat inside a family, and pips are what
--- unlock the next zone.
+-- Zone research. Pips are what unlock the next zone, and the cost per pip is
+-- flat inside a family, so buying the cheapest open node first reaches the
+-- research gate for the least money.
 function S.buySkills(perRun)
     if not MineConfig or type(MineConfig.GetSkillNodes) ~= "function" then
         return 0, "MineConfig missing"
@@ -836,7 +1035,8 @@ function S.buySkills(perRun)
     return fired
 end
 
--- Core nodes (tap damage, miner pads).
+-- Core nodes (tap damage, miner pads). Cost is a function of the current
+-- level, exactly as the game's own skill tree calls it.
 function S.buyCore(maxPer)
     if not MineConfig or type(MineConfig.CoreUpgrades) ~= "table" then
         return 0, "MineConfig missing"
@@ -864,7 +1064,9 @@ function S.buyCore(maxPer)
     return fired
 end
 
--- PickaxeOrder is the catalog's own strength ranking, so "best" is the game's call.
+-- Free: put the strongest owned pickaxe on every holder. PickaxeOrder is the
+-- catalog's own strength ranking, so "best" is the game's definition and not
+-- a guess about names.
 function S.equipBestPickaxe()
     if not PickaxeCatalog or type(PickaxeCatalog.Pickaxes) ~= "table" then
         return 0, "catalog missing"
@@ -900,8 +1102,19 @@ function S.equipBestPickaxe()
     return n, best
 end
 
--- Only what the shop actually sells: MineConfig.Pickaxes minus free (Wooden is
--- never stocked), RobuxOnly and stockless entries. The index is the buy argument.
+-- Pickaxe shop.
+--
+-- The shop list is NOT the whole catalog. The game builds its tiles from
+-- MineConfig.Pickaxes and keeps only entries that are all of: not free
+-- (Wooden is free and never sold), not RobuxOnly, and carrying a Stock table.
+-- That leaves 31 of 38. The old hub walked the full catalog, hit Wooden first
+-- (index 1, never stocked) and the server refused every time.
+--
+-- Two gates the server enforces silently:
+--   * stock     MineStock.GetRemaining(mg, name) must be > 0, it rotates
+--   * zone      Def.ZoneReq must be in UnlockedZones
+-- Cost is right there on the entry (Gold = 3,241,905), so the reserve can be
+-- applied BEFORE the buy instead of guessed after it.
 local function pickaxeShop()
     local cfg = MineConfig
     if not cfg or type(cfg.Pickaxes) ~= "table" then return nil end
@@ -917,8 +1130,8 @@ local function pickaxeShop()
     return list
 end
 
--- The server silently refuses on zone and on rotated stock
--- (MineStock.GetRemaining), so check locally and explain instead.
+-- Everything the shop would refuse, checked locally so the hub can explain
+-- instead of firing into a wall.
 local function pickaxeBlocker(m, entry)
     local cfg = MineConfig
     local p = entry.def
@@ -940,9 +1153,12 @@ local function pickaxeBlocker(m, entry)
         local ok, can = pcall(function() return cfg.PickaxeObtainable(m, entry.index) end)
         if ok and can == false then return "not obtainable" end
     end
+    return nil
 end
 
--- Buy the cheapest pickaxe that is actually purchasable right now.
+-- Buy the cheapest pickaxe that is actually purchasable right now. Cheapest
+-- first because every tier multiplies yield and the early ones are pocket
+-- change next to the late ones.
 function S.buyNextPickaxe()
     local list = pickaxeShop()
     if not list then return 0, "catalog missing" end
@@ -998,6 +1214,9 @@ function S.buyNextPickaxe()
     return spent, pick.name
 end
 
+-- Mutation is a paid random reroll of a holder's variant. The cost is known
+-- from the config, so the hub can gate it, but the outcome is a gamble and
+-- stays off by default.
 function S.rollMutation(holderKey)
     if not MineConfig or type(MineConfig.GetMutationRollCost) ~= "function" then
         return 0, "no config"
@@ -1031,8 +1250,8 @@ function S.usePotions()
         local c = tonumber(type(count) == "table" and count.Amount or count) or 0
         if c > 0 then
             -- Only re-dose when the same family's boost is about to run out.
-            -- MineGame.Boosts.<Family> = {Until = <os.time>, ...} and
-            -- GetPotionDef(name) returns {Family, Duration}.
+            -- Verified shape: MineGame.Boosts.<Family> = {Until = <os.time>, ...}
+            -- and MineConfig.GetPotionDef(name) returns {Family, Duration}.
             local family, duration = nil, 0
             if MineCfg and type(MineCfg.GetPotionDef) == "function" then
                 local okDef, def = pcall(MineCfg.GetPotionDef, name)
@@ -1061,7 +1280,31 @@ function S.usePotions()
     return n, skipped > 0 and (skipped .. " already active") or nil
 end
 
--- Crates and mystery blocks are owned, so opening them costs nothing.
+-- Gem shop prices come from the config, and gems are a separate currency, so
+-- this can be gated exactly. Rows is a function of the player table (verified:
+-- 18 rows, each {Item, Amount, Price, Order}). Gems are 0 on this account, so
+-- nothing fires -- the guard below is what makes that true.
+function S.buyGemItem(itemName)
+    local GemCfg = mod("MineGemsConfig")
+    if not GemCfg or type(GemCfg.Rows) ~= "function" then return 0, "no config" end
+    local m = mine()
+    if not m then return 0, "no data" end
+    local okRows, rows = pcall(function() return GemCfg.Rows(m) end)
+    if not okRows or type(rows) ~= "table" then return 0, "no rows" end
+    for _, row in ipairs(rows) do
+        if type(row) == "table" and row.Item == itemName then
+            local price = tonumber(row.Price) or 0
+            local gems = tonumber(m.Gems) or 0
+            if gems < price then return 0, string.format("needs %d gems, have %d", price, gems) end
+            fire("MineGemShopBuy", itemName)
+            return price, itemName
+        end
+    end
+    return 0, "unknown item"
+end
+
+-- Crates and mystery blocks are owned items, so opening them is not spending
+-- money; it is still manual because the contents are random.
 function S.openCrates()
     local m = mine()
     if not m then return 0, "no data" end
@@ -1091,9 +1334,15 @@ function S.selectZone(zoneKey)
     return true
 end
 
--- Codes
--- UseCode's answer is a toast, not state, so this only counts what was sent.
--- No shipped code list on purpose: a stale one is just a pile of failures.
+------------------------------------------------------------------
+-- CODES
+--
+-- UseCode takes the literal string the player types. The server replies with
+-- a notification, not with a state field, so there is nothing honest to diff:
+-- this only reports how many codes were sent, and the game's own toast is the
+-- authority on whether one worked. Codes are user-supplied on purpose - the
+-- hub does not ship a list, because a stale list is just a pile of failures.
+------------------------------------------------------------------
 S.codesSent = S.codesSent or {}
 
 function S.redeemCodes(text)
@@ -1116,9 +1365,14 @@ function S.redeemCodes(text)
     return sent, string.format("%d sent, %d already tried", sent, skipped)
 end
 
--- Crew
--- The crew mines on its own. MineFocusMany(holders, nodeIndex) is the game's own
--- multi-select: it steers which rock they work and does not move them.
+------------------------------------------------------------------
+-- CREW
+--
+-- The crew mines on its own - measured at ~1168 ore/min with the hub doing
+-- nothing - so this section reports rather than acts. What it can act on is
+-- which rock they work: MineFocusMany(holders, nodeIndex) is the game's own
+-- multi-select, and it is the only way to steer them without moving them.
+------------------------------------------------------------------
 local function nodeList()
     local p = plotFolder()
     local nodes = p and p:FindFirstChild("Nodes")
@@ -1150,12 +1404,47 @@ function S.crewFocus(nodeIndex)
     return #keys, S.crewStats.last
 end
 
--- Discord webhook
--- request() yields, so messages go through a queue drained by one loop and a
--- UI callback never blocks. One embed each: author, title, up to three fields.
+-- Who is doing what, straight out of the holder records.
+function S.crewReport()
+    local m = mine()
+    if not m then return "no data" end
+    local rows = {}
+    for key, rec in pairs(m.Holders or {}) do
+        if type(rec) == "table" then
+            rows[#rows + 1] = string.format("%s %s L%d %s",
+                key,
+                tostring(rec.CharName or "?"),
+                tonumber(rec.CharLevel) or 0,
+                tostring(rec.Pickaxe or "no pick"))
+        end
+    end
+    table.sort(rows)
+    return #rows .. " holders\n" .. table.concat(rows, "\n")
+end
+
+
+------------------------------------------------------------------
+-- NOTIFY  (Discord webhook, embed)
+--
+-- This is a queue, not a direct call. request() yields, so firing it from a
+-- UI callback would freeze the window for the whole round trip. Everything
+-- goes onto S.webhookQueue and a single drain loop sends one message at a
+-- time. If the executor has no request(), notify() still works and the queue
+-- simply reports "no http" instead of pretending it sent anything.
+--
+-- Messages are embeds, not plain content, because a bare line of bold text in
+-- a channel reads like a log dump. Each embed carries exactly three things:
+--   author    -> which game/session this came from
+--   title     -> what happened, one short line
+--   fields    -> the numbers, at most three, each a label + value
+-- Discord then renders its own timestamp under the embed, in the reader's
+-- timezone. No description walls, no emoji spam, no repeated title-as-content.
+------------------------------------------------------------------
 local HttpService = game:GetService("HttpService")
 
--- Embeds are hand-built JSON to keep the field order readable.
+-- JSON string escaping. Discord payloads are hand-built rather than encoded
+-- with JSONEncode because the embed shape is fixed and this keeps the exact
+-- field order readable in the source.
 local function jsonEscape(s)
     s = tostring(s)
     s = s:gsub("\\", "\\\\")
@@ -1166,6 +1455,8 @@ local function jsonEscape(s)
     return s
 end
 
+-- Discord embed colours are decimal ints. One colour per event kind so a
+-- channel can be scanned at a glance without reading anything.
 local EMBED_COLOUR = {
     sale     = 0x3BA55D,   -- green: money in
     rare     = 0xE0A030,   -- amber: something worth noticing
@@ -1178,21 +1469,32 @@ local EMBED_COLOUR = {
 S.webhookQueue = S.webhookQueue or {}
 S.webhookStats = S.webhookStats or { sent = 0, failed = 0, last = "-", queued = 0 }
 
--- Discord answers 400 to over-long embed text, so clamp first.
+-- Discord rejects an embed that breaks these limits with a 400, which would
+-- look like "the webhook is broken" when it is really a long ore name. Clamp
+-- before sending rather than after failing.
 local function clamp(s, max)
     s = tostring(s or "")
     if #s <= max then return s end
     return s:sub(1, max - 3) .. "..."
 end
 
--- ISO-8601 UTC; Discord shows it in the reader's timezone.
+-- ISO-8601 UTC, the format Discord's own timestamp field expects. The client
+-- renders it in the reader's timezone, so the channel shows local time without
+-- the hub having to guess anyone's offset.
 local function isoNow()
     return os.date("!%Y-%m-%dT%H:%M:%SZ")
 end
 
--- spec = { kind = sale|rare|crate|preset|test|info, title = string,
---           fields = { { name =, value = }, ... } }  -- first 3 fields only
--- No description or footer: the timestamp fills the footer slot.
+-- Build the JSON body for one embed.
+--
+-- spec = {
+--   kind   = "sale" | "rare" | "crate" | "preset" | "test" | "info"
+--   title  = string                       (required, one line)
+--   fields = { {name=, value=}, ... }     (max 3, value is inline-safe)
+-- }
+--
+-- Deliberately no description and no footer: the timestamp sits in the footer
+-- slot automatically, and a description would just repeat the fields.
 local function buildEmbedBody(spec)
     local kind = tostring(spec.kind or "info")
     local colour = EMBED_COLOUR[kind] or EMBED_COLOUR.info
@@ -1218,11 +1520,15 @@ local function buildEmbedBody(spec)
         end
     end
 
+    -- Close the embed, the array, then the root object.
     parts[#parts + 1] = ',"timestamp":"' .. isoNow() .. '"}]}'
     return table.concat(parts)
 end
+S.buildEmbedBody = buildEmbedBody
 
--- Takes a spec table, or a plain string that becomes an info embed with no fields.
+-- notify() takes either a plain string (kept for one-line internal calls) or
+-- a spec table. A plain string becomes an info embed with no fields, so every
+-- message on the wire has the same shape.
 function S.notify(text, force)
     if not force and not S.webhookOn then return false, "off" end
 
@@ -1243,9 +1549,16 @@ function S.notify(text, force)
     return true
 end
 
--- Settings file
--- writefile/readfile are executor globals, both pcall'd. autoSell and autoUpgrade
--- are deliberately not in CFG_KEYS: they must come back off after every reload.
+------------------------------------------------------------------
+-- SETTINGS FILE
+--
+-- writefile/readfile are executor globals; both are pcall'd so a client
+-- without them degrades to "not saved" instead of erroring.
+--
+-- autoSell and autoUpgrade are deliberately NOT in this list. They spend or
+-- destroy, so they must come back off after every reload no matter what the
+-- last session had them set to. Everything else is a preference.
+------------------------------------------------------------------
 S.cfgPath = "nSMW_anime_cfg.json"
 
 local CFG_KEYS = {
@@ -1294,9 +1607,13 @@ function S.loadConfig()
     return true, n .. " keys restored"
 end
 
--- Presets
--- Overnight is the one click that arms auto sell and auto upgrade. It is not
--- persisted, so a reload still comes back with both off.
+------------------------------------------------------------------
+-- PRESETS
+--
+-- "Overnight" is the one place destructive flags get turned on by a single
+-- click, and the UI says so in full caps. It is never persisted, so a reload
+-- still comes back with sell and upgrade off.
+------------------------------------------------------------------
 function S.overnightPreset()
     S.autoSell      = true
     S.sellInterval  = 300
@@ -1328,18 +1645,41 @@ function S.panicOff()
     return true
 end
 
--- Income
--- Coin only moves when a sale lands, so ore units are tracked too: that is the
--- real throughput. Both are rolling windows over the last 40 samples.
+------------------------------------------------------------------
+-- INCOME TRACKING
+--
+-- Two separate meters, because they measure different things and one alone is
+-- misleading:
+--
+--   coin  -> only moves when a sale lands, so between sales it reads 0 even
+--            though the crew is working. Useful as "what actually banked".
+--   ore   -> moves continuously while the crew mines, so it is the real
+--            throughput number. This is what "ore/min" should mean.
+--
+-- Both are rolling windows measured from the oldest surviving sample, never a
+-- predicted value.
+------------------------------------------------------------------
 S.income = S.income or {
     hist = {}, perHour = 0, coin = 0, at = 0, peak = 0,
     oreHist = {}, orePerMin = 0, orePeak = 0, ore = 0,
 }
 
+local function oreUnits()
+    local m = mine()
+    if not m then return 0 end
+    local t = 0
+    for _, bag in ipairs({ m.Ores, m.Chest }) do
+        for _, v in pairs(bag or {}) do
+            t += tonumber(type(v) == "table" and v.Amount or v) or 0
+        end
+    end
+    return t
+end
+
 function S.sampleIncome()
     local now = os.clock()
     local coin = money()
-    local ore = oreTotal()
+    local ore = oreUnits()
 
     local h = S.income.hist
     h[#h + 1] = { t = now, c = coin }
@@ -1370,9 +1710,13 @@ function S.sampleIncome()
     return S.income.perHour
 end
 
--- Rare alerts
--- Rarity comes from GetOreDef; an ore is reported once per session.
--- RARE_RANK mirrors the game's RarityOrder, Common..Scaled.
+------------------------------------------------------------------
+-- RARE ALERTS
+--
+-- Rarity comes from the game's own ore definition (MineConfig.GetOreDef),
+-- not from a list in this file. Only ores that appear for the first time this
+-- session are reported, so the webhook is not spammed every minute.
+------------------------------------------------------------------
 local RARE_RANK = {
     Common = 1, Uncommon = 2, Rare = 3, Epic = 4, Legendary = 5,
     Mythical = 6, Exotic = 7, Limited = 8, Exclusive = 9, Scaled = 10,
@@ -1396,7 +1740,8 @@ function S.scanRares()
                     key = tostring(key),
                     rarity = rarity,
                     rank = rank,
-                    -- Value is the game's own per-unit ore price.
+                    -- Value is the game's own per-unit ore price, so the alert
+                    -- can say what it is worth without the hub guessing.
                     value = ok and type(def) == "table" and tonumber(def.Value) or 0,
                 }
             end
@@ -1406,9 +1751,13 @@ function S.scanRares()
     return found
 end
 
--- Default settings
--- Selling and everything that spends money come back off on every reload;
--- claiming and taking the chest are not destructive, so they start on.
+------------------------------------------------------------------
+-- DEFAULT SETTINGS
+--
+-- Destructive things (selling) are OFF on every reload. Claiming and taking
+-- the chest are not destructive, so they start on. Everything that spends
+-- money starts off, and the reserve is never touched by any of it.
+------------------------------------------------------------------
 S.mineOn         = S.mineOn == true        -- opt-in: it moves the character
 S.mineRate       = tonumber(S.mineRate) or 20
 S.autoChest      = S.autoChest ~= false
@@ -1447,46 +1796,55 @@ S.webhookOn      = S.webhookOn == true
 S.webhookUrl     = type(S.webhookUrl) == "string" and S.webhookUrl or ""
 S.webhookMinGain = tonumber(S.webhookMinGain) or 1000000
 
--- Background loops
-task.spawn(function()
+------------------------------------------------------------------
+-- BACKGROUND LOOPS
+------------------------------------------------------------------
+-- Chest: pull it into the bag so the sellable list is never stale.
+loop(function()
     while not S.dead and S.gen == MYGEN do
         task.wait(45)
         if S.autoChest and not S.dead then pcall(S.takeChest) end
     end
 end)
 
--- Slow on purpose: claims reset on the game's own clock, not ours.
-task.spawn(function()
+-- Claims: mail, crates, quests, milestones. Slow on purpose - these reset on
+-- the game's own clock, not ours.
+loop(function()
     while not S.dead and S.gen == MYGEN do
         task.wait(120)
         if S.autoClaim and not S.dead then pcall(S.claimSweep) end
     end
 end)
 
--- The game's own best-gear pick is trustworthy, so this runs by default.
-task.spawn(function()
+-- Equip: cheap, and the game's own best-gear pick is trustworthy.
+loop(function()
     while not S.dead and S.gen == MYGEN do
         task.wait(60)
         if S.autoEquip and not S.dead then pcall(S.equipBest) end
     end
 end)
 
-task.spawn(function()
+-- Sell: only when enabled, and only ever one real sale at a time.
+loop(function()
     while not S.dead and S.gen == MYGEN do
         task.wait(math.max(30, tonumber(S.sellInterval) or 300))
         if S.autoSell and not S.dead then pcall(S.sellNow) end
     end
 end)
 
--- Re-issues MineFocusMany so the whole crew keeps hitting the chosen rock.
-task.spawn(function()
+-- Crew steering: the crew mines on its own, but it picks rocks itself. When
+-- this is armed it re-issues the game's own multi-select on the chosen node so
+-- the whole crew keeps hitting the same rock.
+loop(function()
     while not S.dead and S.gen == MYGEN do
         task.wait(45)
         if S.crewAutoFocus and not S.dead then pcall(S.crewFocus, S.crewNode) end
     end
 end)
 
-task.spawn(function()
+-- Upgrades: slow, and only when explicitly armed. Every buy inside is gated by
+-- the game's own affordability check plus the user's reserve.
+loop(function()
     while not S.dead and S.gen == MYGEN do
         task.wait(math.max(20, tonumber(S.upInterval) or 60))
         if S.autoUpgrade and not S.dead then
@@ -1497,24 +1855,26 @@ task.spawn(function()
     end
 end)
 
--- Free, so it runs without the money gate.
-task.spawn(function()
+-- Pickaxe equip is free, so it can run without the money gate.
+loop(function()
     while not S.dead and S.gen == MYGEN do
         task.wait(90)
         if S.autoPickaxe and not S.dead then pcall(S.equipBestPickaxe) end
     end
 end)
 
--- Re-dosing is gated on the boost actually expiring, so this cannot burn a stack.
-task.spawn(function()
+-- Potions are consumables the user already owns; still opt-in. Re-dosing is
+-- gated on the boost actually expiring, so this cannot burn a stack.
+loop(function()
     while not S.dead and S.gen == MYGEN do
         task.wait(30)
         if S.autoPotions and not S.dead then pcall(S.usePotions) end
     end
 end)
 
--- Owned items, so opening costs nothing; opt-in in case the user wants to save them.
-task.spawn(function()
+-- Crates and mystery blocks are already owned, so opening them costs nothing.
+-- The only risk is opening something the user wanted to save, hence opt-in.
+loop(function()
     while not S.dead and S.gen == MYGEN do
         task.wait(120)
         if S.autoCrates and not S.dead then
@@ -1533,14 +1893,16 @@ task.spawn(function()
     end
 end)
 
-task.spawn(function()
+-- Coin samples for the income readout. Cheap: one GetData per sample.
+loop(function()
     while not S.dead and S.gen == MYGEN do
         task.wait(20)
         if not S.dead then pcall(S.sampleIncome) end
     end
 end)
 
-task.spawn(function()
+-- Rare ore detection. Runs against the game's own ore definitions.
+loop(function()
     while not S.dead and S.gen == MYGEN do
         task.wait(60)
         if not S.dead then
@@ -1553,7 +1915,9 @@ task.spawn(function()
                 local msg = table.concat(lines, ", ")
                 say("new ore: " .. msg, "success")
                 if S.rareAlert then
-                    -- One embed per ore, not one per scan.
+                    -- One embed per ore, not one per scan. A scan that turns up
+                    -- three ores should read as three separate finds, and the
+                    -- top find is what the title names.
                     for _, f in ipairs(found) do
                         S.notify({
                             kind = "rare",
@@ -1570,8 +1934,9 @@ task.spawn(function()
     end
 end)
 
--- One message at a time, so a slow webhook never holds up a game action.
-task.spawn(function()
+-- Webhook drain. One message at a time, one loop, so a slow webhook can never
+-- hold up a game action or freeze the window.
+loop(function()
     while not S.dead and S.gen == MYGEN do
         task.wait(1)
         if not S.dead and #S.webhookQueue > 0 then
@@ -1620,7 +1985,9 @@ task.spawn(function()
     end
 end)
 
--- ImGui
+------------------------------------------------------------------
+-- IMGUI
+------------------------------------------------------------------
 local ImGuiURL = "https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua"
 local ImGuiURLFallback = "https://github.com/RiseBlox/Depthso-Roblox-ImGui/raw/main/ImGui.lua"
 local FETCH_TIMEOUT = 12
@@ -1667,8 +2034,8 @@ if type(ImGui) ~= "table" then
 end
 G.ImGui = ImGui
 
--- Shared window and About layout. Set by the loader; a direct run fetches it
--- once from the public repo.
+-- Shared window shape and About layout. The loader normally sets this before
+-- running a game file; a direct run fetches it once from the public repo.
 local UI = G.NSMW_UI
 if type(UI) ~= "table" then
     local okBody, uiBody = pcall(function()
@@ -1687,25 +2054,29 @@ if type(UI) ~= "table" then
 end
 G.NSMW_UI = UI
 
--- The library parents its ScreenGui to CoreGui, where widget writes from a
--- thread that has yielded fail with "lacking capability Plugin". PlayerGui has
--- no such restriction, so move it there before anything is built.
+-- The library parents its ScreenGui to CoreGui, which makes every widget write
+-- require the Plugin capability. A thread that has yielded often (the refresh
+-- loop) loses it, so label updates silently fail with "lacking capability
+-- Plugin". PlayerGui has no such restriction, and the UI looks identical, so
+-- move it there before anything is built.
 pcall(function()
     local pg = LP:FindFirstChildOfClass("PlayerGui") or LP:WaitForChild("PlayerGui", 10)
     if pg and ImGui.ScreenGui and ImGui.ScreenGui.Parent ~= pg then
         ImGui.ScreenGui.Parent = pg
     end
-    -- The game has its own "ScreenGui" in PlayerGui, so ours gets a unique name.
+    -- The game has its own "ScreenGui" in PlayerGui; a second one with the same
+    -- name invites confusion, so give ours a unique name.
     if ImGui.ScreenGui then
         ImGui.ScreenGui.Name = "NSMW_AnimeUI"
         ImGui.ScreenGui.DisplayOrder = 9999
         ImGui.ScreenGui.ResetOnSpawn = false
     end
 end)
+S.uiParent = ImGui.ScreenGui.Parent and ImGui.ScreenGui.Parent:GetFullName()
 
 for k in pairs(ImGui.Windows or {}) do ImGui.Windows[k] = nil end
 -- Drop any ScreenGui a previous run left behind, in CoreGui or PlayerGui, so a
--- reload never stacks two windows.
+-- reload never stacks two windows on top of each other.
 pcall(function()
     local pg = LP:FindFirstChildOfClass("PlayerGui")
     local cg = game:GetService("CoreGui")
@@ -1730,7 +2101,6 @@ pcall(function()
     end
 end)
 
--- Widget callbacks are swallowed while the UI is being built.
 local BUILDING = true
 
 local Window, Layout = UI.window(ImGui, {
@@ -1748,12 +2118,15 @@ local function buildUI()
         Info   = Window:CreateTab({ Name = "Info" }),
         About  = Window:CreateTab({ Name = "About" }),
     }
+    S.tabs = T
 
     local function section(tab, title, open)
         return tab:CollapsingHeader({ Title = title, Open = open ~= false })
     end
-    -- Label()'s proxy is thread-bound, so the refresh loop cannot write through
-    -- it; the TextLabel Instance it creates is, hence the tree diff here.
+    -- Label()/CollapsingHeader() return thread-bound proxy tables, so the
+    -- refresh loop cannot write through them. The TextLabel Instance they
+    -- create is a plain Instance and stays writable from any thread, so bind
+    -- each label to its Instance by diffing the tree around the call.
     local function labelInstances()
         local set = {}
         pcall(function()
@@ -1767,7 +2140,7 @@ local function buildUI()
     local function textLabel(parent, initial)
         local before = labelInstances()
         local lbl = parent:Label({ Text = tostring(initial or "") })
-        local inst
+        local inst = nil
         local after = labelInstances()
         for ch in pairs(after) do
             if not before[ch] then
@@ -1813,7 +2186,9 @@ local function buildUI()
         return parent:Combo(cfg)
     end
 
-    -- Mine
+    ------------------------------------------------------------------
+    -- TAB: MINE
+    ------------------------------------------------------------------
     T.Farm:Separator({ Text = "NSMW  ·  My Anime Mine" })
     textLabel(T.Farm, "Ctrl+U  window")
 
@@ -1867,7 +2242,9 @@ local function buildUI()
         Callback = function(_, v) S.autoEquip = v end,
     })
 
-    -- Loot
+    ------------------------------------------------------------------
+    -- TAB: LOOT
+    ------------------------------------------------------------------
     local l1 = section(T.Loot, "Selling")
     textLabel(T.Loot, "Selling only works at the sell stand — the hub walks there first.")
     chk(l1, {
@@ -1963,7 +2340,9 @@ local function buildUI()
         say("keep list saved", "success")
     end })
 
-    -- Claim
+    ------------------------------------------------------------------
+    -- TAB: CLAIM
+    ------------------------------------------------------------------
     local c1 = section(T.Claim, "Claim sweep")
     textLabel(T.Claim, "Only what the game's own modules report as claimable is fired.")
     chk(c1, { Label = "Auto claim (every 2 min)", Value = S.autoClaim,
@@ -1997,7 +2376,9 @@ local function buildUI()
         say(msg, "info")
     end })
 
-    -- Upgrade
+    ------------------------------------------------------------------
+    -- TAB: UPGRADE  (phase 3)
+    ------------------------------------------------------------------
     T.Upgrade = Window:CreateTab({ Name = "Upgrade" })
 
     T.Upgrade:Separator({ Text = "Progression" })
@@ -2101,6 +2482,7 @@ local function buildUI()
         pcall(function()
             local m = mine()
             if not m then setUp("no player data") ; return end
+            -- what is affordable right now, using the game's own gates
             local charN = 0
             if MineHoldLevel and MineHoldLevel.LadderState then
                 for k in pairs(m.Holders or {}) do
@@ -2337,7 +2719,9 @@ local function buildUI()
             "info")
     end })
 
-    -- Crew
+    ------------------------------------------------------------------
+    -- TAB: CREW  (phase 4)
+    ------------------------------------------------------------------
     T.Crew = Window:CreateTab({ Name = "Crew" })
 
     local w1 = section(T.Crew, "Crew")
@@ -2402,7 +2786,9 @@ local function buildUI()
         say(n > 0 and msg or tostring(msg), n > 0 and "success" or "warn")
     end })
 
-    -- Codes
+    ------------------------------------------------------------------
+    -- TAB: CODES  (phase 4)
+    ------------------------------------------------------------------
     T.Codes = Window:CreateTab({ Name = "Codes" })
 
     local k1 = section(T.Codes, "Redeem")
@@ -2431,7 +2817,9 @@ local function buildUI()
         say("codes can be retried", "info")
     end })
 
-    -- Presets
+    ------------------------------------------------------------------
+    -- TAB: PRESETS  (phase 5)
+    ------------------------------------------------------------------
     T.Presets = Window:CreateTab({ Name = "Presets" })
 
     local p1 = section(T.Presets, "Overnight")
@@ -2521,7 +2909,9 @@ local function buildUI()
             ok and "success" or "warn")
     end })
 
-    -- Alerts
+    ------------------------------------------------------------------
+    -- TAB: ALERTS  (phase 5)
+    ------------------------------------------------------------------
     T.Alerts = Window:CreateTab({ Name = "Alerts" })
 
     local a1 = section(T.Alerts, "Income")
@@ -2654,7 +3044,9 @@ local function buildUI()
         say("rare list cleared", "info")
     end })
 
-    -- Info
+    ------------------------------------------------------------------
+    -- TAB: INFO
+    ------------------------------------------------------------------
     local i1 = section(T.Info, "Account")
     local _, setInfo = textLabel(i1, "-")
     local function refreshInfo()
@@ -2691,7 +3083,9 @@ local function buildUI()
     end
     btn(i2, { Text = "Refresh", Callback = refreshBus })
 
-    -- About
+    ------------------------------------------------------------------
+    -- TAB: ABOUT
+    ------------------------------------------------------------------
     UI.about(T.About, {
         game = "My Anime Mine",
         tagline = "Idle mining, selling and upgrades, driven from the game's own state.",
@@ -2713,8 +3107,13 @@ local function buildUI()
         controls = "Ctrl+U  window",
     })
 
-    -- The library sizes each tab to its full content height but never gives
-    -- the body a canvas, so set it to the visible tab's height for scrolling.
+    ------------------------------------------------------------------
+    -- refresh loop (UI only, cheap)
+    ------------------------------------------------------------------
+    -- The library sizes each tab to its full content height (Upgrade is over
+    -- 1100px) but never gives the body a canvas, so anything past the window
+    -- edge is unreachable. Set the canvas to the visible tab's real height so
+    -- the built-in scrollbar works.
     local function fitBodyScroll()
         UI.fit(Window)
     end
@@ -2743,10 +3142,11 @@ local function buildUI()
                 pcall(entry[2])
             end
         end
+        S.missingRefreshers = #bad > 0 and table.concat(bad, ",") or nil
         pcall(fitBodyScroll)
         return #list - #bad
     end
-    task.spawn(function()
+    loop(function()
         while not S.dead and S.gen == MYGEN do
             task.wait(1)
             S.refreshAll()
@@ -2791,7 +3191,9 @@ pcall(function()
     Window:SetOpen(true, true)
 end)
 
--- Ctrl+U toggles the window; no HUD in this hub
+------------------------------------------------------------------
+-- GLOBAL KEY  (Ctrl+U toggles the window; no HUD in this hub)
+------------------------------------------------------------------
 conn(UserInputService.InputBegan:Connect(function(input, processed)
     if processed then return end
     local held = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)

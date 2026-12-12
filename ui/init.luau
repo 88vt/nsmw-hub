@@ -1,12 +1,18 @@
 --[[
     NSMW shared UI
-    One window shape, one About layout and one mobile fallback for every game.
-    The loader puts this table in getgenv().NSMW_UI before running a game file.
+    One window shape, one About layout, one mobile fallback for every game.
+
+    The loader puts this table in getgenv().NSMW_UI before running a game file,
+    so a normal load costs no extra request. A hub run directly still fetches
+    this file itself (see the UI block near its IMGUI section).
 ]]
 
 local UI = {}
+UI.VERSION = "1"
 
 local UserInputService = game:GetService("UserInputService")
+local Players = game:GetService("Players")
+local LP = Players.LocalPlayer
 
 local function viewport()
     local cam = workspace.CurrentCamera
@@ -38,18 +44,21 @@ function UI.window(ImGui, spec)
         NoClose = mobile,
     })
 
+    -- SetOpen in this library reads self.Size, which is always the live frame
+    -- size. Collapsing to the title bar then "restores" the 21 px bar. Keep the
+    -- expanded size in a closure instead.
     local frame = Window.Window
     local titleBar = frame.Content.TitleBar
     local body = frame.Content.Body
-    -- The library's SetOpen reads the live frame size, so a collapsed window
-    -- "restores" to the title bar. Keep the expanded size here instead.
+    local resize = frame.ResizeGrab
+    local toggleButton = titleBar.Left.Toggle.ToggleButton
     local expandedSize = UDim2.fromOffset(w, h)
 
     Window.SetOpen = function(self, open, noAnimation)
         open = open and true or false
         if not open then expandedSize = frame.Size end
-        ImGui:HeaderAnimate(titleBar, true, open, titleBar, titleBar.Left.Toggle.ToggleButton)
-        ImGui:Tween(frame.ResizeGrab, {
+        ImGui:HeaderAnimate(titleBar, true, open, titleBar, toggleButton)
+        ImGui:Tween(resize, {
             TextTransparency = open and 0.6 or 1,
             Interactable = open,
         }, nil, noAnimation)
@@ -62,9 +71,9 @@ function UI.window(ImGui, spec)
         return self
     end
 
-    local setSize = Window.SetSize
+    local originalSetSize = Window.SetSize
     Window.SetSize = function(self, newSize)
-        local result = setSize(self, newSize)
+        local result = originalSetSize(self, newSize)
         expandedSize = frame.Size
         return result
     end
@@ -84,25 +93,29 @@ function UI.fit(Window)
     local tallest = 0
     for _, child in ipairs(body:GetChildren()) do
         if child:IsA("GuiObject") and child.Visible and child.Name ~= "Template" then
-            -- CollapsingHeaders under-report their open body height: measure
-            -- the deepest visible descendant, not the frame.
-            local h, top = child.AbsoluteSize.Y, child.AbsolutePosition.Y
+            -- CollapsingHeader frames under-report their open body height, so
+            -- measure the deepest visible descendant instead of the frame.
+            local h = child.AbsoluteSize.Y
+            local top = child.AbsolutePosition.Y
             for _, d in ipairs(child:GetDescendants()) do
                 if d:IsA("GuiObject") and d.Visible then
-                    h = math.max(h, d.AbsolutePosition.Y + d.AbsoluteSize.Y - top)
+                    local bottom = d.AbsolutePosition.Y + d.AbsoluteSize.Y - top
+                    if bottom > h then h = bottom end
                 end
             end
-            tallest = math.max(tallest, h)
+            if h > tallest then tallest = h end
         end
     end
     if tallest > 0 then
-        pcall(function() body.CanvasSize = UDim2.fromOffset(0, math.ceil(tallest + 12)) end)
+        pcall(function()
+            body.CanvasSize = UDim2.fromOffset(0, math.ceil(tallest + 12))
+        end)
     end
 end
 
 -- tabs = { { name = "Farm", tab = T.Farm }, ... } in display order.
--- On a phone the tab bar becomes one Sections dropdown, because the library
--- bar does not scroll and seven buttons do not fit 360 px.
+-- On a phone the tab bar is replaced by one Sections dropdown, because seven
+-- short buttons do not fit 360 px and the library bar does not scroll.
 function UI.tabs(Window, tabs, env)
     env = env or {}
     local body = Window.Window.Content.Body
@@ -119,16 +132,21 @@ function UI.tabs(Window, tabs, env)
         fit()
     end
 
-    -- A window with no tab template keeps the normal bar.
+    -- A window with no tab template (or a hub that removed it) keeps the normal
+    -- bar rather than erroring on a missing clone.
     if mobile and not toolbar:FindFirstChild("TabButton") then mobile = false end
 
     if mobile then
         for _, item in ipairs(tabs) do
             pcall(function() item.tab.Button.Visible = false end)
         end
-        -- The bar's grid was sized for a dozen short buttons: one full-width row instead.
+
+        -- The bar's grid was sized for a dozen short buttons. Replace it with a
+        -- single full-width row so the Sections trigger uses the whole strip.
         for _, child in ipairs(toolbar:GetChildren()) do
-            if child:IsA("UIGridLayout") or child:IsA("UIListLayout") then child:Destroy() end
+            if child:IsA("UIGridLayout") or child:IsA("UIListLayout") then
+                child:Destroy()
+            end
         end
         local row = Instance.new("UIListLayout")
         row.FillDirection = Enum.FillDirection.Horizontal
@@ -146,7 +164,7 @@ function UI.tabs(Window, tabs, env)
         btn.TextTruncate = Enum.TextTruncate.AtEnd
         btn.Parent = toolbar
 
-        local menu  -- the open dropdown
+        local menu = nil
         btn.Activated:Connect(function()
             if menu then
                 pcall(function() menu:Close() end)
@@ -159,8 +177,8 @@ function UI.tabs(Window, tabs, env)
                 Parent = btn,
                 Items = items,
                 MaxSizeY = math.min(260, math.floor(viewport().Y * 0.5)),
-                -- Dropdown calls Config:SetValue(value): the first argument is
-                -- the config, not the picked name.
+                -- Dropdown calls Config:SetValue(value), so the first argument
+                -- is the config itself, not the picked name.
                 SetValue = function(_, value)
                     menu = nil
                     for _, item in ipairs(tabs) do
@@ -176,23 +194,26 @@ function UI.tabs(Window, tabs, env)
         end)
     else
         for _, item in ipairs(tabs) do
-            pcall(function() item.tab.Button.Activated:Connect(fit) end)
+            pcall(function()
+                item.tab.Button.Activated:Connect(fit)
+            end)
         end
     end
 
     if tabs[1] then show(tabs[1]) end
 
-    -- Pages grow and shrink while a hub runs: re-fit on show/hide and once a
-    -- second as a floor.
-    local function watch(child)
-        if child:IsA("GuiObject") and child.Name ~= "Template" then
-            child:GetPropertyChangedSignal("Visible"):Connect(fit)
-        end
-    end
+    -- A tab grows or shrinks while the hub is running (labels, claim rows).
+    -- Re-fit whenever the visible page changes and once a second as a floor.
     pcall(function()
-        for _, child in ipairs(body:GetChildren()) do watch(child) end
+        for _, child in ipairs(body:GetChildren()) do
+            if child:IsA("GuiObject") and child.Name ~= "Template" then
+                child:GetPropertyChangedSignal("Visible"):Connect(fit)
+            end
+        end
         body.ChildAdded:Connect(function(child)
-            watch(child)
+            if child:IsA("GuiObject") and child.Name ~= "Template" then
+                child:GetPropertyChangedSignal("Visible"):Connect(fit)
+            end
             fit()
         end)
     end)
@@ -214,7 +235,7 @@ local function bullets(lines)
 end
 
 local function para(parent, text)
-    parent:Label({
+    return parent:Label({
         Text = tostring(text or ""),
         TextWrapped = true,
         AutomaticSize = Enum.AutomaticSize.Y,
@@ -229,7 +250,8 @@ local function copyInvite()
     print(ok and "[nsmw] copied discord.gg/nsmw" or "[nsmw] invite: discord.gg/nsmw")
 end
 
--- Same About shape for every game. Game-specific facts come in through spec.
+-- Same About shape for every game: header, what it does, limits, community,
+-- controls, build. Game-specific facts come in through spec, layout never does.
 function UI.about(tab, spec)
     spec = spec or {}
     tab:Separator({ Text = "NSMW | " .. tostring(spec.game or "Hub") })
