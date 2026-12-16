@@ -1,18 +1,7 @@
---[[
-    NSMW  ·  Blade Ball  ·  v65
-    ------------------------------------------------------------------
-    Autoparry on genuine input. Every press is a real F key event through
-    VirtualInputManager -> UserInputService, so SwordsController handles it
-    exactly like a keyboard press. Remotes.ParryAttempt is never touched:
-    that is the hotbar-button path and it is kick 267 (hsh-p3). The F key
-    path runs through the PRY module instead, which is why it is not the
-    same code path the anti-cheat rejects.
-
-    DWYOR - do with your own risk. Automating a Roblox game can get the
-    account banned and that decision is yours alone.
-]]
-
+-- NSMW · Blade Ball
+-- Autoparry sends real F keypresses by default; use at your own risk.
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local VIM = game:GetService("VirtualInputManager")
 local UIS = game:GetService("UserInputService")
@@ -22,121 +11,163 @@ local G = getgenv()
 
 local HEADLESS = G.BBAP_HEADLESS == true
 
--- =====================================================================
--- config
--- =====================================================================
-
 local DEFAULTS = {
-    -- master
+
     enabled          = true,
     fpsCap           = 240,
     fflags           = true,
 
-    -- timing model (verified against live data)
-    ttrLo            = 0.08,
-    ttrHi            = 0.18,
+    ttrLo            = 0.05,
+    ttrHi            = 0.21,
     minClosing       = 12,
     minNet           = 25,
-    curveMax         = 0.8,
+    curveMax         = 1.45,
     contactMargin    = 2.5,
     shield           = 0.55,
     whiffLock        = 2.10,
-    holdMs           = 60,
+    holdMs           = 12,
     fitWindow        = 0.25,
     fitMin           = 3,
     sampleDt         = 0.012,
     targetStable     = 0.08,
     stableNear       = 0.04,
     rearmDist        = 12,
-    maxPressDist     = 55,
-    -- Ceiling for a fast ball that has been observed travelling STRAIGHT for
-    -- long enough to trust the projection. 55 studs is only ~0.12 s of travel
-    -- at 380 sps on the client, which is already past impact on the server, so
-    -- a ball that fast must be committed to from further out. The earlier
-    -- attempt at this (v65 r12) whiffed at 85 studs because it trusted a single
-    -- instantaneous velocity sample on a ball that then curved away; this one
-    -- additionally requires slope-vs-instant agreement over time.
-    fastPressDist    = 55,
-    -- The rendered ball lags the server by a fixed amount that has nothing to
-    -- do with ping: the client interpolates the replicated position, so at
-    -- 330-400 sps the ball shown 40-55 studs out is already ~20-40 studs out
-    -- on the server. Measured from the log: every press that died did so
-    -- 30-80 ms after the press, while every successful deflect reached its
-    -- minimum 130-275 ms after the press - the window's late edge was simply
-    -- past the server-side impact. This is applied scaled by ball speed
-    -- (fast balls cover more ground per unit of lag).
+    maxPressDist     = 80,
+
+    fastPressDist    = 80,
+
+    -- Client interpolation lags the replicated ball; timing math scales this by speed.
     renderLag        = 0.07,
     latPad           = 0.0,
-    -- Close-range commit press (historical). The idea was that a curving ball
-    -- which orbits at 20-33 studs has one moment where its instantaneous
-    -- velocity points at us. Measured live over several runs, committing on
-    -- that instant was a whiff factory: every such press ended with the ball
-    -- 14-17 studs away (a miss), and the 2.1 s lock that followed is what got
-    -- us killed by the NEXT ball. The commit path is therefore gone; only
-    -- commitLead survives, used as the "does it really arrive" bound by the
-    -- clash path.
+
     commitDist       = 40,
     commitLead       = 0.32,
     fastLead         = 0.10,
 
-    -- tier 1
-    parryDistance    = 0,    -- 0 -> read workspace PARRY_RANGE
-    cooldownMs       = 550,
+    parryDistance    = 0,
+    cooldownMs       = 350,
+    cooldownGuard    = true,
     minReactionMs    = 0,
-    pingOverride     = 0,    -- 0 -> auto
-    jitter           = 0.0,  -- seconds, +/- on the press time
-    skipChance       = 0.0,  -- 0..1 deliberate whiff rate
-    cooldownJitterPct = 0,   -- % applied to the gap between presses
+    pingOverride     = 0,
+    jitter           = 0.004,
+    skipChance       = 0.0,
+    cooldownJitterPct = 5,
 
-    -- modes
-    pressMode        = "Predictive",  -- Predictive | Reactive
-    triggerTime      = 0.10,          -- Reactive: press when ball is this close (s)
+    inputPath        = "Keypress",
+    curveDir         = "Camera",
 
-    -- clash / close range
+    pressMode        = "Predictive",
+    triggerTime      = 0.10,
+
     clashSpam        = true,
-    clashDist        = 22,
+    clashDist        = 24,
     clashEnemyDist   = 16,
+    clashSpacing     = false,
 
-    -- spam
     manualSpamKey    = Enum.KeyCode.X,
     autoSpam         = false,
     autoSpamDist     = 26,
-    spamIntervalMs   = 560,
+    spamIntervalMs   = 75,
 
-    -- ability
     autoAbility      = false,
-    abilityMode      = "Defensive",   -- Off | Defensive | Any
+    abilityMode      = "Defensive",
     abilityDist      = 48,
     abilityMinSpeed  = 110,
 
-    -- visuals (local only)
     espPlayers       = false,
     espAbility       = true,
     espBalls         = false,
+    espRangeRing     = false,
     espMaxDist       = 320,
 
-    -- cosmetics (local only)
+    autoFollow       = false,
+    followDist       = 22,
+    antiAfk          = true,
+    codeInput        = "",
+
     korblox          = false,
     headless         = false,
+    darkAngelWings   = false,
     fakeStreak       = false,
     fakeStreakValue  = 999,
+    visualSword      = false,
+    visualSwordName  = "",
+    visualSwordAudio = true,
+    visualExplosion  = false,
+    visualExplosionName = "",
+    customFov        = false,
+    fovValue         = 85,
+    potatoMode       = false,
 }
+
+local CFG_FILE = "nsmw_bladeball.luau"
+
+local function loadConfigFile()
+    if type(readfile) ~= "function" or type(loadstring) ~= "function" then return nil end
+    local ok, src = pcall(readfile, CFG_FILE)
+    if not ok or type(src) ~= "string" or src == "" then return nil end
+    local fn = loadstring(src)
+    if not fn then return nil end
+    local ok2, t = pcall(fn)
+    if ok2 and type(t) == "table" then return t end
+    return nil
+end
 
 local C = G.BBAP_CFG
 if type(C) ~= "table" then
     C = {}
     G.BBAP_CFG = C
+    local saved = loadConfigFile()
+    if saved then
+        for k, v in pairs(saved) do
+            if DEFAULTS[k] ~= nil then
+                if k == "manualSpamKey" and type(v) == "string" and Enum.KeyCode[v] then
+                    C[k] = Enum.KeyCode[v]
+                elseif type(v) == type(DEFAULTS[k]) then
+                    C[k] = v
+                end
+            end
+        end
+    end
 end
 for k, v in pairs(DEFAULTS) do
     if C[k] == nil then C[k] = v end
 end
+
+local function saveConfigFile()
+    if type(writefile) ~= "function" then return false, "writefile unavailable" end
+    local lines = { "return {" }
+    local keys = {}
+    for k in pairs(DEFAULTS) do keys[#keys + 1] = k end
+    table.sort(keys)
+    for _, k in ipairs(keys) do
+        local v = C[k]
+        if k == "manualSpamKey" and typeof(v) == "EnumItem" then
+            lines[#lines + 1] = string.format("  %s = %q,", k, v.Name)
+        elseif type(v) == "boolean" then
+            lines[#lines + 1] = string.format("  %s = %s,", k, v and "true" or "false")
+        elseif type(v) == "number" then
+            lines[#lines + 1] = string.format("  %s = %s,", k, tostring(v))
+        elseif type(v) == "string" then
+            lines[#lines + 1] = string.format("  %s = %q,", k, v)
+        end
+    end
+    lines[#lines + 1] = "}"
+    local ok, err = pcall(writefile, CFG_FILE, table.concat(lines, "\n") .. "\n")
+    return ok, ok and "config saved" or tostring(err)
+end
+
+local function resetConfigDefaults()
+    for k, v in pairs(DEFAULTS) do C[k] = v end
+    if C.parryDistance <= 0 then
+        C.parryDistance = workspace:GetAttribute("PARRY_RANGE") or 9.5
+    end
+    if type(delfile) == "function" then pcall(delfile, CFG_FILE) end
+    return true, "defaults restored"
+end
 if C.parryDistance <= 0 then
     C.parryDistance = workspace:GetAttribute("PARRY_RANGE") or 9.5
 end
-
--- =====================================================================
--- state
--- =====================================================================
 
 local ST = {
     press = 0, deflect = 0, whiff = 0, death = 0, abort = 0,
@@ -152,24 +183,35 @@ local function bump(reason, field, n)
     t[field] = (t[field] or 0) + (n or 1)
 end
 
--- =====================================================================
--- fps
--- =====================================================================
+local PERF_FFLAGS = {
+    FFlagTaskSchedulerLimitTargetFpsTo2402 = "False",
+    FIntRenderShadowIntensity = "0",
+    FFlagDisablePostFx = "True",
+    FIntDebugForceMSAASamples = "0",
+    FIntFRMMinGrassDistance = "0",
+    FIntFRMMaxGrassDistance = "0",
+    DFIntCSGLevelOfDetailSwitchingDistance = "0",
+    DFIntCSGLevelOfDetailSwitchingDistanceL12 = "0",
+    DFIntCSGLevelOfDetailSwitchingDistanceL23 = "0",
+    DFIntCSGLevelOfDetailSwitchingDistanceL34 = "0",
+}
 
-if C.fflags then
+local function applyPerfFFlags()
     pcall(function()
         if type(setfpscap) == "function" then setfpscap(C.fpsCap) end
     end)
-    pcall(function()
-        if type(setfflag) == "function" then
-            setfflag("DFIntTaskSchedulerTargetFps", tostring(C.fpsCap))
-        end
-    end)
+    if type(setfflag) ~= "function" then return 0 end
+    local applied = 0
+    if pcall(setfflag, "DFIntTaskSchedulerTargetFps", tostring(C.fpsCap)) then applied += 1 end
+    for k, v in pairs(PERF_FFLAGS) do
+        if pcall(setfflag, k, v) then applied += 1 end
+    end
+    return applied
 end
 
--- =====================================================================
--- log
--- =====================================================================
+if C.fflags then
+    applyPerfFFlags()
+end
 
 local LOG = G.BBLOG or {}
 G.BBLOG = LOG
@@ -179,17 +221,10 @@ local function L(s)
     ST.last = s
 end
 
--- Clearing must happen in place. Replacing getgenv().BBLOG with a new table
--- leaves this build writing into the old one, which is what made a cleared log
--- look empty while the engine was still logging.
 local function clearLog()
     table.clear(LOG)
     ST.last = "-"
 end
-
--- =====================================================================
--- teardown the previous build
--- =====================================================================
 
 local OLD = G.BBAP
 if OLD and type(OLD.unload) == "function" then pcall(OLD.unload) end
@@ -199,7 +234,7 @@ if G.BBAP_CONN then
 end
 pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
 
-local pressing, pressAt, lockUntil, readyAt, nextPressAt = false, 0, 0, 0, 0
+local pressing, pressAt, lockUntil, readyAt, nextPressAt, deflectBypassUntil, lastDeflectAt = false, 0, 0, 0, 0, 0, 0
 local pending = nil
 local hist = {}
 local bstate = {}
@@ -208,32 +243,38 @@ local lastDiag = 0
 local lastPing = 0
 local lastHp, lastAlive = nil, false
 local lastPressInfo = nil
-local deathHits = 0      -- incremented by Humanoid.Died, drained by the engine
+local lastPressPath = nil
+local deathHits = 0
 
--- connections owned by this build; all dropped by unload()
 local CONNS = {}
 local function track(conn)
     if conn then CONNS[#CONNS + 1] = conn end
     return conn
 end
 
--- =====================================================================
--- latency (smoothed)
--- =====================================================================
-
--- BASE_LAT is the one-way latency at which TTR_LO/TTR_HI were tuned (49 ms
--- ping). Only the EXCESS latency is compensated, so a healthy connection keeps
--- the measured window and a laggy one presses earlier by exactly the extra
--- delay.
-local BASE_LAT = 0.025
+local BASE_LAT = 0.036
 local latency = BASE_LAT
 local pingMs = 0
+local pingJitterSec = 0
+local empLat = nil
 local pingSamples = {}
+
+local function recomputeLatency()
+    local base = math.clamp(pingMs * 0.00080, 0.012, 0.42)
+    local combined = base + pingJitterSec
+    if empLat and C.pingOverride <= 0 then
+        -- Blend empirical close-range deflect RTT gently (30%) to auto-calibrate executor/server overhead
+        local empEst = math.clamp(empLat * 0.65, 0.015, 0.42)
+        combined = math.max(combined, combined * 0.70 + empEst * 0.30)
+    end
+    latency = math.clamp(combined, 0.012, 0.42)
+end
 
 local function refreshPing()
     if C.pingOverride > 0 then
         pingMs = C.pingOverride
-        latency = math.clamp(pingMs / 2000, 0.015, 0.15)
+        pingJitterSec = 0
+        recomputeLatency()
         ST.ping = pingMs
         return
     end
@@ -242,20 +283,21 @@ local function refreshPing()
     end)
     if ok and type(p) == "number" and p > 0 then
         pingSamples[#pingSamples + 1] = p
-        if #pingSamples > 8 then table.remove(pingSamples, 1) end
-        -- median keeps a single spike from moving the press window
+        if #pingSamples > 10 then table.remove(pingSamples, 1) end
+
         local s = table.clone(pingSamples)
         table.sort(s)
-        local med = s[math.floor(#s / 2) + 1] or p
-        pingMs = med
-        latency = math.clamp(pingMs / 2000, 0.015, 0.15)
+        local n = #s
+        local p50 = s[math.clamp(math.floor(n * 0.5) + 1, 1, n)] or p
+        local p75 = s[math.clamp(math.ceil(n * 0.75), 1, n)] or p
+        local p90 = s[math.clamp(math.ceil(n * 0.90), 1, n)] or p
+        pingMs = p75
+        -- Add half of the (p90 - p50) spread so spiky Wi-Fi gets automatic extra lead
+        pingJitterSec = math.clamp((p90 - p50) * 0.0005, 0, 0.06)
+        recomputeLatency()
     end
     ST.ping = pingMs
 end
-
--- =====================================================================
--- helpers
--- =====================================================================
 
 local function root()
     local ch = lp.Character
@@ -272,10 +314,6 @@ local function charAttr(name)
     return ok and v or nil
 end
 
--- Humanoid.Died is the one signal the client always sees when it is killed.
--- The heartbeat samples every few ms, which can miss a character that is
--- reparented in the same frame, so the hook is the primary death counter.
--- CharacterAdded can fire before the Humanoid exists, so this waits for it.
 local hookedHum = nil
 local function hookDeath(ch)
     if not ch then return end
@@ -286,9 +324,9 @@ local function hookDeath(ch)
         end
         if not hum or hum == hookedHum then return end
         hookedHum = hum
-        hum.Died:Connect(function()
+        track(hum.Died:Connect(function()
             deathHits = deathHits + 1
-        end)
+        end))
     end)
 end
 
@@ -297,22 +335,197 @@ track(lp.CharacterAdded:Connect(function(ch)
 end))
 if lp.Character then hookDeath(lp.Character) end
 
+local REMOTES = ReplicatedStorage:FindFirstChild("Remotes")
+local parryAttemptRemote = REMOTES and REMOTES:FindFirstChild("ParryAttempt")
+local parryButtonPress = REMOTES and REMOTES:FindFirstChild("ParryButtonPress")
+
+local controllers = ReplicatedStorage:FindFirstChild("Controllers")
+local swordsController = nil
+if controllers then
+    for _, child in ipairs(controllers:GetChildren()) do
+        if child.Name:find("Swords", 1, true) then
+            swordsController = child
+            break
+        end
+    end
+end
+
+local swingFn, timingMod = nil, nil
+if swordsController then
+    local pry = swordsController:FindFirstChild("PRY")
+    local timing = swordsController:FindFirstChild("ParryFuncTiming")
+    if pry then pcall(function() swingFn = require(pry) end) end
+    if timing then pcall(function() timingMod = require(timing) end) end
+end
+
+local function findBlockPressInput()
+    local packages = ReplicatedStorage:FindFirstChild("Packages")
+    local index = packages and packages:FindFirstChild("_Index")
+    if not index then return nil end
+    for _, pkg in ipairs(index:GetChildren()) do
+        if pkg.Name:find("sleitnick_net", 1, true) then
+            local netPkg = pkg:FindFirstChild("net")
+            local remote = netPkg and netPkg:FindFirstChild("RE/BlockPressInput")
+            if remote and remote:IsA("RemoteEvent") then return remote end
+        end
+    end
+    return nil
+end
+
+local blockPressInput = findBlockPressInput()
+
+local lastRemoteType = nil
+
+local function remoteInputType()
+    if lp:GetAttribute("ParryLogRate") ~= nil then return "Keyboard" end
+    lastRemoteType = (lastRemoteType == "Keyboard") and "Mouse" or "Keyboard"
+    return lastRemoteType
+end
+
+local directSwingReady = swingFn ~= nil and timingMod ~= nil
+
+local function pickCurveCFrame(cam)
+    local mode = C.curveDir or "Camera"
+    if mode == "Camera" then return cam.CFrame end
+    local pos = cam.CFrame.Position
+    if mode == "Up" then
+        return CFrame.lookAt(pos, pos + cam.CFrame.LookVector * 0.25 + Vector3.new(0, 1, 0))
+    elseif mode == "Backwards" then
+        return CFrame.lookAt(pos, pos - cam.CFrame.LookVector)
+    end
+    local alive = workspace:FindFirstChild("Alive")
+    local myRoot = root()
+    if not alive or not myRoot then return cam.CFrame end
+    local me = myRoot.Position
+    local bestRoot, bestD = nil, (mode == "Farthest") and -1 or math.huge
+    for _, other in ipairs(alive:GetChildren()) do
+        if other ~= lp.Character then
+            local hrp = other:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                local d = (hrp.Position - me).Magnitude
+                if (mode == "Farthest" and d > bestD) or (mode ~= "Farthest" and d < bestD) then
+                    bestD, bestRoot = d, hrp
+                end
+            end
+        end
+    end
+    if bestRoot then
+        return CFrame.lookAt(pos, bestRoot.Position)
+    end
+    return cam.CFrame
+end
+
+-- Runs the game's own swing and timing calls in-process, then fires the parry press.
+local function pressDirectSwing()
+    if not directSwingReady then return false, "swing unavailable" end
+    local ch = lp.Character
+    local humanoid = ch and ch:FindFirstChildOfClass("Humanoid")
+    local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+    if not animator then return false, "no animator" end
+
+    local cam = workspace.CurrentCamera
+    if not cam then return false, "no camera" end
+
+    local targets = {}
+    local mode = workspace:GetAttribute("CurrentlySelectedMode")
+    if mode ~= "Hovergoal" and mode ~= "Soccer" then
+        local alive = workspace:FindFirstChild("Alive")
+        if alive then
+            for _, other in ipairs(alive:GetChildren()) do
+                local oRoot = other:FindFirstChild("HumanoidRootPart")
+                if oRoot then
+                    targets[other.Name] = cam:WorldToScreenPoint(oRoot.Position)
+                end
+            end
+        end
+    end
+
+    local aimCF = pickCurveCFrame(cam)
+    local mouse = UIS:GetMouseLocation()
+    local ok = pcall(function()
+        local t0, frame0 = timingMod:Begin()
+        swingFn(0.5, aimCF, targets, { mouse.X, mouse.Y }, nil)
+        timingMod:Finish(t0, frame0)
+    end)
+    if not ok then return false, "swing error" end
+
+    if parryButtonPress then
+        pcall(function() parryButtonPress:Fire() end)
+    elseif parryAttemptRemote then
+        pcall(function() parryAttemptRemote:FireServer() end)
+    end
+    return true, "DirectSwing"
+end
+
+local function pressRemote()
+    local kind = remoteInputType()
+    if blockPressInput then
+        local ok = pcall(function()
+            blockPressInput:FireServer(kind, nil, nil)
+        end)
+        return ok, "BlockPressInput:" .. kind
+    end
+    if parryAttemptRemote then
+        local ok = pcall(function()
+            parryAttemptRemote:FireServer()
+        end)
+        return ok, "ParryAttempt"
+    end
+    return false, "no remote"
+end
+
 local function press()
     if pressing then return false end
     pressing = true
-    task.defer(function()
-        pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
-        pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game) end)
-        task.delay(C.holdMs / 1000, function()
-            pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
-            pressing = false
+    local path = C.inputPath
+    if path == "DirectSwing" or path == "BlockPressInput" or path == "ParryAttempt" then
+        local ok, how
+        if path == "DirectSwing" then
+            ok, how = pressDirectSwing()
+            if not ok then
+                -- Fallback to real F keypress if DirectSwing hits a transient error
+                lastPressPath = "Keypress(fallback:" .. tostring(how) .. ")"
+                task.defer(function()
+                    pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
+                    pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game) end)
+                    task.delay(C.holdMs / 1000, function()
+                        pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
+                        pressing = false
+                    end)
+                end)
+                return true
+            end
+        else
+            ok, how = pressRemote()
+        end
+        lastPressPath = how
+        pressing = false
+        return ok
+    end
+    lastPressPath = "Keypress"
+    local cam = workspace.CurrentCamera
+    local origCF = nil
+    if cam and C.curveDir and C.curveDir ~= "Camera" then
+        origCF = cam.CFrame
+        pcall(function() cam.CFrame = pickCurveCFrame(cam) end)
+    end
+    pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
+    pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game) end)
+    if origCF and cam then
+        -- Hold aimed camera for 1 render frame so Blade Ball's InputBegan reads it, then restore
+        task.delay(0.016, function()
+            pcall(function()
+                if workspace.CurrentCamera == cam then cam.CFrame = origCF end
+            end)
         end)
+    end
+    task.delay(math.max(0.015, C.holdMs / 1000), function()
+        pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
+        pressing = false
     end)
     return true
 end
 
--- ability hotkey is read from the hotbar label, because the player may have
--- rebound it. Default in game is Q.
 local function abilityKey()
     local ok, key = pcall(function()
         local hb = lp.PlayerGui and lp.PlayerGui:FindFirstChild("Hotbar")
@@ -335,6 +548,22 @@ local function abilityReady()
     return ok and ready == true
 end
 
+-- Block's UIGradient sits at Offset.Y 0.5 when the parry slot is ready.
+local function parrySlotReady()
+    local ok, ready = pcall(function()
+        local playerGui = lp:FindFirstChildOfClass("PlayerGui")
+        local hotbar = playerGui and playerGui:FindFirstChild("Hotbar")
+        if not hotbar or not hotbar:IsA("ScreenGui") or not hotbar.Enabled then return nil end
+        local block = hotbar:FindFirstChild("Block")
+        if not block or not block:IsA("GuiObject") or not block.Visible then return nil end
+        local gradient = block:FindFirstChildOfClass("UIGradient")
+        if not gradient then return nil end
+        return gradient.Offset.Y >= 0.49
+    end)
+    if ok and ready ~= nil then return ready, true end
+    return true, false
+end
+
 local function equippedAbility()
     local ok, v = pcall(function() return lp:GetAttribute("CurrentlyEquippedAbility") end)
     return ok and v or nil
@@ -353,6 +582,7 @@ local DEFENSIVE = {
     ["Fracture"] = true,
     ["Aerodynamic Slash"] = true,
     ["Rapture"] = true,
+    ["Singularity"] = true,
 }
 
 local P2W = {
@@ -372,9 +602,9 @@ local P2W = {
     ["Fracture"] = true,
     ["Aerodynamic Slash"] = true,
     ["Rapture"] = true,
+    ["Singularity"] = true,
 }
 
--- Per-ball state: target stability and one-press-per-pass bookkeeping.
 local function stateOf(b, now)
     local st = bstate[b]
     if not st then
@@ -384,9 +614,6 @@ local function stateOf(b, now)
     return st
 end
 
--- Least-squares slope of distance over time, plus the NET approach rate across
--- the whole window. Returns: closing (studs/s), decreasing (last frame),
--- net (studs/s).
 local function sample(b, d, now)
     local h = hist[b]
     if not h then
@@ -427,15 +654,7 @@ local function sample(b, d, now)
     return closing, decreasing, net
 end
 
--- How long the ball's horizontal direction has stayed constant, in seconds.
--- `hist` only stores ball-to-player DISTANCE, so direction is tracked in the
--- per-ball state instead: each frame the horizontal direction of the relative
--- velocity is compared against the direction held so far, and the timestamp is
--- reset whenever it turns by more than ~5 degrees. This is what distinguishes
--- a genuinely straight fast ball (safe to commit to from far out) from one that
--- happens to be pointing at us this frame and then curves away - the failure
--- mode behind the 83-89 stud whiffs in r12 and r18.
-local COS_STRAIGHT = 0.996  -- cos(5 deg)
+local COS_STRAIGHT = 0.996
 local function straightFor(st, relV, now)
     local sp = relV.Magnitude
     if sp < 1 then return 0 end
@@ -453,20 +672,53 @@ local function straightFor(st, relV, now)
     return 0
 end
 
--- How far away a ball may be and still be pressed. Kept as a hard cap: measured
--- live, raising it to 84-97 studs for fast balls produced whiffs where the
--- pressed ball never got closer than 16-20 studs - a ball that looks like it is
--- inbound at that range can still curve away, and the 2.1 s lock that follows
--- is what actually gets us killed. A 600 sps ball at 55 studs is still 0.08 s
--- out, so the cap needs no speed scaling.
-local function pressCap(speed, fastOk)
-    if fastOk then return C.fastPressDist end
-    return C.maxPressDist
+local function pressCap(speed, fastOk, leadSec)
+    local baseCap = fastOk and math.max(C.fastPressDist, C.maxPressDist) or C.maxPressDist
+    if speed and speed > 150 then
+        local dyn = C.parryDistance + speed * ((leadSec or C.ttrHi) + 0.06)
+        return math.clamp(math.max(baseCap, dyn), baseCap, 420)
+    end
+    return baseCap
 end
 
--- =====================================================================
--- result tracking
--- =====================================================================
+local function ballDist(ballPos, mePos)
+    local dx = ballPos.X - mePos.X
+    local dy = (ballPos.Y - mePos.Y) * 0.65
+    local dz = ballPos.Z - mePos.Z
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+local function onDeflectConfirmed(now, b, tag)
+    ST.deflect = ST.deflect + 1
+    if pending then bump(pending.reason, "deflect") end
+    hist[b] = nil
+    local dst = bstate[b]
+    if dst then
+        dst.dir = nil
+        dst.tgtSince = now
+        dst.handled = false
+    end
+    -- Server resets parry cooldown immediately on deflect; zero artificial wait for clashes
+    readyAt = now
+    nextPressAt = now
+    lockUntil = 0
+    deflectBypassUntil = now + 1.5
+    lastDeflectAt = now
+    if pending then
+        local dt = now - pending.t
+        if pending.d0 <= 16 and dt >= 0.02 and dt <= 0.45 then
+            empLat = empLat and (empLat * 0.8 + dt * 0.2) or dt
+            recomputeLatency()
+        end
+        L(string.format("RESULT DEFLECT d0=%.0f min=%.0f dt=%.0fms%s",
+            pending.d0, pending.minD, (pending.tMin - pending.t) * 1000, tag or ""))
+        pending = nil
+    end
+    if C.visualSwordAudio and C.visualSwordName ~= "" and G.BBAP and G.BBAP.playVisualSwordAudio then
+        task.spawn(G.BBAP.playVisualSwordAudio, C.visualSwordName)
+    end
+end
+
 local function resolve(now, r, h)
     if not pending then return end
     local b = pending.ball
@@ -477,7 +729,7 @@ local function resolve(now, r, h)
         if d < pending.minD then
             pending.minD = d
             pending.tMin = now
-        elseif d > pending.minD + 2.0 and now - pending.t > 0.12 then
+        elseif d > pending.minD + 6.0 and now - pending.t > 0.25 then
             rebound = true
         end
     end
@@ -485,16 +737,9 @@ local function resolve(now, r, h)
     if not rebound and not gone and now - pending.t < (pending.life or 1.2) then return end
     local range = pending.range
 
-    -- A dead character has no Humanoid, so h.Health cannot be read. Any health
-    -- loss is recorded by the independent DEATH detector as the single source
-    -- of truth; here we just abandon the press.
     local lost = h and h.Health < pending.hp - 0.5
     local inRange = pending.minD <= range + C.contactMargin
-    -- Reaching parry range only counts if the shield was still active at that
-    -- moment. Measured: pressing 800 ms early still ends with the ball passing
-    -- through the 12-stud band (and killing us), which was being logged as a
-    -- "deflect" while the death happened. The shield is 0.5 s, so a ball that
-    -- only reaches range after that is a miss, not a parry.
+
     local inWindow = inRange and (pending.tMin - pending.t) <= C.shield + 0.05
     if lost or (not h) then
         ST.abort = ST.abort + 1
@@ -503,60 +748,36 @@ local function resolve(now, r, h)
         local st = bstate[b]
         if st then st.handled = false end
     elseif inWindow then
-        -- The ball entered parry range while our shield was up. That IS the
-        -- result; waiting for a rebound mislabels a slow ball as a whiff when
-        -- the sampling window is short.
-        ST.deflect = ST.deflect + 1
-        bump(pending.reason, "deflect")
-        -- The distance history describes the ball's INBOUND leg. After the
-        -- bounce that history is a lie: the slope still says "closing" while
-        -- the ball is flying away. Measured in r15 - a ball deflected at min=9
-        -- was pressed again 0.4 s later and ended at min=14 (a whiff plus a
-        -- 2.1 s lock) purely from the pre-bounce slope. Drop it so the next
-        -- estimate is built from post-bounce samples only. The direction
-        -- history is stale for the same reason: pre-bounce straightness says
-        -- nothing about the return leg.
-        hist[b] = nil
-        local dst = bstate[b]
-        if dst then
-            dst.dir = nil
-            -- The ball can stay "targeted at us" across the bounce (it is still
-            -- our ball, returning). `tgtSince` therefore survived the deflect and
-            -- let the far-press gate believe we had owned this target for 0.35 s
-            -- when in fact the return leg was one frame old. Reset it so the
-            -- extended cap cannot be used on a fresh inbound leg.
-            dst.tgtSince = now
-        end
-        -- Re-arm at the shield edge, exactly like v64 (which measured 0 deaths
-        -- in 80 s). An earlier version of this re-armed immediately (+0.10 s)
-        -- on the theory that a rally ball returns in ~300 ms. Live, that made
-        -- the script press a ball that was still flying AWAY after the bounce:
-        -- every death in that run was a press 60-600 ms after a DEFLECT.
-        readyAt = pending.t + 0.12
-        L(string.format("RESULT DEFLECT d0=%.0f min=%.0f dt=%.0fms%s", pending.d0, pending.minD, (pending.tMin - pending.t) * 1000, rebound and " rebound" or (gone and " gone" or "")))
+        onDeflectConfirmed(now, b, rebound and " rebound" or (gone and " gone" or ""))
+        return
     elseif not pending.strict then
-        -- spam / clash / panic presses are made on purpose without a timing
-        -- prediction, so "did it reach range" is not a verdict on the model.
-        -- Do not invent a whiff (and its 2.1 s lock) out of them.
+
         bump(pending.reason, "spam")
         L(string.format("RESULT SPAM min=%.0f d0=%.0f", pending.minD, pending.d0))
     else
+        -- If the real hotbar parry slot is already ready, the server accepted the deflect
+        -- (a real whiff puts Block on cooldown); never false-lock on a lag-rebounded deflect.
+        local slotReady, slotKnown = parrySlotReady()
+        if rebound and slotKnown and slotReady then
+            onDeflectConfirmed(now, b, " slot-ready")
+            return
+        end
         ST.whiff = ST.whiff + 1
         bump(pending.reason, "whiff")
-        lockUntil = pending.t + C.whiffLock
-        L(string.format("RESULT WHIFF d0=%.0f min=%.0f dt=%.0fms -> lock", pending.d0, pending.minD, (pending.tMin - pending.t) * 1000))
-        -- a whiff must not permanently disable the ball
+        L(string.format("RESULT WHIFF d0=%.0f min=%.0f dt=%.0fms",
+            pending.d0, pending.minD, (pending.tMin - pending.t) * 1000))
+
         local st = bstate[b]
         if st then st.handled = false end
     end
     pending = nil
 end
 
--- =====================================================================
--- presets
--- =====================================================================
-
 local PRESETS = {
+    OP = {
+        ttrLo = 0.05, ttrHi = 0.22, maxPressDist = 90, cooldownMs = 350,
+        minReactionMs = 0, jitter = 0.0, skipChance = 0.0, cooldownJitterPct = 0,
+    },
     Safe = {
         ttrLo = 0.08, ttrHi = 0.16, maxPressDist = 45, cooldownMs = 550,
         minReactionMs = 0, jitter = 0.0, skipChance = 0.0, cooldownJitterPct = 0,
@@ -570,8 +791,8 @@ local PRESETS = {
         minReactionMs = 90, jitter = 0.015, skipChance = 0.02, cooldownJitterPct = 20,
     },
     Clash = {
-        ttrLo = 0.06, ttrHi = 0.20, maxPressDist = 40, cooldownMs = 550,
-        minReactionMs = 0, jitter = 0.010, skipChance = 0.0, cooldownJitterPct = 8,
+        ttrLo = 0.06, ttrHi = 0.20, maxPressDist = 55, cooldownMs = 400,
+        minReactionMs = 0, jitter = 0.0, skipChance = 0.0, cooldownJitterPct = 0,
     },
 }
 
@@ -579,14 +800,13 @@ local function applyPreset(name)
     local p = PRESETS[name]
     if not p then return false end
     for k, v in pairs(p) do C[k] = v end
-    if name == "Clash" then C.clashSpam = true; C.clashDist = 22 end
+    if name == "Clash" or name == "OP" then
+        C.clashSpam = true
+        C.clashDist = (name == "OP") and 26 or 22
+    end
     ST.last = "preset " .. name
     return true
 end
-
--- =====================================================================
--- manual spam key (hold)
--- =====================================================================
 
 local spamHeld = false
 track(UIS.InputBegan:Connect(function(input, gp)
@@ -600,19 +820,9 @@ track(UIS.InputEnded:Connect(function(input)
     end
 end))
 
--- =====================================================================
--- engine
--- =====================================================================
-
--- Judge an unresolved press before a new one is allowed. A press that never
--- reached range is a whiff and the server lock is real, so mashing again would
--- only pile rejected input on top of a lock we already owe.
 local function settlePending(now, nextBall)
     if not pending then return true end
-    -- A press on the SAME ball cannot be replaced while its shield is still
-    -- running, but once the shield has expired the press is over: holding the
-    -- slot on a ball that is still in flight made the second attempt (after a
-    -- curve) impossible, which is the failure this whole block exists for.
+
     if pending.ball == nextBall and now - pending.t <= C.shield then return false end
     local reached = pending.minD <= pending.range + C.contactMargin
     if reached then
@@ -630,30 +840,41 @@ local function settlePending(now, nextBall)
     return true
 end
 
--- One press gate for every mode. Returns true when the press was accepted.
 local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     if not C.enabled then return false end
-    -- Spam is a probe, so it is allowed to fire while a Predictive press is
-    -- still in flight, but it never claims or replaces that press's slot.
-    if reason ~= "manual" and reason ~= "autospam" then
-        if pressing or now <= lockUntil or now <= readyAt or now <= nextPressAt then return false end
+
+    local slotReady, slotKnown = parrySlotReady()
+    if C.cooldownGuard and now > deflectBypassUntil
+        and (reason == "Predictive" or reason == "Reactive" or reason == "clash" or reason == "autospam") then
+        if slotKnown and not slotReady then
+            ST.blocked = (ST.blocked or 0) + 1
+            bump(reason, "blocked")
+            return false
+        end
     end
+
+    if reason ~= "manual" and reason ~= "panic" then
+        -- If the game's own parry slot is confirmed ready, only enforce a 40ms anti-double-tap floor
+        local localBlocked = (now <= lockUntil) or (not (slotKnown and slotReady) and (now <= readyAt or now <= nextPressAt))
+        if pressing or localBlocked or (now - pressAt < 0.04) then return false end
+    end
+    if reason == "manual" and (pressing or now <= nextPressAt) then return false end
     if pressing then return false end
     if not settlePending(now, b) then return false end
     if not press() then return false end
     ST.press = ST.press + 1
     pressAt = now
-    readyAt = now + C.shield
-    local cd = math.max(C.shield, interval or (C.cooldownMs / 1000))
-    if C.cooldownJitterPct > 0 then
+    local isFastReason = (reason == "clash" or reason == "panic")
+    local isSpamReason = (reason == "manual" or reason == "autospam")
+    local spamSec = math.max(0.04, (C.spamIntervalMs or 75) / 1000)
+    readyAt = now + (isFastReason and 0.045 or (isSpamReason and spamSec or C.shield))
+    local cd = isFastReason and 0.045
+        or (isSpamReason and spamSec or math.max(C.shield, interval or (C.cooldownMs / 1000)))
+    if C.cooldownJitterPct > 0 and not isFastReason and not isSpamReason then
         cd = cd * (1 + (math.random() * 2 - 1) * C.cooldownJitterPct / 100)
     end
-    nextPressAt = now + math.max(C.shield, cd)
-    -- Spam presses are cheap probes, not commitments: they must not own the
-    -- pending slot or the 0.55 s cooldown. Measured: an auto-spam press at d=10
-    -- occupied `pending`, the real Predictive press for the same ball was then
-    -- refused ("pressed already"), and the death followed 50 ms later. Spam now
-    -- presses and returns, leaving the parry engine free to do its job.
+    nextPressAt = now + cd
+
     if reason == "manual" or reason == "autospam" then
         bump(reason, "spam")
         ST.spam = ST.spam + 1
@@ -666,9 +887,7 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
         pending = { ball = b, t = now, d0 = d0, minD = d0, tMin = now, hp0 = h.Health, hp = h.Health, range = C.parryDistance,
             reason = reason,
             strict = (reason == "Predictive" or reason == "Reactive"),
-            -- How long to watch this press before judging it. Long enough for a
-            -- slow ball to actually arrive, capped so a stalled ball cannot
-            -- hold the slot.
+
             life = math.clamp(d0 / math.max(40, b.AssemblyLinearVelocity.Magnitude) + 0.30, 0.45, 1.5) }
         if st then st.handled = true; st.handledAt = now end
         lastPressInfo = string.format("%s d0=%.0f v=%.0f", reason, d0, b.AssemblyLinearVelocity.Magnitude)
@@ -681,9 +900,84 @@ end
 
 local lastAbilityAt = 0
 
-G.BBAP_CONN = RunService.Heartbeat:Connect(function()
+local hookedBalls = {}
+local function hookBallTarget(b)
+    if hookedBalls[b] or not b:IsA("BasePart") then return end
+    hookedBalls[b] = true
+    local conn = b:GetAttributeChangedSignal("target"):Connect(function()
+        if not C.enabled or not b.Parent or b:GetAttribute("realBall") ~= true then return end
+        local now = os.clock()
+        local isTgt = b:GetAttribute("target") == lp.Name
+        local st = stateOf(b, now)
+        if not isTgt then
+            if st.wasTgt and pending and pending.ball == b and now - pending.t <= C.shield + 0.15 then
+                onDeflectConfirmed(now, b, " sig-retarget")
+            end
+            st.wasTgt = false
+            st.handled = false
+            return
+        end
+        -- Ball just targeted us! React at 0.0ms if already inside lethal range
+        st.wasTgt = true
+        st.tgtSince = now
+        hist[b] = nil
+        st.dir = nil
+        st.dirSince = now
+        st.prevInst = nil
+        st.accel = 0
+        if b:GetAttribute("from") == lp.Name then return end
+        local r, h = root()
+        if not r or not h then return end
+        if charAttr("Stunned") == true or charAttr("DoNotParry") == true then return end
+        local range = C.parryDistance > 0 and C.parryDistance or (workspace:GetAttribute("PARRY_RANGE") or 9.5)
+        local me = r.Position
+        local myVel = r.AssemblyLinearVelocity
+        local myPred = me + myVel * math.min(latency, 0.10)
+        local pos = b.Position
+        local ballRad = math.min(b.Size.X, b.Size.Z) * 0.5
+        local d = math.min(math.max(0, ballDist(pos, me) - ballRad), math.max(0, ballDist(pos, myPred) - ballRad))
+        local v = b.AssemblyLinearVelocity
+        if v.Magnitude < 6 and d > 3.5 then return end
+        local relV3 = v - myVel
+        local vec3 = pos - me
+        local approachV = vec3.Magnitude > 0.5 and -(vec3.Unit):Dot(relV3) or 0
+        local extraLat = math.max(0, latency - BASE_LAT)
+        local panicRange = range + C.contactMargin + extraLat * math.min(math.max(0, approachV), 320)
+        if not st.handled and (approachV > 0 or d <= range * 0.85) and d <= panicRange then
+            if tryPress(now, b, r, h, "panic", d, st, 0.045, 0) then
+                ST.panic = ST.panic + 1
+            end
+        elseif C.clashSpam and d <= (C.clashDist + extraLat * 100) then
+            local tc = approachV > C.minClosing and (d - range) / approachV or math.huge
+            if (approachV > C.minClosing and tc <= 0.20 + extraLat) or d <= range + 3 then
+                if tryPress(now, b, r, h, "clash", d, st, 0.045, tc) then
+                    ST.clash = ST.clash + 1
+                end
+            end
+        end
+    end)
+    track(conn)
+    b.AncestryChanged:Connect(function(_, parent)
+        if not parent then
+            hookedBalls[b] = nil
+            pcall(function() conn:Disconnect() end)
+        end
+    end)
+end
+
+local function watchBallsFolder(folder)
+    if not folder then return end
+    for _, c in ipairs(folder:GetChildren()) do hookBallTarget(c) end
+    track(folder.ChildAdded:Connect(hookBallTarget))
+end
+watchBallsFolder(workspace:FindFirstChild("Balls"))
+track(workspace.ChildAdded:Connect(function(c)
+    if c.Name == "Balls" then watchBallsFolder(c) end
+end))
+
+G.BBAP_CONN = RunService.RenderStepped:Connect(function()
     local now = os.clock()
-    if now - lastPing > 1 then
+    if now - lastPing > 0.5 then
         lastPing = now
         refreshPing()
     end
@@ -701,9 +995,6 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
     ST.lock = math.max(0, lockUntil - now)
     ST.mode = C.pressMode
 
-    -- Round bookkeeping. A health drop is NOT counted as a death here: the
-    -- authoritative signal is the death animation / zero health below. This
-    -- block only records round resets so the log is readable.
     if h then
         lastHp = h.Health
         lastAlive = true
@@ -717,10 +1008,6 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
 
     resolve(now, r, h)
 
-    -- Character death. Humanoid.Died is the authoritative signal and the only
-    -- one used for the counter: a round ending also removes the character, and
-    -- the workspace.Dead entry appears for both, so neither of those is a death.
-    -- Died fires once per life, so it needs no debounce of its own.
     if deathHits > 0 then
         ST.death = ST.death + 1
         L(string.format("DEATH pending=%s press=%s", pending and "yes" or "no", tostring(lastPressInfo)))
@@ -731,9 +1018,6 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
     end
     deathHits = 0
 
-    -- blocked by the game itself: the client refuses to start a parry while
-    -- Stunned / DoNotParry / charging adrenaline. Pressing there is a wasted
-    -- input, so wait it out.
     local blocked = charAttr("Stunned") == true or charAttr("DoNotParry") == true
 
     table.clear(lastNear)
@@ -742,16 +1026,39 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
     local clashBall, clashSt, clashD = nil, nil, math.huge
     local spamBall, spamSt, spamD = nil, nil, math.huge
     local panicBall, panicSt, panicD = nil, nil, math.huge
-    -- how many balls are inbound on us at all. Pressing early is only safe when
-    -- nothing else can steal the shield in the meantime.
-    local inbound = 0
+    local abilityBall, abilityD = nil, math.huge
+    local followBall, followD = nil, math.huge
+    local enemyNear = math.huge
+
     if balls and r then
         local me = r.Position
+        local aliveFolder = workspace:FindFirstChild("Alive")
+        if aliveFolder then
+            for _, other in ipairs(aliveFolder:GetChildren()) do
+                if other ~= lp.Character then
+                    local oRoot = other:FindFirstChild("HumanoidRootPart")
+                    if oRoot then
+                        local dyE = math.abs(oRoot.Position.Y - me.Y)
+                        if dyE < 20 then
+                            local ed = Vector3.new(oRoot.Position.X - me.X, 0, oRoot.Position.Z - me.Z).Magnitude
+                            if ed < enemyNear then enemyNear = ed end
+                        end
+                    end
+                end
+            end
+        end
+        local myVel = r.AssemblyLinearVelocity
+        local myPred = me + myVel * math.min(latency, 0.12)
+        local scanDist = math.max(350, 240 + latency * 900)
         for _, b in ipairs(balls:GetChildren()) do
             if b:IsA("BasePart") and b:GetAttribute("realBall") == true then
                 local pos = b.Position
                 local flat = Vector3.new(pos.X, me.Y, pos.Z)
-                local d = (flat - me).Magnitude
+                local ballRad = math.min(b.Size.X, b.Size.Z) * 0.5
+                local dNow = math.max(0, ballDist(pos, me) - ballRad)
+                local dPred = math.max(0, ballDist(pos, myPred) - ballRad)
+                -- Use the closer of current vs latency-predicted player position (handles running/jumping into ball)
+                local d = math.min(dNow, dPred)
                 local v = b.AssemblyLinearVelocity
                 local tgtName = b:GetAttribute("target")
                 local isTgt = tgtName == lp.Name
@@ -761,24 +1068,16 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
                     if not st.wasTgt then
                         st.wasTgt = true
                         st.tgtSince = now
-                        -- The distance history is collected for EVERY ball, target
-                        -- or not. When a ball switches its target to us, the last
-                        -- ~250 ms of samples belong to its previous trajectory
-                        -- (usually outbound from someone else), and the least
-                        -- squares slope built from them describes the OLD motion.
-                        -- targetStable only waits 80 ms but fitWindow is 250 ms, so
-                        -- the first estimate after acquisition was polluted. Clear
-                        -- it so the first fit is made only of post-acquisition
-                        -- samples.
+
                         hist[b] = nil
-                        -- Direction history is also stale: the ball was flying
-                        -- on its old course, so any "straight for X s" claim
-                        -- built before this moment is about the wrong
-                        -- trajectory.
+
                         st.dir = nil
                         st.dirSince = now
                     end
                 else
+                    if st.wasTgt and pending and pending.ball == b and now - pending.t <= C.shield + 0.15 then
+                        onDeflectConfirmed(now, b, " retarget")
+                    end
                     st.wasTgt = false
                     st.handled = false
                 end
@@ -786,12 +1085,7 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
                 if st.handled and d > C.rearmDist then
                     st.handled = false
                 end
-                -- Time-based re-arm. This is the bug behind every unexplained
-                -- death: one press was spent while a curving ball was still
-                -- far out, the shield expired, the ball turned back in - and
-                -- `handled` was still true, so the only ball that mattered
-                -- could never be pressed again until it went past rearmDist
-                -- (which it never does once it is diving at us).
+
                 if st.handled and st.handledAt and now - st.handledAt > C.shield
                     and not (pending and pending.ball == b) then
                     st.handled = false
@@ -801,58 +1095,53 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
                     lastNear[#lastNear + 1] = { d, isTgt, v.Magnitude }
                 end
 
-                -- clash candidate: a ball that is ours, close, and still coming.
-                -- A ball parked in front of us at 9 studs is not a threat and
-                -- pressing at it only burns the cooldown.
-                -- Relative velocity, computed once and used by every consumer in
-                -- this iteration: the candidate pickers below, the closing speed
-                -- and the closest-approach projection. Using raw ball velocity for
-                -- some of them and relative velocity for others made them disagree
-                -- whenever the character moved - a ball that was closing because WE
-                -- ran into it looked like an inbound threat to one estimator and
-                -- not to the other.
-                local pv = Vector3.new(0, 0, 0)
-                if r then
-                    local a = r.AssemblyLinearVelocity
-                    pv = Vector3.new(a.X, 0, a.Z)
-                end
+                local pv = Vector3.new(myVel.X, 0, myVel.Z)
                 local relV = Vector3.new(v.X - pv.X, 0, v.Z - pv.Z)
-                local toUs = d > 0.5 and (flat - me).Unit or Vector3.new()
-                local approachV = -toUs:Dot(relV)
-                -- Direction tracking runs every frame for every ball, from the
-                -- moment we see it, so that by the time a fast ball becomes
-                -- pressable we already know whether it has been flying straight.
+                local relV3 = v - myVel
+                local vec3 = pos - me
+                local flatD = (flat - me).Magnitude
+                local toUs = flatD > 0.5 and (flat - me).Unit or Vector3.new()
+                local approach2D = -toUs:Dot(relV)
+                local approach3D = vec3.Magnitude > 0.5 and -(vec3.Unit):Dot(relV3) or 0
+                -- Pick stronger of horizontal & full 3D relative approach (handles jump arcs & aerials)
+                local approachV = math.max(approach2D, approach3D)
+
+                -- Guard against Frozen/Infinity/Time Hole stationary balls outside point-blank
+                local ballMoving = v.Magnitude >= 6 or d <= 3.5
                 local straightDur = straightFor(st, relV, now)
-                if isTgt and d <= C.clashDist and approachV > C.minClosing * 0.5 and d < clashD then
-                    clashBall, clashSt, clashD = b, st, d
-                end
-                -- panic candidate: ours, inside contact range, inbound, never pressed
-                if isTgt and not st.handled and approachV > 0 and d <= range + C.contactMargin and d < panicD then
-                    panicBall, panicSt, panicD = b, st, d
-                end
-                -- auto spam candidate: ours, inbound, and still FAR ENOUGH that the
-                -- shield would be up when it arrives. Pressing at contact range is
-                -- already too late (server ball leads the client) - measured, every
-                -- auto-spam press at d=10 ended in a death 50 ms later. Spam exists
-                -- to cover the gap between cooldowns, not to replace the parry.
-                if isTgt and approachV > 0 and d < spamD
-                    and d <= C.autoSpamDist and d > range + C.contactMargin then
-                    spamBall, spamSt, spamD = b, st, d
-                end
-                -- count everything heading at us, not just the chosen candidate
-                if isTgt and approachV > C.minClosing * 0.4 and d < 120 then
-                    inbound = inbound + 1
+                local extraLat = math.max(0, latency - BASE_LAT)
+                local clashDistEff = C.clashDist + extraLat * 100
+                local fromMe = b:GetAttribute("from") == lp.Name
+                if isTgt and not fromMe and ballMoving and d <= clashDistEff
+                    and (approachV > C.minClosing * 0.35 or d <= range + 3) then
+                    if d < clashD then
+                        clashBall, clashSt, clashD = b, st, d
+                    end
                 end
 
-                if d < 120 and v.Magnitude > C.minClosing then
+                local panicRange = range + C.contactMargin + extraLat * math.min(math.max(0, approachV), 320)
+                if isTgt and not st.handled and ballMoving and (approachV > 0 or d <= range * 0.85)
+                    and d <= panicRange and d < panicD then
+                    panicBall, panicSt, panicD = b, st, d
+                end
+
+                if isTgt and not fromMe and ballMoving and approachV > 0 and d < spamD
+                    and d <= C.autoSpamDist and (enemyNear <= math.max(20, C.clashEnemyDist) or approachV >= 150) then
+                    spamBall, spamSt, spamD = b, st, d
+                end
+
+                if isTgt and approachV > 0 and d <= C.abilityDist and d < abilityD then
+                    abilityBall, abilityD = b, d
+                end
+
+                if d < followD then
+                    followBall, followD = b, d
+                end
+
+                if d < scanDist and v.Magnitude > C.minClosing then
                     local closing, decreasing, net = sample(b, d, now)
                     local inst = approachV
 
-                    -- Projected closest approach in the flat plane, using relative
-                    -- velocity. A ball whose line passes well outside parry range is
-                    -- not going to hit us even if the distance is shrinking.
-                    -- Measured: pressing such a ball at 84 studs ended at min=16-20
-                    -- studs - a whiff and a 2.1 s lock.
                     local missD = math.huge
                     local vf = relV
                     local spf = vf.Magnitude
@@ -863,12 +1152,7 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
                             missD = (rel + vf * tca).Magnitude
                         end
                     end
-                    -- Confidence in the projection, not a boolean. 1.0 = the ball
-                    -- line passes through the centre of parry range, 0 = it passes
-                    -- contactMargin outside it. Gates far presses: a ball whose
-                    -- line misses parry range entirely is the measured WHIFF
-                    -- (d=52, 241 sps, min=20 studs), while a ball that merely
-                    -- grazes the edge is still parryable.
+
                     local missConf = math.clamp(
                         (range + C.contactMargin - missD) / (range * 0.5), 0, 1)
                     local willHit = missD <= range - 3.0
@@ -877,37 +1161,25 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
                         nFast = nFast + 1
                         if isTgt then nTgt = nTgt + 1 end
 
-                        local stable = isTgt
-                            and (now - st.tgtSince >= math.min(C.targetStable, C.stableNear + d / 400))
+                        local estQuick = math.max(closing or 0, inst)
+                        local tQuick = estQuick > 1 and ((d - range) / estQuick) or math.huge
+                        local stableReq = (d <= range + C.contactMargin + 6 or tQuick <= 0.14)
+                            and 0
+                            or math.min(C.targetStable, math.max(0, (tQuick - 0.14) * 0.35))
+                        local stable = isTgt and (now - st.tgtSince >= stableReq)
                         if stable then
                             if st.handled then
                                 nBlocked = nBlocked + 1
                             elseif C.pressMode == "Reactive" then
-                                -- Triggerbot. Same quantity as Predictive - time
-                                -- until the ball reaches parry range - but with a
-                                -- single late threshold instead of a window. A
-                                -- pure distance trigger is not usable: at 106 sps
-                                -- the replicated position is already ~3 studs
-                                -- stale, so "13 studs" is really 10 and the press
-                                -- lands after the ball. Leading by time fixes it.
-                                -- Reactive now requires BOTH estimators to agree
-                                -- the ball is inbound: the slope-based `closing`
-                                -- AND the instantaneous `inst` must be positive
-                                -- and above minClosing. Before, `decreasing` (a
-                                -- two-sample comparison) could be true while `inst`
-                                -- was already negative (ball had started curving
-                                -- away), and the press would fire on stale history.
+
                                 local est0 = math.max(closing or 0, inst)
                                 if inst > C.minClosing and (closing or 0) > C.minClosing and decreasing ~= false then
                                     local t0 = (d - range) / est0
-                                    -- A rally ball accelerates hard: 113 -> 251 sps
-                                    -- inside two seconds. A fixed lead is therefore
-                                    -- late on the later hits, so the lead grows with
-                                    -- speed and is capped just under the shield.
-                                    local lead = math.clamp(C.triggerTime + (est0 - 100) / 1200, C.triggerTime, C.shield - 0.30)
-                                    local thr = lead + (latency - BASE_LAT) * math.clamp(est0 / 250, 0, 1) + C.latPad
-                                    if t0 <= thr and t0 >= 0.02
-                                        and d <= pressCap(est0) and not blocked then
+
+                                    local lead = math.clamp(C.triggerTime + (est0 - 100) / 1200, C.triggerTime, C.shield - 0.25)
+                                    local thr = math.min(C.shield - 0.06, lead + (latency - BASE_LAT) + C.latPad)
+                                    if t0 <= thr and t0 >= 0.0
+                                        and d <= pressCap(est0, false, thr) and not blocked then
                                         if t0 < candT then
                                             cand, candT, candNet, candSt = b, t0, net, st
                                         end
@@ -915,190 +1187,92 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
                                 end
                             else
                                 local approaching = decreasing ~= false
-                                local netFloor = math.min(C.minNet, math.max(4, inst * 0.35))
-                                if net and net < netFloor then approaching = false end
-                                local curvOk = true
-                                if inst > 0 then
-                                    -- Curvature check must use the HORIZONTAL
-                                    -- relative velocity only. The old code used
-                                    -- full 3D `v`, so a ball with a strong Y
-                                    -- component (a lob) looked like it was
-                                    -- curving laterally when it was going
-                                    -- straight in the X/Z plane.
-                                    local lateral = (relV + toUs * inst).Magnitude
-                                    curvOk = lateral <= inst * C.curveMax
+                                -- Do not let old curve history veto a ball currently closing in
+                                if net and inst < 80 then
+                                    local netFloor = math.min(C.minNet, math.max(4, inst * 0.30))
+                                    if net < netFloor then approaching = false end
                                 end
-                                if approaching and curvOk then
-                                    -- Smoothed estimator: blend the slope-based
-                                    -- closing speed with the instantaneous relative
-                                    -- closing speed. `math.max` always picks the
-                                    -- optimistic (faster) value, which makes TTR
-                                    -- too small and presses early. A blend is
-                                    -- stabler - BUT when the history was just
-                                    -- cleared (new target acquisition), `closing`
-                                    -- is nil and the blend must fall back to
-                                    -- `inst` ALONE, not to inst/2: halving a
-                                    -- 392 sps ball's closing speed doubles its
-                                    -- TTR and the press arrives after impact
-                                    -- (measured: 2 deaths at v=317/392 in r15).
+                                if approaching then
                                     local est
                                     if closing then
-                                        -- A rally ball accelerates hard (measured
-                                        -- 113 -> 251 sps in two seconds), and a
-                                        -- blend of slope and instantaneous speed
-                                        -- UNDERSTATES an accelerating ball: the
-                                        -- slope is averaged over older, slower
-                                        -- samples. That produced the r21 deaths -
-                                        -- pressed at ttr 0.11-0.13 and dead 40-50 ms
-                                        -- later, i.e. the ball arrived at roughly
-                                        -- twice the predicted rate. When the
-                                        -- instantaneous speed clearly exceeds the
-                                        -- slope, the ball is speeding up, so trust
-                                        -- the instantaneous value.
-                                        if inst > closing * 1.15 then
+                                        if inst > closing * 1.05 then
                                             est = inst
                                         else
-                                            est = closing * 0.5 + inst * 0.5
+                                            est = closing * 0.45 + inst * 0.55
                                         end
                                     else
                                         est = inst
                                     end
-                                    if est > C.minClosing then
-                                        local t = (d - range) / est
-                                        -- Latency shift. The client's ball position
-                                        -- lags the server by roughly one-way ping,
-                                        -- but that only matters for a fast ball: a
-                                        -- 45 sps ball moves 4 studs in 100 ms while
-                                        -- a 400 sps ball moves 40. Applying the full
-                                        -- ping shift to every ball was measured to
-                                        -- break slow shots badly - with a 233 ms
-                                        -- ping spike the window slid to 0.29-0.39 s
-                                        -- and pressed a 28-stud, 45 sps ball that
-                                        -- never arrived (whiff + 2.1 s lock).
-                                        local speedK = math.clamp(est / 250, 0, 1)
-                                        -- renderLag compensates the fact that the
-                                        -- client shows the ball behind the server.
-                                        -- It must only apply to genuinely FAST balls:
-                                        -- applied to a 115-170 sps ball it pushed the
-                                        -- window to ttr 0.15-0.23 and produced 5
-                                        -- whiffs in one run (balls that curved and
-                                        -- passed 12-16 studs wide). The measured
-                                        -- deaths it fixes were all 290-400 sps, and
-                                        -- the timing evidence says the shift must be
-                                        -- FULL by 300 sps: a 311 sps ball pressed at
-                                        -- the old window (d=44) reached the server
-                                        -- only ~12 studs out and killed 40 ms later,
-                                        -- while every successful deflect reached its
-                                        -- closest point 157-212 ms after the press.
-                                        local lagK = math.clamp((est - 200) / 100, 0, 1)
-                                        local shift = (latency - BASE_LAT) * speedK + C.renderLag * lagK
-                                        local lo = math.max(0.03, C.ttrLo + shift)
-                                        local hi = math.min(0.40, C.ttrHi + shift)
-                                        -- Fast straight balls are lost at the LATE edge:
-                                        -- measured deaths ~100 ms after a press made at
-                                        -- d=53 ttr=0.13 v=280-350, i.e. the client's
-                                        -- rendered position lags the server enough that
-                                        -- the normal window presses after arrival. The
-                                        -- shield is 0.5 s, so pressing earlier is free
-                                        -- UNLESS the ball curves away and never arrives -
-                                        -- which is exactly what `willHit` rules out. A
-                                        -- projected miss inside parry range is the only
-                                        -- condition for the wider window; everything else
-                                        -- keeps the normal one.
-                                        local straightFast = willHit and est > 330
-                                            and v.Magnitude > 330 and curvOk
-                                            and (not net or net > est * 0.5)
-                                        -- Closest approach as a confidence score,
-                                        -- not just a boolean for fast balls. A ball
-                                        -- whose projected line runs through the
-                                        -- MIDDLE of parry range is safe to press
-                                        -- earlier than one that only grazes the
-                                        -- edge, because the shield stays up while
-                                        -- it travels. That lead is graded by
-                                        -- missConf and only starts above 250 sps,
-                                        -- where the client/server gap is large
-                                        -- enough to matter. dCap is untouched, so
-                                        -- this cannot recreate the far-press
-                                        -- whiffs that were measured at 75+ studs.
-                                        local hiEff = hi
-                                        if est > 330 and missConf > 0.55 then
-                                            local lead = (missConf - 0.55) * 0.55
-                                                * math.clamp((est - 330) / 120, 0, 1)
-                                            hiEff = math.min(C.shield - 0.10, hi + lead)
+                                    -- Anti-Curve: only boost to 0.72x total speed once the ball is actually
+                                    -- turning inward (>= 35% radial), never while flying sideways at d=180+
+                                    local lateral = inst > 0 and (relV + toUs * inst).Magnitude or 0
+                                    local curving = lateral > v.Magnitude * 0.30
+                                    if curving and inst >= math.max(C.minClosing, v.Magnitude * 0.35) then
+                                        est = math.max(est, v.Magnitude * 0.72)
+                                    end
+                                    -- Track smoothed closing acceleration (clamp spike after bot hit)
+                                    if st.prevInst and st.prevInstT then
+                                        local dtA = now - st.prevInstT
+                                        if dtA >= 0.012 and dtA <= 0.15 then
+                                            local rawA = math.clamp((inst - st.prevInst) / dtA, -300, 600)
+                                            st.accel = (st.accel or 0) * 0.75 + rawA * 0.25
                                         end
-                                        -- A very slow ball that stalls (measured: 65 sps
-                                        -- pressed at 21 studs reached range only after
-                                        -- 632 ms, i.e. after the 0.5 s shield) must not
-                                        -- be pressed from range. Only press it up close.
-                                        local slowOk = est > 80 or d <= range * 2.0
+                                    end
+                                    st.prevInst = inst
+                                    st.prevInstT = now
+
+                                    if est > C.minClosing then
+                                        local rem = math.max(0, d - range)
+                                        local t = rem / est
+                                        local acc = st.accel or 0
+                                        -- Only apply quadratic accel after ball settles (>60ms) to avoid 1-frame post-hit spikes at d=160+
+                                        if acc > 35 and rem > 0 and (d <= 100 or (now - st.tgtSince >= 0.06 and decreasing)) then
+                                            local disc = est * est + 2 * acc * rem
+                                            if disc > 0 then
+                                                t = math.min(t, (-est + math.sqrt(disc)) / acc)
+                                            end
+                                        end
+
+                                        -- Universal ping + renderLag compensation (auto-resolves 15ms..500ms ping)
+                                        local lagK = math.clamp((est - 120) / 130, 0, 1)
+                                        local shift = (latency - BASE_LAT) + C.renderLag * lagK
+                                        local lo = math.max(0.015, C.ttrLo + shift)
+                                        local hiCap = math.min(0.46, 0.28 + extraLat)
+                                        local hi = math.min(hiCap, C.ttrHi + shift)
+
+                                        local straightFast = willHit and est > 240
+                                            and v.Magnitude > 240 and not curving
+                                            and (not net or net > est * 0.45)
+
+                                        local hiEff = hi
+                                        if est > 260 and (missConf > 0.50 or curving) then
+                                            local conf = curving and 0.72 or missConf
+                                            local lead = (conf - 0.50) * 0.18
+                                                * math.clamp((est - 260) / 180, 0, 1)
+                                            hiEff = math.min(math.min(0.47, 0.30 + extraLat), hi + lead)
+                                        end
+
+                                        local slowOk = est > 80 or d <= range * 2.2
                                         if C.minReactionMs > 0 then
                                             local wait = (C.minReactionMs / 1000) - (now - st.tgtSince)
                                             if wait > 0 and wait <= (t - lo) then
                                                 lo = math.max(lo, t + 0.001)
                                             end
                                         end
-                                        -- The extended cap is only for a ball that
-                                        -- has PROVEN it is straight, not one that
-                                        -- merely looks straight right now. It needs
-                                        -- willHit (projection through parry
-                                        -- range), curvOk (horizontal lateral speed
-                                        -- small vs closing), slope-vs-instant
-                                        -- agreement, AND a direction history that
-                                        -- has stayed within a few degrees for
-                                        -- >= 0.12 s. r12 (85 studs, one sample)
-                                        -- and r18 (83-89 studs, one frame of
-                                        -- agreement) both whiffed at exactly this
-                                        -- distance: the ball was straight until it
-                                        -- was pressed, then turned.
-                                        local fastOk = straightFast and missConf >= 0.5
-                                            and straightDur >= 0.12
-                                            -- ...and only for a target that has been
-                                            -- ours long enough to be trusted. Every
-                                            -- measured whiff at 83-94 studs was a
-                                            -- ball that had just been deflected off
-                                            -- us and then re-acquired as a target
-                                            -- from far out: the projection was
-                                            -- right, but the ball's target changed
-                                            -- again before arrival and it sailed
-                                            -- past at min=16-18 studs. Requiring
-                                            -- 0.35 s of uninterrupted ownership
-                                            -- means a far, fast commitment is only
-                                            -- made on a ball that has genuinely been
-                                            -- coming at us, not one that just
-                                            -- bounced off and pointed our way.
-                                            and (now - st.tgtSince) >= 0.35
-                                        local dCap = pressCap(est, fastOk)
-                                        if not blocked and slowOk and d <= dCap and t >= 0.02 then
+
+                                        local fastOk = (straightFast or (curving and est > 200))
+                                            and (now - st.tgtSince) >= 0.12
+                                        local dCap = pressCap(est, fastOk, hiEff)
+                                        if not blocked and slowOk and d <= dCap and t >= 0.0 then
                                             local take = false
                                             if t >= lo and t <= hiEff then
                                                 take = true
-                                            elseif straightFast and t < lo and t >= 0.05 then
-                                                -- already inside the window on the client:
-                                                -- the true ball is even closer than shown
-                                                -- and the shield covers the rest. BUT only
-                                                -- if there is still time for the press to
-                                                -- reach the server before the ball does:
-                                                -- the press travels one-way latency, the
-                                                -- rendered ball is renderLag behind the
-                                                -- server one, so t must cover both plus a
-                                                -- margin. Measured r21 deaths: pressed at
-                                                -- ttr 0.11-0.13, dead 40-50 ms later -
-                                                -- the attempt had not arrived yet.
+                                            elseif t < lo and (straightFast or curving or d <= range + C.contactMargin + 8) then
                                                 take = true
                                             end
                                             if take then
-                                                -- Smooth version of the old binary
-                                                -- missOk gate. Close balls bypass it
-                                                -- (a late curve can still hit at
-                                                -- that range); far presses must be
-                                                -- on a line that passes through
-                                                -- parry range.
-                                                if d <= range * 1.8 or missConf >= 0.20 then
-                                                    if t < candT then
-                                                        cand, candT, candNet, candSt = b, t, net, st
-                                                    end
-                                                else
-                                                    nLate = nLate + 1
+                                                if t < candT then
+                                                    cand, candT, candNet, candSt = b, t, net, st
                                                 end
                                             else
                                                 nLate = nLate + 1
@@ -1106,15 +1280,7 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
                                         end
                                     end
                                 end
-                                -- Commit press removed on purpose. Measured over
-                                -- several runs: every press it added ended at
-                                -- min=14-17 studs, i.e. the ball never actually
-                                -- arrived, which the server scores as a WHIFF.
-                                -- The 2.1 s lock that follows is then what lets
-                                -- the next real ball kill us. A curving ball that
-                                -- orbits and turns in is not predictable enough
-                                -- to press early; the slope model's silence is
-                                -- the correct behaviour.
+
                             end
                         end
                     end
@@ -1129,75 +1295,88 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
         prevNearT = now
     end
 
-    -- 1. predictive / reactive autoparry
     local fired = false
     if cand and not blocked then
         local t = candT
         if C.jitter > 0 then t = t + (math.random() * 2 - 1) * C.jitter end
         local skip = C.skipChance > 0 and math.random() < C.skipChance
         if not skip then
-            local d0 = (Vector3.new(cand.Position.X, r.Position.Y, cand.Position.Z) - r.Position).Magnitude
+            local d0 = ballDist(cand.Position, r.Position)
             if tryPress(now, cand, r, h, ST.mode, d0, candSt, C.cooldownMs / 1000, t) then
                 fired = true
             end
         end
     end
 
-    -- 1b. late press: removed. lateBall was never assigned anywhere in the
-    -- loop, so this block was dead code. The straightFast early-press path
-    -- already covers the "already inside window" case.
+    if not fired and panicBall and not blocked then
+        if tryPress(now, panicBall, r, h, "panic", panicD, panicSt, 0.08, 0) then
+            ST.panic = ST.panic + 1
+            fired = true
+        end
+    end
 
-    -- 2. panic press: deliberately removed. Measured repeatedly: a ball that
-    -- reaches contact range unpressed is already lost - the server ball runs
-    -- ~0.1 s ahead of the rendered one, so pressing at d=11 lands after impact.
-    -- It also spends the shield and cooldown that the NEXT ball needs. 3 of the
-    -- 5 deaths in one measured run were exactly this: DEFLECT, then a panic
-    -- press 0.5 s later, then death 30 ms after the panic press.
-
-    -- 3. clash: close-range re-press. A ball already at 10-11 studs is NOT
-    -- winnable: measured, every clash press made that close ended in a death
-    -- 30-50 ms later (the server ball is already at the target). So a clash
-    -- press is only allowed while the ball still has 0.16 s of travel left -
-    -- enough for the input round-trip plus the shield - which also keeps it
-    -- from duplicating the panic failure.
-    if C.clashSpam and clashBall and not blocked and not pending then
-        local hv = clashBall.AssemblyLinearVelocity
-        local toMe = (Vector3.new(clashBall.Position.X, r.Position.Y, clashBall.Position.Z) - r.Position)
+    if not fired and C.clashSpam and clashBall and not blocked then
+        local hv = clashBall.AssemblyLinearVelocity - r.AssemblyLinearVelocity
+        local toMe = clashBall.Position - r.Position
         local closingV = toMe.Magnitude > 0.5 and -(toMe.Unit):Dot(hv) or 0
         local tc = closingV > C.minClosing and (clashD - range) / closingV or math.huge
-        if closingV > C.minClosing and tc >= 0.16 and tc <= C.commitLead and clashD <= C.clashDist then
-            if tryPress(now, clashBall, r, h, "clash", clashD, clashSt, C.cooldownMs / 1000) then
+        local maxTc = 0.20 + math.max(0, latency - BASE_LAT)
+        if (closingV > C.minClosing and tc <= maxTc) or clashD <= range + 3 then
+            if tryPress(now, clashBall, r, h, "clash", clashD, clashSt, 0.045, tc) then
                 ST.clash = ST.clash + 1
+                fired = true
             end
         end
     end
 
-    -- 4. manual spam: the player is holding the key
     if spamHeld and not blocked then
         tryPress(now, spamBall, r, h, "manual", spamD, spamSt, C.spamIntervalMs / 1000)
     end
 
-    -- 5. auto spam: blind press rate while a ball is on us
-    if C.autoSpam and spamBall and not blocked then
-        tryPress(now, spamBall, r, h, "autospam", spamD, spamSt, C.spamIntervalMs / 1000)
+    if C.autoSpam and not fired and not pending and spamBall and not blocked then
+        local spv = (spamBall.AssemblyLinearVelocity - r.AssemblyLinearVelocity).Magnitude
+        local spTc = spv > 1 and ((spamD - range) / spv) or math.huge
+        if spTc <= (0.22 + math.max(0, latency - BASE_LAT)) or spamD <= range + 4 then
+            tryPress(now, spamBall, r, h, "autospam", spamD, spamSt, math.max(0.04, C.spamIntervalMs / 1000))
+        end
     end
 
-    -- 6. auto ability: cast our own defensive ability when a fast ball is on us
-    if C.autoAbility and C.abilityMode ~= "Off" and spamBall and not blocked then
-        local speed = spamBall.AssemblyLinearVelocity.Magnitude
-        local allowed = C.abilityMode == "Any" or DEFENSIVE[equippedAbility() or ""] == true
-        if allowed and spamD <= C.abilityDist and speed >= C.abilityMinSpeed
+    if C.autoAbility and C.abilityMode ~= "Off" and abilityBall and not blocked then
+        local speed = abilityBall.AssemblyLinearVelocity.Magnitude
+        local eq = equippedAbility() or ""
+        local allowed = C.abilityMode == "Any"
+            or (C.abilityMode == "P2W" and P2W[eq] == true)
+            or DEFENSIVE[eq] == true
+        if allowed and abilityD <= C.abilityDist and speed >= C.abilityMinSpeed
             and now - lastAbilityAt > 1.0 and abilityReady() then
             lastAbilityAt = now
             local key = abilityKey()
-            task.defer(function()
-                pcall(function() VIM:SendKeyEvent(true, key, false, game) end)
-                task.delay(0.05, function()
-                    pcall(function() VIM:SendKeyEvent(false, key, false, game) end)
-                end)
+            pcall(function() VIM:SendKeyEvent(true, key, false, game) end)
+            task.delay(0.04, function()
+                pcall(function() VIM:SendKeyEvent(false, key, false, game) end)
             end)
             ST.ability = ST.ability + 1
-            L(string.format("ABILITY %s d=%.0f v=%.0f", tostring(equippedAbility()), spamD, speed))
+            L(string.format("ABILITY %s d=%.0f v=%.0f", tostring(eq), abilityD, speed))
+        end
+    end
+
+    if C.clashSpacing and enemyNear <= 7 and followBall and r and h then
+        local bp = followBall.Position
+        local me = r.Position
+        local away = Vector3.new(me.X - bp.X, 0, me.Z - bp.Z)
+        if away.Magnitude > 0.2 then
+            h:MoveTo(me + away.Unit * 5)
+        end
+    elseif C.autoFollow and followBall and r and h then
+        local bp = followBall.Position
+        local me = r.Position
+        local delta = Vector3.new(bp.X - me.X, 0, bp.Z - me.Z)
+        local dist = delta.Magnitude
+        local want = math.max(10, tonumber(C.followDist) or 22)
+        if dist > want + 4 then
+            h:MoveTo(me + delta.Unit * math.min(dist - want, 18))
+        elseif dist < want - 4 and dist > 0.5 then
+            h:MoveTo(me - delta.Unit * math.min(want - dist, 12))
         end
     end
 
@@ -1216,10 +1395,6 @@ G.BBAP_CONN = RunService.Heartbeat:Connect(function()
 end)
 
 L("autoparry v65 mode=" .. C.pressMode .. " ttr=" .. C.ttrLo .. "-" .. C.ttrHi .. " dist=" .. string.format("%.1f", C.parryDistance) .. " cd=" .. C.cooldownMs .. " clash=" .. tostring(C.clashSpam))
-
--- =====================================================================
--- visuals (local only)
--- =====================================================================
 
 local ESP = { conn = nil, items = {}, active = false }
 
@@ -1250,12 +1425,27 @@ local function espRemove(plr)
     ESP.items[plr] = nil
 end
 
+local ballDraw = nil
+local ringLines = nil
+local RING_SEGS = 24
+
+local function clearBallAndRing()
+    if ballDraw then
+        pcall(function() if ballDraw.line then ballDraw.line:Remove() end end)
+        pcall(function() if ballDraw.text then ballDraw.text:Remove() end end)
+        ballDraw = nil
+    end
+    if ringLines then
+        for _, ln in ipairs(ringLines) do pcall(function() ln:Remove() end) end
+        ringLines = nil
+    end
+end
+
 local function espClear()
     for plr in pairs(ESP.items) do espRemove(plr) end
     ESP.items = {}
+    clearBallAndRing()
 end
-
-local ballDraw = nil
 
 local function espTick()
     local cam = workspace.CurrentCamera
@@ -1352,6 +1542,50 @@ local function espTick()
         if ballDraw.line then ballDraw.line.Visible = false end
         if ballDraw.text then ballDraw.text.Visible = false end
     end
+
+    if C.espRangeRing and myRoot then
+        if not ringLines then
+            ringLines = {}
+            for i = 1, RING_SEGS do
+                ringLines[i] = newDrawing("Line", { Thickness = 1.6, Color = Color3.fromRGB(90, 210, 255) })
+            end
+        end
+        local targeted = false
+        local balls = workspace:FindFirstChild("Balls")
+        if balls then
+            for _, b in ipairs(balls:GetChildren()) do
+                if b:IsA("BasePart") and b:GetAttribute("realBall") == true and b:GetAttribute("target") == lp.Name then
+                    targeted = true
+                    break
+                end
+            end
+        end
+        local col = targeted and Color3.fromRGB(255, 75, 75) or Color3.fromRGB(90, 210, 255)
+        local rad = ST.range or C.parryDistance
+        local baseY = myPos.Y - 2.6
+        local step = (math.pi * 2) / RING_SEGS
+        for i = 1, RING_SEGS do
+            local ln = ringLines[i]
+            if ln then
+                local a1 = (i - 1) * step
+                local a2 = i * step
+                local p1, on1 = cam:WorldToViewportPoint(Vector3.new(myPos.X + math.cos(a1) * rad, baseY, myPos.Z + math.sin(a1) * rad))
+                local p2, on2 = cam:WorldToViewportPoint(Vector3.new(myPos.X + math.cos(a2) * rad, baseY, myPos.Z + math.sin(a2) * rad))
+                if on1 and on2 then
+                    ln.From = Vector2.new(p1.X, p1.Y)
+                    ln.To = Vector2.new(p2.X, p2.Y)
+                    ln.Color = col
+                    ln.Visible = true
+                else
+                    ln.Visible = false
+                end
+            end
+        end
+    elseif ringLines then
+        for _, ln in ipairs(ringLines) do
+            if ln then ln.Visible = false end
+        end
+    end
 end
 
 local function espStart()
@@ -1370,14 +1604,455 @@ end
 
 track(Players.PlayerRemoving:Connect(function(plr) espRemove(plr) end))
 
--- =====================================================================
--- cosmetics (local only: only this client sees them)
--- =====================================================================
-
 local KORBLOX_MESH = "rbxassetid://101851696"
 local KORBLOX_TEX = "rbxassetid://115727863"
 
-local COSM = { conn = nil, streakConn = nil, streakLabel = nil }
+local COSM = {
+    streakConn = nil, streakEnConn = nil, streakGui = nil, streakLabel = nil, streakIcon = nil,
+    origStreakText = nil, origStreakEn = nil, origStreakImg = nil, origStreakCol = nil,
+    stopped = false,
+    wings = nil :: Model?, fury = nil :: BasePart?,
+    swordMod = nil, swordNames = nil, realSwordName = nil,
+    swordFxMod = nil, expMod = nil, expNames = nil,
+    emoteList = nil, emoteByLabel = nil, activeEmoteTrack = nil,
+}
+
+local STREAK_FLAME_RED  = "rbxassetid://89658127170771"
+local STREAK_FLAME_BLUE = "rbxassetid://75598166115655"
+
+local function getSwordMod()
+    if COSM.swordMod ~= nil then return COSM.swordMod or nil end
+    local ok, mod = pcall(function()
+        return require(ReplicatedStorage.Shared.ReplicatedInstances.Swords)
+    end)
+    COSM.swordMod = (ok and type(mod) == "table") and mod or false
+    return COSM.swordMod or nil
+end
+
+local function getSwordFxMod()
+    if COSM.swordFxMod ~= nil then return COSM.swordFxMod or nil end
+    local ok, mod = pcall(function()
+        return require(ReplicatedStorage.Shared.ReplicatedInstances.SwordFX)
+    end)
+    COSM.swordFxMod = (ok and type(mod) == "table") and mod or false
+    return COSM.swordFxMod or nil
+end
+
+local lastSwordSfxAt = 0
+local function playVisualSwordAudio(swordName)
+    if COSM.stopped or not C.visualSwordAudio then return false end
+    local now = os.clock()
+    if now - lastSwordSfxAt < 0.08 then return false end
+    local name = tostring(swordName or C.visualSwordName or "")
+    if name == "" then return false end
+    local sm = getSwordMod()
+    local fm = getSwordFxMod()
+    if not sm or not fm then return false end
+    local info = sm.GetSword and sm:GetSword(name)
+    local slashName = (type(info) == "table" and info.SlashName) or name
+    local ok, fxInst = pcall(function() return fm:GetInstance(slashName) end)
+    if not ok or not fxInst then
+        ok, fxInst = pcall(function() return fm:GetInstance(name) end)
+    end
+    if not ok or not fxInst then return false end
+    local ch = lp.Character
+    local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+    local played = false
+    for _, d in ipairs(fxInst:GetDescendants()) do
+        if d:IsA("Sound") and d.SoundId ~= "" then
+            local s = d:Clone()
+            s.Parent = hrp or game:GetService("SoundService")
+            pcall(function() s:Play() end)
+            task.delay(math.clamp((s.TimeLength > 0 and s.TimeLength or 2) + 0.5, 1, 5), function()
+                pcall(function() s:Destroy() end)
+            end)
+            played = true
+        end
+    end
+    -- Also emit the sword's slash ParticleEmitters locally in front of the player
+    if hrp then
+        local fxClone = fxInst:Clone()
+        fxClone.Name = "NSMW_SwordSlashFX"
+        local slashCF = hrp.CFrame * CFrame.new(0, 0, -4)
+        if fxClone:IsA("BasePart") then
+            fxClone.Anchored = true
+            fxClone.CanCollide = false
+            fxClone.CanQuery = false
+            fxClone.CanTouch = false
+            fxClone.Transparency = 1
+            fxClone.CFrame = slashCF
+        end
+        local hasEmitter = false
+        local maxLife = 1.2
+        for _, d in ipairs(fxClone:GetDescendants()) do
+            if d:IsA("Sound") then
+                d:Destroy()
+            elseif d:IsA("BasePart") then
+                d.Anchored = true
+                d.CanCollide = false
+                d.CanQuery = false
+                d.CanTouch = false
+                d.CFrame = slashCF
+            elseif d:IsA("ParticleEmitter") then
+                hasEmitter = true
+                maxLife = math.max(maxLife, d.Lifetime.Max)
+            end
+        end
+        if hasEmitter then
+            fxClone.Parent = workspace
+            for _, d in ipairs(fxClone:GetDescendants()) do
+                if d:IsA("ParticleEmitter") then
+                    local cnt = tonumber(d:GetAttribute("EmitCount")) or 12
+                    pcall(function() d:Emit(math.clamp(math.floor(cnt), 1, 40)) end)
+                end
+            end
+            task.delay(math.clamp(maxLife + 0.4, 1, 3.5), function()
+                pcall(function() fxClone:Destroy() end)
+            end)
+            played = true
+        else
+            fxClone:Destroy()
+        end
+    end
+    if played then lastSwordSfxAt = now end
+    return played
+end
+
+local function getAllEmotes()
+    if COSM.emoteList then return COSM.emoteList end
+    local folder = ReplicatedStorage:FindFirstChild("Misc") and ReplicatedStorage.Misc:FindFirstChild("Emotes")
+    local list, byLabel = {}, {}
+    if folder then
+        for _, c in ipairs(folder:GetChildren()) do
+            if c:IsA("Animation") and c.AnimationId ~= "" then
+                local disp = c:GetAttribute("EmoteName")
+                local label = (type(disp) == "string" and disp ~= "") and (disp .. " [" .. c.Name .. "]") or c.Name
+                list[#list + 1] = label
+                byLabel[label] = c
+            end
+        end
+    end
+    table.sort(list)
+    COSM.emoteList = list
+    COSM.emoteByLabel = byLabel
+    return list
+end
+
+local function searchEmotes(query, limit)
+    local all = getAllEmotes()
+    local q = tostring(query or ""):lower():match("^%s*(.-)%s*$")
+    local out = {}
+    local cap = limit or 25
+    for _, label in ipairs(all) do
+        if q == "" or label:lower():find(q, 1, true) then
+            out[#out + 1] = label
+            if #out >= cap then break end
+        end
+    end
+    return out
+end
+
+local function stopVisualEmote()
+    if COSM.activeEmoteTrack then
+        pcall(function() COSM.activeEmoteTrack:Stop(0.15) end)
+        COSM.activeEmoteTrack = nil
+    end
+    return true
+end
+
+local function playVisualEmote(label)
+    if COSM.stopped then return false, "stopped" end
+    getAllEmotes()
+    local anim = COSM.emoteByLabel and COSM.emoteByLabel[tostring(label or "")]
+    if not anim then return false, "emote not found" end
+    local ch = lp.Character
+    local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+    local animator = hum and (hum:FindFirstChildOfClass("Animator") or hum)
+    if not animator then return false, "no animator" end
+    stopVisualEmote()
+    local ok, trackObj = pcall(function() return animator:LoadAnimation(anim) end)
+    if not ok or not trackObj then return false, tostring(trackObj) end
+    COSM.activeEmoteTrack = trackObj
+    pcall(function()
+        trackObj.Priority = Enum.AnimationPriority.Action
+        trackObj:Play(0.15)
+    end)
+    return true, "playing " .. tostring(label)
+end
+
+local function getExpMod()
+    if COSM.expMod ~= nil then return COSM.expMod or nil end
+    local ok, mod = pcall(function()
+        return require(ReplicatedStorage.Shared.ReplicatedInstances.Explosions)
+    end)
+    COSM.expMod = (ok and type(mod) == "table") and mod or false
+    return COSM.expMod or nil
+end
+
+local function getAllExplosionNames()
+    if COSM.expNames then return COSM.expNames end
+    local m = getExpMod()
+    if not m or type(m.GetCollection) ~= "function" then return {} end
+    local ok, col = pcall(function() return m:GetCollection() end)
+    if not ok or type(col) ~= "table" then return {} end
+    local list = {}
+    for k in pairs(col) do list[#list + 1] = tostring(k) end
+    table.sort(list)
+    COSM.expNames = list
+    return list
+end
+
+local function searchExplosions(query, limit)
+    local all = getAllExplosionNames()
+    local q = tostring(query or ""):lower():match("^%s*(.-)%s*$")
+    local out = {}
+    local cap = limit or 25
+    for _, name in ipairs(all) do
+        if q == "" or name:lower():find(q, 1, true) then
+            out[#out + 1] = name
+            if #out >= cap then break end
+        end
+    end
+    return out
+end
+
+local function playVisualExplosion(expName, atPos)
+    if COSM.stopped then return false, "stopped" end
+    local name = tostring(expName or C.visualExplosionName or "")
+    if name == "" then return false, "no explosion selected" end
+    local m = getExpMod()
+    if not m or type(m.GetInstance) ~= "function" then return false, "Explosions module unavailable" end
+    local ok, template = pcall(function() return m:GetInstance(name) end)
+    if not ok or not template then return false, "explosion not found" end
+
+    local pos = atPos
+    if not pos then
+        local ch = lp.Character
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        if not hrp then return false, "no character" end
+        pos = (hrp.CFrame * CFrame.new(0, 0, -6)).Position
+    end
+
+    local clone = template:Clone()
+    clone.Name = "NSMW_ExplosionPreview"
+    local maxLife = 2.5
+    for _, d in ipairs(clone:GetDescendants()) do
+        if d:IsA("BasePart") then
+            d.Anchored = true
+            d.CanCollide = false
+            d.CanQuery = false
+            d.CanTouch = false
+            d.CFrame = CFrame.new(pos)
+        end
+    end
+    if clone:IsA("BasePart") then
+        clone.Anchored = true
+        clone.CanCollide = false
+        clone.CanQuery = false
+        clone.CanTouch = false
+        clone.CFrame = CFrame.new(pos)
+    end
+    clone.Parent = workspace
+    for _, d in ipairs(clone:GetDescendants()) do
+        if d:IsA("ParticleEmitter") then
+            local cnt = tonumber(d:GetAttribute("EmitCount")) or 20
+            pcall(function() d:Emit(math.clamp(math.floor(cnt), 1, 80)) end)
+            maxLife = math.max(maxLife, d.Lifetime.Max)
+        elseif d:IsA("Sound") and d.SoundId ~= "" then
+            pcall(function() d:Play() end)
+        end
+    end
+    task.delay(math.clamp(maxLife + 0.6, 2, 6), function()
+        pcall(function() clone:Destroy() end)
+    end)
+    return true, "played " .. name
+end
+
+local function getAllSwordNames()
+    if COSM.swordNames then return COSM.swordNames end
+    local m = getSwordMod()
+    if not m or type(m.GetCollection) ~= "function" then return {} end
+    local ok, col = pcall(function() return m:GetCollection() end)
+    if not ok or type(col) ~= "table" then return {} end
+    local list = {}
+    for k in pairs(col) do list[#list + 1] = tostring(k) end
+    table.sort(list)
+    COSM.swordNames = list
+    return list
+end
+
+local function searchSwords(query, limit)
+    local all = getAllSwordNames()
+    local q = tostring(query or ""):lower():match("^%s*(.-)%s*$")
+    local out = {}
+    local cap = limit or 25
+    for _, name in ipairs(all) do
+        if q == "" or name:lower():find(q, 1, true) then
+            out[#out + 1] = name
+            if #out >= cap then break end
+        end
+    end
+    return out
+end
+
+local function applyVisualSword(ch, swordName)
+    if COSM.stopped or not ch then return false, "no character" end
+    local name = tostring(swordName or C.visualSwordName or "")
+    if name == "" then return false, "no sword selected" end
+    local m = getSwordMod()
+    if not m or type(m.ForceEquipSwordTo) ~= "function" then return false, "Swords module unavailable" end
+    if not COSM.realSwordName then
+        local cur = lp:GetAttribute("CurrentlyEquippedSword")
+        if type(cur) == "string" and cur ~= "" then COSM.realSwordName = cur end
+    end
+    local ok, res = pcall(function() return m:ForceEquipSwordTo(ch, name) end)
+    if ok and res ~= nil then
+        pcall(function() lp:SetAttribute("CurrentlyEquippedSword", name) end)
+        return true, "equipped " .. name
+    end
+    return false, tostring(res)
+end
+
+local function restoreRealSword(ch)
+    local realName = COSM.realSwordName or lp:GetAttribute("CurrentlyEquippedSword")
+    if type(realName) ~= "string" or realName == "" then return false, "no real sword attr" end
+    local m = getSwordMod()
+    if not m or type(m.ForceEquipSwordTo) ~= "function" then return false, "Swords module unavailable" end
+    local ok, res = pcall(function() return m:ForceEquipSwordTo(ch or lp.Character, realName) end)
+    if ok then pcall(function() lp:SetAttribute("CurrentlyEquippedSword", realName) end) end
+    return ok and res ~= nil, ok and ("restored " .. realName) or tostring(res)
+end
+
+local function applyFov()
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    if C.customFov then
+        cam.FieldOfView = math.clamp(tonumber(C.fovValue) or 85, 70, 120)
+    else
+        cam.FieldOfView = 70
+    end
+end
+
+local function applyPotatoMode()
+    if not C.potatoMode then return 0 end
+    local n = 0
+    local map = workspace:FindFirstChild("Map") or workspace
+    for _, d in ipairs(map:GetDescendants()) do
+        if d:IsA("Texture") or d:IsA("Decal") then
+            pcall(function() d.Transparency = 1; n += 1 end)
+        elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Smoke") or d:IsA("Fire") then
+            if not d:IsDescendantOf(lp.Character or workspace) then
+                pcall(function() d.Enabled = false; n += 1 end)
+            end
+        elseif d:IsA("BasePart") and not d:IsDescendantOf(workspace:FindFirstChild("Alive") or workspace) then
+            pcall(function() d.Material = Enum.Material.SmoothPlastic; d.CastShadow = false end)
+        end
+    end
+    pcall(function()
+        local Lgt = game:GetService("Lighting")
+        Lgt.GlobalShadows = false
+        for _, fx in ipairs(Lgt:GetChildren()) do
+            if fx:IsA("PostEffect") then fx.Enabled = false end
+        end
+    end)
+    return n
+end
+
+local WATCHED_ABILITIES = {
+    ["Dragon Spirit"] = true,
+    ["Encrypted Clone"] = true,
+    ["Dribble"] = true,
+}
+
+local function clearWings()
+    if COSM.wings then
+        COSM.wings:Destroy()
+        COSM.wings = nil
+    end
+end
+
+local function setWings(ch)
+    if COSM.stopped or not C.darkAngelWings or not ch then
+        clearWings()
+        return
+    end
+    -- Re-enabling keeps the existing model attached to this character.
+    if COSM.wings and COSM.wings.Parent == ch then return end
+    clearWings()
+
+    local assets = ReplicatedStorage:FindFirstChild("Assets")
+    local folder = assets and assets:FindFirstChild("SwordWings")
+    local template = folder and folder:FindFirstChild("Wings_Dark_Angel7")
+    local torso = ch:FindFirstChild("UpperTorso") or ch:FindFirstChild("Torso")
+    if not template or not template:IsA("Model") or not template.PrimaryPart
+        or not torso or not torso:IsA("BasePart") or ch:FindFirstChild(template.Name) then return end
+
+    local model = template:Clone()
+    for _, part in ipairs(model:GetDescendants()) do
+        if part:IsA("BasePart") then
+            part.Anchored = false
+            part.CanCollide = false
+            part.CanQuery = false
+            part.CanTouch = false
+            part.Massless = true
+        end
+    end
+    model.Name = "NSMW_DarkAngelWings"
+    model:PivotTo(torso.CFrame)
+    local weld = Instance.new("WeldConstraint")
+    weld.Part0 = torso
+    weld.Part1 = model.PrimaryPart
+    weld.Parent = model.PrimaryPart
+    model.Parent = ch
+    COSM.wings = model
+end
+
+local function previewFury()
+    local ch = lp.Character
+    local root = ch and ch:FindFirstChild("HumanoidRootPart")
+    local assets = ReplicatedStorage:FindFirstChild("Assets")
+    local abilities = assets and assets:FindFirstChild("Abilities")
+    local folder = abilities and abilities:FindFirstChild("Slashes of Fury")
+    local template = folder and folder:FindFirstChild("BallEmit")
+    if COSM.stopped or not root or not root:IsA("BasePart")
+        or not template or not template:IsA("BasePart") then return false end
+
+    if COSM.fury then COSM.fury:Destroy() end
+    local effect = template:Clone()
+    effect.Name = "NSMW_FuryPreview"
+    effect.Anchored = true
+    effect.CanCollide = false
+    effect.CanTouch = false
+    effect.CanQuery = false
+    effect.CFrame = root.CFrame * CFrame.new(0, 0, -4)
+    local emitters = {}
+    local lifetime = 0
+    for _, emitter in ipairs(effect:GetDescendants()) do
+        if emitter:IsA("ParticleEmitter") then
+            emitter.Enabled = false
+            local count = tonumber(emitter:GetAttribute("EmitCount")) or 0
+            if count > 0 then
+                emitters[emitter] = math.floor(count)
+                lifetime = math.max(lifetime, emitter.Lifetime.Max)
+            end
+        end
+    end
+    if not next(emitters) then
+        effect:Destroy()
+        return false
+    end
+    COSM.fury = effect
+    effect.Parent = workspace
+    for emitter, count in pairs(emitters) do
+        emitter:Emit(count)
+    end
+    task.delay(lifetime, function()
+        if COSM.fury ~= effect then return end
+        COSM.fury = nil
+        effect:Destroy()
+    end)
+    return true
+end
 
 local function applyKorblox(ch)
     local leg = ch and (ch:FindFirstChild("Right Leg") or ch:FindFirstChild("RightLeg"))
@@ -1405,51 +2080,95 @@ local function applyHeadless(ch)
     if not head then return end
     head.Transparency = 1
     local dec = head:FindFirstChildOfClass("Decal")
-    if dec then dec:Destroy() end
+    if dec then dec.Transparency = 1 end
 end
 
 local function removeHeadless(ch)
     local head = ch and ch:FindFirstChild("Head")
     if not head then return end
     head.Transparency = 0
+    local dec = head:FindFirstChildOfClass("Decal")
+    if dec then dec.Transparency = 0 end
 end
 
 local function streakText(n)
     return string.format("<b><stroke color='rgb(0, 0, 0)' thickness='2'>%d</stroke></b>", n)
 end
 
-local function hookStreak(ch)
+local function unhookStreak()
     if COSM.streakConn then COSM.streakConn:Disconnect() COSM.streakConn = nil end
+    if COSM.streakEnConn then COSM.streakEnConn:Disconnect() COSM.streakEnConn = nil end
+    if COSM.streakLabel and COSM.streakLabel.Parent and COSM.origStreakText ~= nil then
+        pcall(function() COSM.streakLabel.Text = COSM.origStreakText end)
+    end
+    if COSM.streakIcon and COSM.streakIcon.Parent then
+        if COSM.origStreakImg ~= nil then pcall(function() COSM.streakIcon.Image = COSM.origStreakImg end) end
+        if COSM.origStreakCol ~= nil then pcall(function() COSM.streakIcon.ImageColor3 = COSM.origStreakCol end) end
+    end
+    if COSM.streakGui and COSM.streakGui.Parent and COSM.origStreakEn ~= nil then
+        pcall(function() COSM.streakGui.Enabled = COSM.origStreakEn end)
+    end
+    COSM.streakGui = nil
+    COSM.streakLabel = nil
+    COSM.streakIcon = nil
+    COSM.origStreakText = nil
+    COSM.origStreakEn = nil
+    COSM.origStreakImg = nil
+    COSM.origStreakCol = nil
+end
+
+local function hookStreak(ch)
+    unhookStreak()
     if not ch then return end
     task.spawn(function()
         local w = ch:FindFirstChild("WinStreakDisplay") or ch:WaitForChild("WinStreakDisplay", 5)
         local m = w and w:FindFirstChild("Main")
         local v = m and m:FindFirstChild("Value")
-        if not v or not v:IsA("TextLabel") then return end
+        local ic = m and m:FindFirstChild("Icon")
+        if not w or not v or not v:IsA("TextLabel") then return end
+        COSM.streakGui = w
         COSM.streakLabel = v
+        COSM.streakIcon = (ic and ic:IsA("ImageLabel")) and ic or nil
+        COSM.origStreakText = v.Text
+        COSM.origStreakEn = w.Enabled
+        if COSM.streakIcon then
+            COSM.origStreakImg = COSM.streakIcon.Image
+            COSM.origStreakCol = COSM.streakIcon.ImageColor3
+        end
         local function enforce()
             if C.fakeStreak and COSM.streakLabel and COSM.streakLabel.Parent then
                 local want = streakText(C.fakeStreakValue)
                 if COSM.streakLabel.Text ~= want then
                     pcall(function() COSM.streakLabel.Text = want end)
                 end
+                if COSM.streakGui and COSM.streakGui.Parent and not COSM.streakGui.Enabled then
+                    pcall(function() COSM.streakGui.Enabled = true end)
+                end
+                if COSM.streakIcon and COSM.streakIcon.Parent then
+                    local wantImg = ((tonumber(C.fakeStreakValue) or 0) >= 10) and STREAK_FLAME_BLUE or STREAK_FLAME_RED
+                    pcall(function()
+                        COSM.streakIcon.Image = wantImg
+                        COSM.streakIcon.ImageColor3 = Color3.new(1, 1, 1)
+                    end)
+                end
             end
         end
         COSM.streakConn = v:GetPropertyChangedSignal("Text"):Connect(enforce)
+        COSM.streakEnConn = w:GetPropertyChangedSignal("Enabled"):Connect(enforce)
         enforce()
     end)
 end
 
-local function unhookStreak()
-    if COSM.streakConn then COSM.streakConn:Disconnect() COSM.streakConn = nil end
-    COSM.streakLabel = nil
-end
-
 local function applyCosmetics(ch)
-    if not ch then return end
+    if COSM.stopped or not ch or lp.Character ~= ch then return end
     if C.korblox then applyKorblox(ch) end
     if C.headless then applyHeadless(ch) end
     if C.fakeStreak then hookStreak(ch) end
+    if C.visualSword and C.visualSwordName ~= "" then
+        task.spawn(function() applyVisualSword(ch, C.visualSwordName) end)
+    end
+    setWings(ch)
+    applyFov()
 end
 
 local function refreshCosmetics()
@@ -1457,25 +2176,133 @@ local function refreshCosmetics()
     if C.korblox then applyKorblox(ch) else removeKorblox(ch) end
     if C.headless then applyHeadless(ch) else removeHeadless(ch) end
     if C.fakeStreak then hookStreak(ch) else unhookStreak() end
+    if C.visualSword and C.visualSwordName ~= "" then
+        task.spawn(function() applyVisualSword(ch, C.visualSwordName) end)
+    end
+    setWings(ch)
+    applyFov()
 end
 
 track(lp.CharacterAdded:Connect(function(ch)
     task.wait(0.35)
     applyCosmetics(ch)
 end))
+track(lp.CharacterRemoving:Connect(clearWings))
 if lp.Character then task.spawn(function() task.wait(0.2) applyCosmetics(lp.Character) end) end
 
--- =====================================================================
--- API
--- =====================================================================
+local function findNetRemote(name)
+    local packages = ReplicatedStorage:FindFirstChild("Packages")
+    local index = packages and packages:FindFirstChild("_Index")
+    if not index then return nil end
+    for _, pkg in ipairs(index:GetChildren()) do
+        if pkg.Name:find("sleitnick_net", 1, true) then
+            local netPkg = pkg:FindFirstChild("net")
+            local remote = netPkg and netPkg:FindFirstChild(name)
+            if remote then return remote end
+        end
+    end
+    return nil
+end
+
+local function invokeNet(name, ...)
+    local r = findNetRemote(name)
+    if not r or not r:IsA("RemoteFunction") then return false, "missing " .. name end
+    local args = { ... }
+    return pcall(function() return r:InvokeServer(table.unpack(args)) end)
+end
+
+local function claimAllRewards()
+    local claimed = {}
+    local checks = {
+        { "RF/RedeemAllQuests", "Quests" },
+        { "RF/InfiniteBattlepass/ClaimAll", "Battlepass" },
+        { "RF/ClaimPlusReward", "Plus" },
+        { "RF/ClaimClanWelfare", "Clan" },
+    }
+    for _, row in ipairs(checks) do
+        local ok = invokeNet(row[1])
+        if ok then claimed[#claimed + 1] = row[2] end
+    end
+    for i = 1, 12 do
+        invokeNet("RF/ClaimPlaytimeReward", i)
+    end
+    local msg = (#claimed > 0) and ("claimed: " .. table.concat(claimed, ", ") .. " + Playtime") or "no reward remotes"
+    ST.last = msg
+    return #claimed, msg
+end
+
+local function redeemPromoCode(code)
+    local s = tostring(code or ""):match("^%s*(.-)%s*$")
+    if s == "" then return false, "empty code" end
+    local ok, res = invokeNet("RF/RedeemCode", s)
+    if ok then
+        local msg = "code " .. s .. ": " .. tostring(res or "sent")
+        ST.last = msg
+        return true, msg
+    end
+    return false, tostring(res)
+end
+
+track(lp.Idled:Connect(function()
+    if not C.antiAfk then return end
+    local ok, vu = pcall(function() return game:GetService("VirtualUser") end)
+    if ok and vu then
+        pcall(function()
+            vu:CaptureController()
+            vu:ClickButton2(Vector2.new())
+        end)
+    end
+end))
+
+if REMOTES then
+    local psClient = REMOTES:FindFirstChild("ParrySuccessClient")
+    if psClient and psClient:IsA("BindableEvent") then
+        track(psClient.Event:Connect(function()
+            if C.visualSwordAudio and C.visualSwordName ~= "" then
+                task.spawn(playVisualSwordAudio, C.visualSwordName)
+            end
+        end))
+    end
+    local psRemote = REMOTES:FindFirstChild("ParrySuccess")
+    if psRemote and psRemote:IsA("RemoteEvent") then
+        track(psRemote.OnClientEvent:Connect(function()
+            if C.visualSwordAudio and C.visualSwordName ~= "" then
+                task.spawn(playVisualSwordAudio, C.visualSwordName)
+            end
+        end))
+    end
+    local ballExp = REMOTES:FindFirstChild("BallExplode")
+    if ballExp and ballExp:IsA("RemoteEvent") then
+        track(ballExp.OnClientEvent:Connect(function(pos)
+            if C.visualExplosion and C.visualExplosionName ~= "" then
+                local p = typeof(pos) == "Vector3" and pos or nil
+                task.spawn(playVisualExplosion, C.visualExplosionName, p)
+            end
+        end))
+    end
+end
 
 local api = {
-    version = "v65",
-    build = "r23",
+    version = "v68",
+    build = "r31",
     cfg = C,
     st = ST,
     presets = PRESETS,
     applyPreset = applyPreset,
+    saveConfig = saveConfigFile,
+    resetConfig = resetConfigDefaults,
+    claimAllRewards = claimAllRewards,
+    redeemPromoCode = redeemPromoCode,
+    searchSwords = searchSwords,
+    applyVisualSword = applyVisualSword,
+    restoreRealSword = restoreRealSword,
+    playVisualSwordAudio = playVisualSwordAudio,
+    searchExplosions = searchExplosions,
+    playVisualExplosion = playVisualExplosion,
+    searchEmotes = searchEmotes,
+    playVisualEmote = playVisualEmote,
+    stopVisualEmote = stopVisualEmote,
+    applyPotatoMode = applyPotatoMode,
     log = LOG,
     clearLog = clearLog,
     reset = function()
@@ -1498,6 +2325,13 @@ local api = {
 }
 
 function api.unload()
+    COSM.stopped = true
+    stopVisualEmote()
+    clearWings()
+    if COSM.fury then
+        COSM.fury:Destroy()
+        COSM.fury = nil
+    end
     if G.BBAP_CONN then
         pcall(function() G.BBAP_CONN:Disconnect() end)
         G.BBAP_CONN = nil
@@ -1512,10 +2346,6 @@ function api.unload()
 end
 
 G.BBAP = api
-
--- =====================================================================
--- UI
--- =====================================================================
 
 if HEADLESS then return api end
 
@@ -1570,6 +2400,7 @@ pcall(function()
     local pg = lp:FindFirstChild("PlayerGui")
     local old = pg and pg:FindFirstChild("DepsoImGui")
     if old and old ~= ImGui.ScreenGui then old:Destroy() end
+    if pg and ImGui.ScreenGui.Parent ~= pg then ImGui.ScreenGui.Parent = pg end
 end)
 
 local Window, Layout = UI.window(ImGui, {
@@ -1612,11 +2443,14 @@ local function section(tab, title, open)
 end
 
 local function textLabel(parent, initial)
-    local lbl = parent:Label({})
+    local instance
+    local lbl = parent:Label({
+        Text = tostring(initial or ""),
+        NewInstanceCallback = function(label) instance = label end,
+    })
     local set = function(text)
-        pcall(function() lbl.Text = tostring(text) end)
+        pcall(function() (instance or lbl).Text = tostring(text) end)
     end
-    set(initial or "")
     return lbl, set
 end
 
@@ -1680,8 +2514,7 @@ local function keybind(parent, key, cfg)
     return w
 end
 
--- keep the sliders honest when a preset changes things under them
-local function repaint()
+local function repaint(presetName)
     local map = {
         parryDistance = C.parryDistance,
         cooldownMs = C.cooldownMs,
@@ -1700,15 +2533,12 @@ local function repaint()
         if w and w.SetValue then pcall(function() w:SetValue(v) end) end
     end
     local combo = S.ui.preset
-    if combo and combo.SetValue then pcall(function() combo:SetValue("Custom") end) end
+    if combo and combo.SetValue then pcall(function() combo:SetValue(presetName or "Custom") end) end
 end
 api.repaint = repaint
 
-----------------------------------------------------------------------
--- TAB: PARRY
-----------------------------------------------------------------------
 T.Parry:Separator({ Text = "NSMW  ·  Blade Ball" })
-textLabel(T.Parry, "Genuine input via VirtualInputManager. No remote calls, ever.")
+textLabel(T.Parry, "Default path is Keypress (real F via VirtualInputManager) for full native telemetry.\nAdaptive ping, hitbox-edge distance, instant deflect reset, and clash protection are active.")
 
 local p1 = section(T.Parry, "Auto Parry", true)
 
@@ -1731,6 +2561,28 @@ cmb(p1, "pressMode", {
     end,
 })
 
+cmb(p1, "inputPath", {
+    Label = "Input Path",
+    Items = { "DirectSwing", "Keypress", "BlockPressInput", "ParryAttempt" },
+    Selected = C.inputPath,
+    NoAnimation = true,
+    Callback = function(_, v)
+        if v == "DirectSwing" or v == "Keypress" or v == "BlockPressInput" or v == "ParryAttempt" then
+            C.inputPath = v
+        end
+    end,
+})
+
+cmb(p1, "curveDir", {
+    Label = "Curve Aim (Keypress + DirectSwing)",
+    Items = { "Camera", "Nearest", "Farthest", "Up", "Backwards" },
+    Selected = C.curveDir,
+    NoAnimation = true,
+    Callback = function(_, v)
+        if type(v) == "string" then C.curveDir = v end
+    end,
+})
+
 sld(p1, "parryDistance", {
     Label = "Parry Distance (studs)",
     Value = C.parryDistance,
@@ -1747,6 +2599,12 @@ sld(p1, "cooldownMs", {
     MaxValue = 2000,
     Format = "%.0f ms",
     Callback = function(_, v) C.cooldownMs = v end,
+})
+
+chk(p1, "cooldownGuard", {
+    Label = "Cooldown Protection (read parry slot)",
+    Value = C.cooldownGuard,
+    Callback = function(_, v) C.cooldownGuard = v end,
 })
 
 sld(p1, "minReactionMs", {
@@ -1771,7 +2629,7 @@ sld(p1, "triggerTime", {
 
 local p2 = section(T.Parry, "Preset", true)
 
-local PRESET_ITEMS = { "Safe", "Balanced", "Human", "Clash" }
+local PRESET_ITEMS = { "OP", "Safe", "Balanced", "Human", "Clash" }
 cmb(p2, "preset", {
     Label = "Apply Preset",
     Items = PRESET_ITEMS,
@@ -1780,11 +2638,11 @@ cmb(p2, "preset", {
     Callback = function(_, v)
         if type(v) ~= "string" then return end
         if v == "Custom" then return end
-        if applyPreset(v) then repaint() end
+        if applyPreset(v) then repaint(v) end
     end,
 })
 
-textLabel(p2, "Safe     tighter window, no humanisation, 45 stud cap\nBalanced small timing jitter, 10% cooldown jitter\nHuman    bigger jitter + 2% whiff + 90 ms reaction floor\nClash    earlier window for close-range duels")
+textLabel(p2, "OP       fastest window, zero jitter, aggressive clash\nSafe     tighter window, no humanisation, 45 stud cap\nBalanced small timing jitter, 10% cooldown jitter\nHuman    bigger jitter + 2% whiff + 90 ms reaction floor\nClash    fast window for close-range duels")
 
 local p3 = section(T.Parry, "Network", false)
 
@@ -1799,23 +2657,21 @@ sld(p3, "pingOverride", {
 
 local _, setPing = textLabel(p3, "ping -")
 task.spawn(function()
-    while Window.Window and Window.Window.Parent do
+    while not COSM.stopped and Window.Window and Window.Window.Parent do
         task.wait(0.5)
         pcall(function()
             setPing(string.format(
-                "measured %s   using %s\nwindow %.3f - %.3f s",
+                "measured %s  jitter +%.0fms  eff %.0fms\nwindow %.3f - %.3f s",
                 string.format("%.0f ms", ST.ping),
-                string.format("%.0f ms", C.pingOverride > 0 and C.pingOverride or ST.ping),
-                math.max(0.03, C.ttrLo + (latency - BASE_LAT) + C.latPad),
-                math.min(0.40, C.ttrHi + (latency - BASE_LAT) + C.latPad)
+                pingJitterSec * 1000,
+                latency * 1000,
+                math.max(0.015, C.ttrLo + (latency - BASE_LAT) + C.latPad),
+                math.min(0.46, C.ttrHi + (latency - BASE_LAT) + C.latPad)
             ))
         end)
     end
 end)
 
-----------------------------------------------------------------------
--- TAB: CLASH & SPAM
-----------------------------------------------------------------------
 local c1 = section(T.Clash, "Clash", true)
 textLabel(T.Clash, "Clash is not a special mechanic. The wiki defines it as two\nplayers very close spamming parry, and the live client confirms\nit: Standoff is only a SHOWDOWN banner, there is no clash mode.\nSo the counter is honest close-range spam.")
 
@@ -1823,6 +2679,12 @@ chk(c1, "clashSpam", {
     Label = "Close-range Clash Spam",
     Value = C.clashSpam,
     Callback = function(_, v) C.clashSpam = v end,
+})
+
+chk(c1, "clashSpacing", {
+    Label = "Clash Micro-Spacing (keep 6+ studs from face-hug)",
+    Value = C.clashSpacing,
+    Callback = function(_, v) C.clashSpacing = v end,
 })
 
 sld(c1, "clashDist", {
@@ -1863,17 +2725,29 @@ sld(c2, "autoSpamDist", {
 sld(c2, "spamIntervalMs", {
     Label = "Spam Interval (ms)",
     Value = C.spamIntervalMs,
-    MinValue = 560,
-    MaxValue = 1500,
+    MinValue = 40,
+    MaxValue = 600,
     Format = "%.0f ms",
-    Callback = function(_, v) C.spamIntervalMs = math.max(560, v) end,
+    Callback = function(_, v) C.spamIntervalMs = math.max(40, v) end,
 })
 
-textLabel(c2, "Hold the spam key to send F repeatedly at the interval.\nThe floor is 560 ms because the game ignores a parry while\nthe previous 0.5 s shield or its 1.3 s lock is still running.\nSpam is a real F key, so it lands in the same place as any\nother press.")
+textLabel(c2, "Hold the spam key (default X) for rapid clash presses at the chosen interval.\nAuto Spam only fires when the ball targets you (not from you) in clash range\nand respects Cooldown Protection so it won't burn your parry on slow balls.")
 
-----------------------------------------------------------------------
--- TAB: ABILITY
-----------------------------------------------------------------------
+local c3 = section(T.Clash, "Movement", false)
+chk(c3, "autoFollow", {
+    Label = "Auto Follow Ball (keep optimal distance)",
+    Value = C.autoFollow,
+    Callback = function(_, v) C.autoFollow = v end,
+})
+sld(c3, "followDist", {
+    Label = "Follow Distance (studs)",
+    Value = C.followDist,
+    MinValue = 12,
+    MaxValue = 45,
+    Format = "%.0f",
+    Callback = function(_, v) C.followDist = v end,
+})
+
 local a1 = section(T.Ability, "Auto Ability", true)
 
 chk(a1, "autoAbility", {
@@ -1884,11 +2758,11 @@ chk(a1, "autoAbility", {
 
 cmb(a1, "abilityMode", {
     Label = "Cast",
-    Items = { "Off", "Defensive", "Any" },
+    Items = { "Off", "Defensive", "P2W", "Any" },
     Selected = C.abilityMode,
     NoAnimation = true,
     Callback = function(_, v)
-        if v == "Off" or v == "Defensive" or v == "Any" then C.abilityMode = v end
+        if v == "Off" or v == "Defensive" or v == "P2W" or v == "Any" then C.abilityMode = v end
     end,
 })
 
@@ -1908,43 +2782,47 @@ sld(a1, "abilitySpeed", {
     MaxValue = 300,
     Format = "%.0f",
     Callback = function(_, v) C.abilityMinSpeed = v end,
-})textLabel(a1, "Defensive only casts when your equipped ability is one that\nsaves you: Raging / Calming Deflection, Flash Counter, Absolute\nConfidence, Infinity, Guardian Angel, Freeze, Time Hole, Fracture.\nIt sends the ability hotkey (read from the hotbar, default Q)\nthrough VirtualInputManager, exactly like pressing the button.\nReadiness is the hotbar cooldown gradient, so it will not spam.")
+})
+textLabel(a1, "Defensive only casts when your equipped ability is one that\nsaves you: Raging / Calming Deflection, Flash Counter, Absolute\nConfidence, Infinity, Guardian Angel, Freeze, Time Hole, Fracture.\nIt sends the ability hotkey (read from the hotbar, default Q)\nthrough VirtualInputManager, exactly like pressing the button.\nReadiness is the hotbar cooldown gradient, so it will not spam.")
 
-local a2 = section(T.Ability, "P2W Detection", true)
-local _, setThreat = textLabel(a2, "scanning...")
+local a2 = section(T.Ability, "Ability loadouts", true)
+textLabel(a2, "Watchlist: Dragon Spirit, Encrypted Clone, Dribble.\nShows equipped abilities, not active casts.")
+local _, setThreat = textLabel(a2, "Reading loadouts...")
 task.spawn(function()
-    while Window.Window and Window.Window.Parent do
+    while not COSM.stopped and Window.Window and Window.Window.Parent do
         task.wait(1.0)
         pcall(function()
-            local lines = {}
+            local watched, p2w = {}, {}
             for _, plr in ipairs(Players:GetPlayers()) do
                 if plr ~= lp then
                     local ab = plr:GetAttribute("CurrentlyEquippedAbility")
-                    if ab and P2W[ab] then
-                        lines[#lines + 1] = "  " .. plr.Name .. " : " .. ab
+                    if type(ab) == "string" then
+                        if WATCHED_ABILITIES[ab] then
+                            watched[#watched + 1] = "  " .. plr.Name .. " : " .. ab
+                        end
+                        if P2W[ab] then
+                            p2w[#p2w + 1] = "  " .. plr.Name .. " : " .. ab
+                        end
                     end
                 end
             end
-            local mine = equippedAbility() or "?"
+            table.sort(watched)
+            table.sort(p2w)
             setThreat(string.format(
-                "Equipped: %s\n\nP2W abilities in this server:\n%s",
-                mine,
-                #lines > 0 and table.concat(lines, "\n") or "  none detected"
+                "Equipped: %s\n\nOther players on watchlist:\n%s\n\nP2W abilities in this server:\n%s",
+                equippedAbility() or "?",
+                #watched > 0 and table.concat(watched, "\n") or "  none equipped",
+                #p2w > 0 and table.concat(p2w, "\n") or "  none detected"
             ))
         end)
     end
 end)
 
-textLabel(a2, "Detection reads each player's CurrentlyEquippedAbility\nattribute, which the server replicates. There is no counter\nthat erases an opponent's ability: the honest options are to\nknow who has one (Visuals -> Ability ESP) and to cast your own\ndefensive ability at the right moment (Auto Ability above).")
-
-----------------------------------------------------------------------
--- TAB: VISUALS
-----------------------------------------------------------------------
 local v1 = section(T.Visuals, "ESP", true)
 textLabel(T.Visuals, "All drawing happens on this client only. Nothing is sent\nanywhere and other players see no change.")
 
 local function espSync()
-    if C.espPlayers or C.espAbility or C.espBalls then
+    if C.espPlayers or C.espAbility or C.espBalls or C.espRangeRing then
         espStart()
     else
         espStop()
@@ -1979,6 +2857,15 @@ chk(v1, "espBalls", {
     end,
 })
 
+chk(v1, "espRangeRing", {
+    Label = "Parry Range Ring (ground circle)",
+    Value = C.espRangeRing,
+    Callback = function(_, v)
+        C.espRangeRing = v
+        espSync()
+    end,
+})
+
 sld(v1, "espMaxDist", {
     Label = "Max Distance (studs)",
     Value = C.espMaxDist,
@@ -1991,18 +2878,53 @@ sld(v1, "espMaxDist", {
 btn(v1, "espOff", {
     Text = "Turn all drawing off",
     Callback = function()
-        C.espPlayers, C.espAbility, C.espBalls = false, false, false
+        C.espPlayers, C.espAbility, C.espBalls, C.espRangeRing = false, false, false, false
         espStop()
-        for _, key in ipairs({ "espPlayers", "espAbility", "espBalls" }) do
+        for _, key in ipairs({ "espPlayers", "espAbility", "espBalls", "espRangeRing" }) do
             local w = S.ui[key]
             if w and w.SetTicked then pcall(function() w:SetTicked(false) end) end
         end
     end,
 })
 
-----------------------------------------------------------------------
--- TAB: COSMETICS
-----------------------------------------------------------------------
+local fury = section(T.Visuals, "Ability effect preview", true)
+local _, setFuryStatus = textLabel(fury, "Local preview only.")
+btn(fury, "previewFury", {
+    Text = "Preview Slashes of Fury",
+    Callback = function()
+        setFuryStatus(previewFury() and "Playing local effect." or "Spawn first; effect asset must be available.")
+    end,
+})
+
+local vCam = section(T.Visuals, "Camera & FPS Boost", true)
+chk(vCam, "customFov", {
+    Label = "Custom Camera FOV",
+    Value = C.customFov,
+    Callback = function(_, v)
+        C.customFov = v
+        applyFov()
+    end,
+})
+sld(vCam, "fovValue", {
+    Label = "FOV",
+    Value = C.fovValue,
+    MinValue = 70,
+    MaxValue = 120,
+    Format = "%.0f",
+    Callback = function(_, v)
+        C.fovValue = math.floor(v)
+        applyFov()
+    end,
+})
+btn(vCam, "potatoMode", {
+    Text = "Potato Mode (strip map textures & shadows)",
+    Callback = function()
+        C.potatoMode = true
+        local n = applyPotatoMode()
+        ST.last = "potato mode (" .. tostring(n) .. " stripped)"
+    end,
+})
+
 local k1 = section(T.Cosmetics, "Avatar", true)
 textLabel(T.Cosmetics, "These are local visuals. They change what you see on your\nown character; other players still see the normal avatar.")
 
@@ -2018,6 +2940,15 @@ chk(k1, "headless", {
     Callback = function(_, v) C.headless = v refreshCosmetics() end,
 })
 
+chk(k1, "darkAngelWings", {
+    Label = "Dark Angel Wings",
+    Value = C.darkAngelWings,
+    Callback = function(_, v)
+        C.darkAngelWings = v
+        setWings(lp.Character)
+    end,
+})
+
 local k2 = section(T.Cosmetics, "Winstreak", true)
 
 chk(k2, "fakeStreak", {
@@ -2026,20 +2957,237 @@ chk(k2, "fakeStreak", {
     Callback = function(_, v) C.fakeStreak = v refreshCosmetics() end,
 })
 
-sld(k2, "fakeStreakValue", {
-    Label = "Shown Streak",
-    Value = C.fakeStreakValue,
-    MinValue = 1,
-    MaxValue = 9999,
-    Format = "%.0f",
-    Callback = function(_, v) C.fakeStreakValue = math.floor(v) end,
-})
+if type(k2.InputText) == "function" then
+    k2:InputText({
+        Label = "Shown Streak",
+        PlaceHolder = "enter number (e.g. 10, 999)...",
+        Value = tostring(C.fakeStreakValue),
+        Callback = function(_, v)
+            local n = tonumber(v)
+            if n then
+                C.fakeStreakValue = math.max(0, math.floor(n))
+                if C.fakeStreak then refreshCosmetics() end
+            end
+        end,
+    })
+end
 
-textLabel(k2, "The winstreak counter is a TextLabel on your own character,\nso it is purely client-side. Other players do not see it.\nSwords are not included: the sword model is inventory data and\ncannot be changed without inventory-side calls, and faking it\nwas not worth the risk.")
+local function buildSwordSection(tab)
+    local ks = section(tab, "Visual Sword Changer (All Swords)", true)
+    local total = #getAllSwordNames()
+    local _, setSwInfo = textLabel(ks, string.format("%d swords available (local visual only)", total))
+    local swordQuery = ""
+    local currentMatches = searchSwords("", 25)
+    local pickedSword = (C.visualSwordName ~= "" and C.visualSwordName) or currentMatches[1] or ""
 
-----------------------------------------------------------------------
--- TAB: HUMANIZE
-----------------------------------------------------------------------
+    local swCombo
+    if type(ks.InputText) == "function" then
+        ks:InputText({
+            Label = "Search Sword",
+            PlaceHolder = "type name (e.g. Abyssal, Dual, Katana)...",
+            Value = "",
+            Callback = function(_, v)
+                if type(v) ~= "string" then return end
+                swordQuery = v
+                currentMatches = searchSwords(swordQuery, 25)
+                pickedSword = currentMatches[1] or ""
+                if swCombo and swCombo.SetItems then
+                    pcall(function() swCombo:SetItems(currentMatches) end)
+                elseif swCombo then
+                    pcall(function() swCombo.Items = currentMatches end)
+                end
+                if swCombo and swCombo.SetValue and pickedSword ~= "" then
+                    pcall(function() swCombo:SetValue(pickedSword) end)
+                end
+                setSwInfo(string.format("%d matches for '%s'  (top: %s)", #currentMatches, swordQuery, pickedSword ~= "" and pickedSword or "-"))
+            end,
+        })
+    end
+    swCombo = cmb(ks, "visualSwordPick", {
+        Label = "Matches (top 25)",
+        Items = currentMatches,
+        Selected = pickedSword,
+        NoAnimation = true,
+        Callback = function(_, v)
+            if type(v) == "string" and v ~= "" then
+                pickedSword = v
+            end
+        end,
+    })
+    chk(ks, "visualSword", {
+        Label = "Keep Visual Sword on Respawn",
+        Value = C.visualSword,
+        Callback = function(_, v)
+            C.visualSword = v
+            if v and pickedSword ~= "" then
+                C.visualSwordName = pickedSword
+                local ok, msg = applyVisualSword(lp.Character, pickedSword)
+                setSwInfo(msg)
+            elseif not v then
+                local _, msg = restoreRealSword(lp.Character)
+                setSwInfo("restored: " .. tostring(msg))
+            end
+        end,
+    })
+    chk(ks, "visualSwordAudio", {
+        Label = "Play Visual Sword Custom Audio",
+        Value = C.visualSwordAudio,
+        Callback = function(_, v) C.visualSwordAudio = v end,
+    })
+    btn(ks, "equipVisualSword", {
+        Text = "Equip Selected Sword (Visual)",
+        Callback = function()
+            local target = (pickedSword ~= "" and pickedSword) or (swordQuery ~= "" and searchSwords(swordQuery, 1)[1]) or ""
+            if target == "" then
+                setSwInfo("no sword matched")
+                return
+            end
+            C.visualSwordName = target
+            local ok, msg = applyVisualSword(lp.Character, target)
+            if ok and C.visualSwordAudio then task.spawn(playVisualSwordAudio, target) end
+            setSwInfo(ok and ("equipped: " .. target) or ("failed: " .. tostring(msg)))
+        end,
+    })
+    btn(ks, "restoreRealSword", {
+        Text = "Restore Real Sword",
+        Callback = function()
+            C.visualSword = false
+            C.visualSwordName = ""
+            if S.ui.visualSword and S.ui.visualSword.SetTicked then
+                pcall(function() S.ui.visualSword:SetTicked(false) end)
+            end
+            local ok, msg = restoreRealSword(lp.Character)
+            setSwInfo(ok and ("restored: " .. tostring(COSM.realSwordName or lp:GetAttribute("CurrentlyEquippedSword"))) or tostring(msg))
+        end,
+    })
+end
+buildSwordSection(T.Cosmetics)
+
+local function buildExplosionSection(tab)
+    local ke = section(tab, "Visual Explosion Changer (All Explosions)", true)
+    local total = #getAllExplosionNames()
+    local _, setExpInfo = textLabel(ke, string.format("%d explosions available (local visual only)", total))
+    local expQuery = ""
+    local matches = searchExplosions("", 25)
+    local pickedExp = (C.visualExplosionName ~= "" and C.visualExplosionName) or matches[1] or ""
+
+    local expCombo
+    if type(ke.InputText) == "function" then
+        ke:InputText({
+            Label = "Search Explosion",
+            PlaceHolder = "type name (e.g. Ice, Flame, Void, Galaxy)...",
+            Value = "",
+            Callback = function(_, v)
+                if type(v) ~= "string" then return end
+                expQuery = v
+                matches = searchExplosions(expQuery, 25)
+                pickedExp = matches[1] or ""
+                if expCombo and expCombo.SetItems then
+                    pcall(function() expCombo:SetItems(matches) end)
+                elseif expCombo then
+                    pcall(function() expCombo.Items = matches end)
+                end
+                if expCombo and expCombo.SetValue and pickedExp ~= "" then
+                    pcall(function() expCombo:SetValue(pickedExp) end)
+                end
+                setExpInfo(string.format("%d matches for '%s'  (top: %s)", #matches, expQuery, pickedExp ~= "" and pickedExp or "-"))
+            end,
+        })
+    end
+    expCombo = cmb(ke, "visualExpPick", {
+        Label = "Matches (top 25)",
+        Items = matches,
+        Selected = pickedExp,
+        NoAnimation = true,
+        Callback = function(_, v)
+            if type(v) == "string" and v ~= "" then
+                pickedExp = v
+                C.visualExplosionName = v
+            end
+        end,
+    })
+    chk(ke, "visualExplosion", {
+        Label = "Play Visual Explosion on Kills",
+        Value = C.visualExplosion,
+        Callback = function(_, v)
+            C.visualExplosion = v
+            if v and pickedExp ~= "" then C.visualExplosionName = pickedExp end
+        end,
+    })
+    btn(ke, "previewExplosion", {
+        Text = "Preview Explosion Here",
+        Callback = function()
+            local target = (pickedExp ~= "" and pickedExp) or (expQuery ~= "" and searchExplosions(expQuery, 1)[1]) or ""
+            if target == "" then setExpInfo("no explosion matched"); return end
+            C.visualExplosionName = target
+            local ok, msg = playVisualExplosion(target)
+            setExpInfo(msg)
+        end,
+    })
+end
+buildExplosionSection(T.Cosmetics)
+
+local function buildEmoteSection(tab)
+    local km = section(tab, "Visual Emote Player (All Emotes)", true)
+    local total = #getAllEmotes()
+    local _, setEmInfo = textLabel(km, string.format("%d emotes available (local visual only)", total))
+    local emQuery = ""
+    local matches = searchEmotes("", 25)
+    local pickedEm = matches[1] or ""
+
+    local emCombo
+    if type(km.InputText) == "function" then
+        km:InputText({
+            Label = "Search Emote",
+            PlaceHolder = "type name (e.g. Dance, Sit, Clap, Griddy)...",
+            Value = "",
+            Callback = function(_, v)
+                if type(v) ~= "string" then return end
+                emQuery = v
+                matches = searchEmotes(emQuery, 25)
+                pickedEm = matches[1] or ""
+                if emCombo and emCombo.SetItems then
+                    pcall(function() emCombo:SetItems(matches) end)
+                elseif emCombo then
+                    pcall(function() emCombo.Items = matches end)
+                end
+                if emCombo and emCombo.SetValue and pickedEm ~= "" then
+                    pcall(function() emCombo:SetValue(pickedEm) end)
+                end
+                setEmInfo(string.format("%d matches for '%s'  (top: %s)", #matches, emQuery, pickedEm ~= "" and pickedEm or "-"))
+            end,
+        })
+    end
+    emCombo = cmb(km, "visualEmotePick", {
+        Label = "Matches (top 25)",
+        Items = matches,
+        Selected = pickedEm,
+        NoAnimation = true,
+        Callback = function(_, v)
+            if type(v) == "string" and v ~= "" then pickedEm = v end
+        end,
+    })
+    btn(km, "playVisualEmote", {
+        Text = "Play Emote (Visual)",
+        Callback = function()
+            local target = (pickedEm ~= "" and pickedEm) or (emQuery ~= "" and searchEmotes(emQuery, 1)[1]) or ""
+            if target == "" then setEmInfo("no emote matched"); return end
+            local ok, msg = playVisualEmote(target)
+            setEmInfo(msg)
+        end,
+    })
+    btn(km, "stopVisualEmote", {
+        Text = "Stop Emote",
+        Callback = function()
+            stopVisualEmote()
+            setEmInfo("emote stopped")
+        end,
+    })
+end
+buildEmoteSection(T.Cosmetics)
+
+textLabel(k2, "All cosmetics (Winstreak, Swords, Explosions, Emotes, Wings) are client-side only.\nOther players do not see local visual swaps.")
+
 local h1 = section(T.Human, "Humanize Parry", true)
 
 chk(h1, "humanize", {
@@ -2086,28 +3234,69 @@ sld(h1, "whiffPct", {
 })
 
 local h2 = section(T.Human, "Input path", true)
-textLabel(h2, "Native Parry Input: ON (always)\n\nEvery press is a real F key event through\nVirtualInputManager -> UserInputService. The game's own\nhandler decides what happens, so the server sees normal\ninput. There is no switch for the remote path because\nthat path is instant kick 267.")
+
+local PATH_INFO = {
+    DirectSwing = "DirectSwing (no key event): calls the game's own swing\nfunction in-process, bracketed by ParryFuncTiming, then fires\nParryButtonPress. Same swing and same measured duration a\nreal key produces, without waiting for the input pipeline.",
+    Keypress = "Keypress: real F through VirtualInputManager. The whole\nchain runs because a key arrived; costs one input round-trip.",
+    BlockPressInput = "BlockPressInput: the input telemetry packet. Measured to\nfire without producing a parry - kept for comparison.",
+    ParryAttempt = "ParryAttempt (bare): parry with no swing behind it. This is\nthe flagged path; selectable to reproduce, not to use.",
+}
+
+local _, setPathInfo = textLabel(h2, PATH_INFO[C.inputPath] or PATH_INFO.Keypress)
+local _, setPathLive = textLabel(h2, "Last press: -")
+
+btn(h2, "cyclePath", {
+    Text = "Switch Input Path",
+    Callback = function()
+        local order = { "DirectSwing", "Keypress", "BlockPressInput", "ParryAttempt" }
+        local idx = 1
+        for i, name in ipairs(order) do
+            if name == C.inputPath then idx = i break end
+        end
+        C.inputPath = order[(idx % #order) + 1]
+        setPathInfo(PATH_INFO[C.inputPath] or "")
+        pcall(function() S.ui.inputPath:SetValue(C.inputPath) end)
+    end,
+})
+
+task.spawn(function()
+    while not COSM.stopped and Window.Window and Window.Window.Parent do
+        task.wait(0.3)
+        pcall(function()
+            setPathLive(string.format("Last press: %s  (path %s)", tostring(lastPressPath or "-"), C.inputPath))
+        end)
+    end
+end)
 
 textLabel(h2, "Whiff Rate costs a 2.1 s lock and the lock is the only\nthing measured to cause deaths here. 0% is safest.")
 
-----------------------------------------------------------------------
--- TAB: LIVE
-----------------------------------------------------------------------
 local l1 = section(T.Live, "Session", true)
 local _, setLive = textLabel(l1, "starting...")
+local _, setParryHotbar = textLabel(l1, "Parry hotbar: unavailable")
 
 task.spawn(function()
-    while Window.Window and Window.Window.Parent do
+    while not COSM.stopped and Window.Window and Window.Window.Parent do
         task.wait(0.4)
         pcall(function()
+            local playerGui = lp:FindFirstChildOfClass("PlayerGui")
+            local hotbar = playerGui and playerGui:FindFirstChild("Hotbar")
+            local block = hotbar and hotbar:FindFirstChild("Block")
+            local gradient = block and block:FindFirstChildOfClass("UIGradient")
+            local status = "unavailable"
+            if hotbar and hotbar:IsA("ScreenGui") and hotbar.Enabled
+                and block and block:IsA("GuiObject") and block.Visible and gradient then
+                status = gradient.Offset.Y >= 0.49 and "ready" or "cooldown"
+            end
+            setParryHotbar("Parry hotbar: " .. status)
             local total = ST.press
             local acc = total > 0 and (ST.deflect / total * 100) or 0
             setLive(string.format(
-                "state   %s\nmode    %s\npress   %d\ndeflect %d  (%.1f%%)\nwhiff   %d\ndeath   %d\nabort   %d\n\nspam %d   clash %d   panic %d   ability %d\nrange %.1f   ping %.0f   lock %.2f s\nlast    %s",
+                "state   %s\nmode    %s\npress   %d\ndeflect %d  (%.1f%%)\nwhiff   %d\ndeath   %d\nabort   %d\n\nspam %d   clash %d   panic %d   ability %d\nblocked %d (cooldown guard)\nrange %.1f   ping %.0f   lock %.2f s\nlast    %s",
                 ST.alive and "Alive" or "Dead",
                 ST.mode,
                 total, ST.deflect, acc, ST.whiff, ST.death, ST.abort,
                 ST.spam, ST.clash, ST.panic, ST.ability,
+                ST.blocked or 0,
                 ST.range, ST.ping, ST.lock, tostring(ST.last)
             ))
         end)
@@ -2125,9 +3314,74 @@ local l2 = section(T.Live, "Tuning", false)
 textLabel(l2, "FPS is pushed to 240 on load; at 60 fps the reaction\ngranularity is 16.7 ms, at 240 it is 4.2 ms.")
 
 chk(l2, "fflags", {
-    Label = "Apply FPS cap on reload",
+    Label = "Apply FPS cap & Low-Latency FFlags on reload",
     Value = C.fflags,
     Callback = function(_, v) C.fflags = v end,
+})
+btn(l2, "applyFFlags", {
+    Text = "Apply Low-Latency FFlags Now",
+    Callback = function()
+        local n = applyPerfFFlags()
+        ST.last = "fflags applied (" .. tostring(n) .. ")"
+    end,
+})
+
+local l3 = section(T.Live, "Rewards & Utility", true)
+chk(l3, "antiAfk", {
+    Label = "Anti-AFK (prevent 20m idle kick)",
+    Value = C.antiAfk,
+    Callback = function(_, v) C.antiAfk = v end,
+})
+btn(l3, "claimAll", {
+    Text = "Claim All (Quests + Battlepass + Playtime + Clan)",
+    Callback = function()
+        claimAllRewards()
+    end,
+})
+btn(l3, "spinWheel", {
+    Text = "Spin Hourly Wheel",
+    Callback = function()
+        local r = findNetRemote("RE/HourlyWheel/ProcessRoll")
+        if r and r:IsA("RemoteEvent") then
+            pcall(function() r:FireServer() end)
+            ST.last = "hourly wheel spin sent"
+        else
+            ST.last = "hourly wheel remote missing"
+        end
+    end,
+})
+if type(l3.InputText) == "function" then
+    l3:InputText({
+        Label = "Promo Code",
+        PlaceHolder = "enter code...",
+        Value = C.codeInput,
+        Callback = function(_, v)
+            if type(v) == "string" then C.codeInput = v end
+        end,
+    })
+end
+btn(l3, "redeemCode", {
+    Text = "Redeem Code",
+    Callback = function()
+        redeemPromoCode(C.codeInput)
+    end,
+})
+btn(l3, "saveConfig", {
+    Text = "Save Config (persist across rejoins)",
+    Callback = function()
+        local _, msg = saveConfigFile()
+        ST.last = msg
+    end,
+})
+btn(l3, "resetConfig", {
+    Text = "Reset Config to Defaults",
+    Callback = function()
+        local _, msg = resetConfigDefaults()
+        repaint("Custom")
+        refreshCosmetics()
+        espSync()
+        ST.last = msg
+    end,
 })
 
 sld(l2, "maxPressDist", {
@@ -2148,27 +3402,20 @@ sld(l2, "ttrHi", {
     Callback = function(_, v) C.ttrHi = v end,
 })
 
-----------------------------------------------------------------------
--- TAB: ABOUT
-----------------------------------------------------------------------
 UI.about(T.About, {
     game = "Blade Ball",
-    tagline = "Distance-slope autoparry on genuine input.",
-    build = "v65  ·  placeId 15234596844",
+    tagline = "Adaptive distance-slope autoparry, visual cosmetics, and utilities.",
+    build = "v67 r30  ·  placeId 15234596844",
     what = {
-        "Presses F through VirtualInputManager, the same path a keyboard uses.",
-        "Predicts contact from the least-squares slope of ball DISTANCE, so curving balls need no separate curve model.",
-        "One press per ball pass, target must hold before it counts, and a deflected ball re-arms only after it leaves.",
-        "Reactive mode presses on a time-to-contact lead instead, for a triggerbot feel.",
-        "Clash spam, manual spam keybind, auto-ability on the real hotkey, local ESP and local cosmetics.",
-        "DEATH is counted from Humanoid.Died. In FFA the round-end elimination fires it too, so a DEATH with no press pending is not a parry miss - the log prints the pending ball for exactly that reason.",
+        "Predicts contact from hitbox-edge distance slope with adaptive RTT ping compensation and instant deflect cooldown reset.",
+        "Four input paths: Keypress (default, full native telemetry), DirectSwing (in-process swing + Curve Aim), BlockPressInput, ParryAttempt.",
+        "Point-blank panic fallback, close-range clash engine, cooldown slot protection, auto-ability, and auto-follow movement.",
+        "Visuals & Cosmetics: Parry Range Ring, Player/Ball ESP, Custom FOV, Potato Mode, Fake Winstreak (red/blue flame), 2,929 Visual Swords (+ Slash VFX & SFX), 1,065 Explosions, and 1,302 Emotes.",
+        "Utilities: Save/Load Config, Claim All Rewards, Hourly Wheel Spin, Promo Code Redeemer, Anti-AFK, and Low-Latency FFlags.",
     },
     notes = {
-        "Never fires Remotes.ParryAttempt directly - that is kick 267 (hsh-p3).",
-        "Clash is only close-range spam; the client has no clash mechanic (Standoff is a banner).",
-        "Auto Ability sends the ability hotkey, read from the hotbar, through VirtualInputManager.",
-        "ESP, Korblox, Headless and the fake winstreak are local only - other players see nothing.",
-        "Unlock-all-swords is not included: it needs inventory-side calls that cannot be verified safely.",
+        "Keypress sends real F via VirtualInputManager so the game's full input, swing, and timing pipeline runs naturally.",
+        "All cosmetics (Swords, Explosions, Emotes, Winstreak, Wings) are 100% client-side with zero inventory remote calls.",
         "DWYOR - do with your own risk. Automating can get the account banned; that account is your responsibility.",
     },
     controls = "Ctrl+U  show / hide window",
@@ -2176,11 +3423,19 @@ UI.about(T.About, {
 
 BUILDING = false
 
--- restore visuals/cosmetics that were already enabled in the saved config
 espSync()
 refreshCosmetics()
 
 api.ui = S.ui
 api.controls = S.controls
+api.remotes = {
+    blockPressInput = blockPressInput,
+    parryAttempt = parryAttemptRemote,
+    pressRemote = pressRemote,
+    pressDirectSwing = pressDirectSwing,
+    swingReady = directSwingReady,
+    swingFn = swingFn,
+    timing = timingMod,
+}
 
 return api

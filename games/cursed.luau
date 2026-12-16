@@ -1,43 +1,4 @@
---[[
-    NSMW · CURSED BLADE
-    place 76864623342260  (sub-place "Ugc" of Cursed Blade [ALPHA])
-    owner: natsyn
-
-    WHAT IS PROVEN ON THE LIVE CLIENT
-
-      COMBAT PATH
-        BaseSkill.Fire("Enter", CFrame, combo) sends
-        PlayerReplicated:FireServer("TrigerSkill", id, "Enter", CFrame, combo).
-        The server applies the hit from the CFrame we pass, NOT from the
-        player's real position. A player standing 380 studs away still lands
-        hits on a boss because the CFrame points at the boss hitbox. There is
-        no range check on the server.
-
-      PER-HIT DAMAGE IS SERVER-SIDE
-        Setting cPlayer.atk or skill.atk to x1000 changes nothing: every hit
-        still deals the server's number (8 on a normal mob, 7 on an armoured
-        quality-4 boss).
-
-      HIT RATE
-        Measured on this client: one cast per rendered frame sustains about
-        13 hits/second, while shoving several casts into a single packet gets
-        the extras dropped. Bigger batches are not a multiplier. The farm
-        therefore sends exactly one cast per frame.
-
-      BOSS PHASES
-        A quality-4 boss goes invulnerable around 35% HP. A target whose HP
-        stops moving for immuneMs is blacklisted and the farm retargets.
-
-    WHAT THIS HUB DOES
-      Farm      batched TrigerSkill(101) at the selected mob's hitbox, from
-                wherever the player happens to stand.
-      Combat    live DPS / hit / damage-taken meter read from the player
-                entity's Atk and Hurt events.
-      Character exp / power / agile / wisdom / reset points / world / bag.
-      Data      config module sizes, task list, manager dump.
-      Automate  reward claims and world-task start/track through GameMgr.
-]]
-
+-- NSMW · Cursed Blade
 local Players           = game:GetService("Players")
 local RunService        = game:GetService("RunService")
 local UserInputService  = game:GetService("UserInputService")
@@ -46,9 +7,6 @@ local function getLP() return Players.LocalPlayer end
 local RF      = game:GetService("ReplicatedFirst")
 local Scripts = RF:WaitForChild("Scripts")
 
-------------------------------------------------------------------
--- STATE  (survives reloads; a new generation retires old loops)
-------------------------------------------------------------------
 local G = getgenv()
 G.CURSED = G.CURSED or {}
 local S = G.CURSED
@@ -66,13 +24,12 @@ if S.autoConn then pcall(function() S.autoConn:Disconnect() end) end
 if S.mainWindow then pcall(function() S.mainWindow:Remove() end) end
 if S.hudWindow then pcall(function() S.hudWindow:Remove() end) end
 
-S.farmOn       = S.farmOn ~= false   -- on by default: farms any Entity in the map, idles when none
+S.farmOn       = S.farmOn ~= false
 S.targetMode   = S.targetMode or "Nearest"
 S.minQuality   = S.minQuality or "All"
 S.castsPerTick = tonumber(S.castsPerTick) or 1
 S.burstEvery   = tonumber(S.burstEvery) or 0
--- One cast per frame measured at ~13 hits/s; larger per-packet batches are
--- dropped. Migrate saves written by the first build so the default is right.
+
 if S.paceVersion ~= 2 then
     S.castsPerTick = 1
     S.burstEvery = 0
@@ -87,11 +44,9 @@ S.hudNeedsCtrl = S.hudNeedsCtrl ~= false
 S.hudKey       = S.hudKey or Enum.KeyCode.H
 S.windowKey    = S.windowKey or Enum.KeyCode.U
 S.layoutKey    = S.layoutKey or Enum.KeyCode.J
-S.autoMap      = S.autoMap ~= false   -- on: enter S.mapId when idling in lobby / no player entity
+S.autoMap      = S.autoMap ~= false
 S.mapId        = tonumber(S.mapId) or 1001
 
--- PROGRESSION state lives up here because the Character tab is built before the
--- big defaults block further down, and its labels read these tables on first paint.
 S.autoAttr       = S.autoAttr ~= false
 S.attrSplit      = S.attrSplit or "All Power"
 S.attrStat       = S.attrStat or {}
@@ -102,17 +57,12 @@ S.talentStat     = S.talentStat or {}
 S.talentStat.spent = tonumber(S.talentStat.spent) or 0
 S.talentStat.last  = S.talentStat.last or "-"
 S.autoTaskRepop  = S.autoTaskRepop ~= false
--- Measured live on map 1001 at level 20: no repop = ~1.7k exp/min, repop every
--- 25s = ~3.6k exp/min. The spawner drains its queue and then goes quiet, so this
--- is the single biggest throughput knob in the whole hub.
+
 S.taskRepopEvery = tonumber(S.taskRepopEvery) or 20
 S.taskStat       = S.taskStat or {}
 S.taskStat.repops = tonumber(S.taskStat.repops) or 0
 S.taskStat.last   = S.taskStat.last or "-"
 
--- Sleep profile: a tiny file next to the hub that re-arms the overnight set on
--- every reload/rejoin. Only `enabled` is read this early so the Farm checkbox
--- shows the right state; the settings are applied once the defaults exist.
 S.sleepMode    = false
 local SLEEP_FILE = "nsmw_sleep.luau"
 local function readSleepFile()
@@ -140,8 +90,6 @@ S.meter.taken = tonumber(S.meter.taken) or 0
 S.meter.dps   = tonumber(S.meter.dps) or 0
 S.meter.peak  = tonumber(S.meter.peak) or 0
 
--- Level/exp tracking. The account's whole progression story is "exp in, level up,
--- spend points", so the HUD shows the live rate instead of only a running total.
 S.rate = S.rate or {}
 S.rate.exp0   = tonumber(S.rate.exp0) or 0
 S.rate.t0     = tonumber(S.rate.t0) or 0
@@ -149,11 +97,26 @@ S.rate.perMin = tonumber(S.rate.perMin) or 0
 S.rate.level  = tonumber(S.rate.level) or 0
 S.rate.levelUpAt = tonumber(S.rate.levelUpAt) or 0
 
+S.autoMail       = S.autoMail ~= false
+S.autoUse        = S.autoUse == true
+S.useChest       = S.useChest ~= false
+S.usePotion      = S.usePotion ~= false
+S.useMaxPerTick  = tonumber(S.useMaxPerTick) or 5
+S.mail           = S.mail or {}
+S.mail.claimed   = tonumber(S.mail.claimed) or 0
+S.mail.last      = S.mail.last or "-"
+S.use            = S.use or {}
+S.use.total      = tonumber(S.use.total) or 0
+S.use.last       = S.use.last or "-"
+S.quest          = S.quest or {}
+S.quest.state    = S.quest.state or "-"
+S.autoTitle      = S.autoTitle == true
+S.titleGoal      = S.titleGoal or "Damage"
+S.titleStat      = S.titleStat or { last = "-" }
+S.codeInput      = S.codeInput or ""
+
 local MINQ = { ["All"] = 0, ["1+"] = 1, ["2+"] = 2, ["3+"] = 3, ["4 only"] = 4 }
 
-------------------------------------------------------------------
--- HELPERS
-------------------------------------------------------------------
 local function fmt(n)
     n = tonumber(n) or 0
     if n >= 1e9 then return string.format("%.2fB", n / 1e9) end
@@ -211,10 +174,6 @@ local function base(key)
     return nil
 end
 
--- DataMgr:GetConfig() BLOCKS on Utility.Context:Wait() the first time a key is
--- requested and the server has not pushed it yet. pcall does not help because the
--- yield is legal - the call simply never returns. Every config read therefore
--- goes through this cache: resolve on a worker thread, serve nil until ready.
 local cfgCache, cfgPending = {}, {}
 local function configAsync(kind, id)
     local key = kind .. ":" .. tostring(id)
@@ -239,8 +198,6 @@ local function itemConfig(id)
     return configAsync("ItemData", id)
 end
 
--- Utility.Tool carries the exp->level curve. GetPlayerBaseData("level") is dead
--- on this game (always 0), so every level question goes through this module.
 local ToolCached
 local function getTool()
     if ToolCached ~= nil then return ToolCached end
@@ -252,17 +209,6 @@ local function getTool()
     return mod
 end
 
--- DataMgr:GetConfig() BLOCKS on Utility.Context:Wait() the first time a config
--- key is requested and the server has not pushed it yet. pcall does not help:
--- the yield is legal, so the call just never returns. Calling the game's level
--- helper during UI build therefore wedged the entire script, and because the
--- farm loop is created at the very end of the file it never existed at all
--- (symptom: hub window paints, farmConn dead, zero hits).
---
--- The level is therefore computed locally. The thresholds below are the exact
--- EntityStateData.level_up_exp values pulled from the server (config id == level,
--- exp needed to REACH that level). A hand-guessed curve previously read 4 levels
--- too high, which made auto-attributes stop 9 points short of the real budget.
 local LEVEL_CURVE = {
     0, 525, 1760, 3781, 7184, 12186, 19324, 29377, 43181, 61693,
     85990, 117506, 157384, 207736, 269997, 346462, 439268, 551295, 685171, 843709,
@@ -284,7 +230,6 @@ local function levelFromExp(exp)
     return lv
 end
 
--- Exp still needed to reach the next level, for the HUD.
 local function expToNext(exp)
     exp = tonumber(exp) or 0
     local lv = levelFromExp(exp)
@@ -293,10 +238,6 @@ local function expToNext(exp)
     return math.max(0, nxt - exp)
 end
 
--- The game's own helper reads _G.DataMgr, which the live client never sets
--- (ReplicatedFirst.Main does not run here), so it always errors. Try once in the
--- background anyway in case a future build fixes it; the local curve is the
--- source of truth until then.
 local levelFnTried = false
 local function playerLevel()
     local exp = tonumber(base("exp")) or 0
@@ -312,8 +253,6 @@ local function playerLevel()
     return levelFromExp(exp)
 end
 
--- Exp rate: sampled over a rolling window so a burst of kills does not make the
--- number lie. This is the metric that tells whether repop tuning actually helped.
 local function sampleRate()
     local exp = tonumber(base("exp")) or 0
     local now = os.clock()
@@ -323,9 +262,7 @@ local function sampleRate()
         return 0
     end
     local dt = now - r.t0
-    -- A short window reports 0 whenever the sample lands between two kills, which
-    -- makes the HUD flap between 250k and 0. Keep a 60s window so the number is
-    -- the real sustained rate, and only refresh every 10s.
+
     if dt < 10 then return r.perMin end
     local gained = exp - r.exp0
     if gained < 0 then gained = 0 end
@@ -356,11 +293,7 @@ local function buildTarget(m)
     }
 end
 
-------------------------------------------------------------------
--- METER  (reads the player entity's own Atk / Hurt events)
-------------------------------------------------------------------
 local Meter = { window = {}, lastHit = 0 }
-S.meter = S.meter or {}
 
 local function meterHit(dmg)
     local v = tonumber(dmg)
@@ -410,15 +343,8 @@ local function ensureMeterHooks()
     end)
 end
 
-------------------------------------------------------------------
--- BOOTSTRAP  (revive cPlayer / re-enter a map when the game stalls)
-------------------------------------------------------------------
 local Boot = { lastTry = 0, lastMap = 0, lobbyTries = 0, bodyAt = 0, bodyTry = 0 }
 
--- The live client sometimes fails to build its own ClientPlayer because the
--- TopHud child module errors. When that happens the game's Context lock never
--- clears and no skill can fire. If TopHud cannot be required, drop it (its
--- billboard HUD is cosmetic) so the rest of ClientPlayer can construct.
 local function buildClientPlayer()
     local obj = Scripts:FindFirstChild("Object")
     local node = obj and obj:FindFirstChild("ClientPlayer")
@@ -450,15 +376,6 @@ local function buildClientPlayer()
     return CP.cPlayer
 end
 
-------------------------------------------------------------------
--- MAP SWITCHING
-------------------------------------------------------------------
--- The only reliable way into a main-story map is: be in the LOBBY place, call
--- ChallengeMap, then PlayerRespawn. Calling ChallengeMap from inside a sub-place
--- kills the local character and leaves `world` untouched, and teleporting
--- straight to the sub-place placeId wedges the client on the load screen
--- forever. So a map request is written to disk, the client is sent to the
--- lobby, and the request is executed there on the next boot.
 local LOBBY_PLACE = 112107733863518
 local MAP_FILE = "nsmw_map.luau"
 
@@ -475,9 +392,18 @@ local MAP_LIST = {
     { 1010, "Cursed Temple" },
     { 1011, "Ruined Grove" },
     { 1012, "Cursed Greattree" },
+    { 301,  "Dungeon - Simple (lv 5)",   level = 5,  quality = 1 },
+    { 302,  "Dungeon - Normal (lv 20)",  level = 20, quality = 2 },
+    { 303,  "Dungeon - Hard (lv 50)",    level = 50, quality = 3 },
+    { 304,  "Dungeon - Hell (lv 75)",    level = 75, quality = 4 },
+    { 401,  "Explore - Plague Village (lv 20)", level = 20 },
+    { 402,  "Explore - Silver Valley (lv 40)",  level = 40 },
+    { 403,  "Explore - Twisted Wilds (lv 60)",  level = 60 },
 }
+local MAP_BY_ID = {}
 local MAP_LABELS = {}
 for _, row in ipairs(MAP_LIST) do
+    MAP_BY_ID[row[1]] = row
     MAP_LABELS[#MAP_LABELS + 1] = string.format("%d  %s", row[1], row[2])
 end
 
@@ -504,8 +430,6 @@ end
 local MAP_SAVED = readMapFile()
 if MAP_SAVED then S.mapId = MAP_SAVED end
 
--- Ask for a map. Handles the three cases: already there, sitting in the lobby,
--- or stuck inside a sub-place (which needs a lobby round-trip).
 function S.requestMap(id)
     id = tonumber(id) or tonumber(S.mapId)
     if not id then return false end
@@ -516,18 +440,18 @@ function S.requestMap(id)
     local GM = getManager("GameMgr")
     if not GM then return false end
     if w == id then
-        -- already on the map: only a body is missing, and PlayerRespawn is enough
+
         local lp = getLP()
         if lp and not lp.Character then pcall(function() GM:PlayerRespawn({}) end) end
         writeMapFile(nil)
         return true
     end
     if w == 1000 then
-        -- lobby: the normal path, executed by autoMapTick
+
         Boot.lastMap = 0
         return true
     end
-    -- sub-place: ChallengeMap cannot move us from here, go back to the lobby
+
     local ok = pcall(function()
         game:GetService("TeleportService"):Teleport(LOBBY_PLACE, getLP())
     end)
@@ -535,9 +459,6 @@ function S.requestMap(id)
     return ok
 end
 
--- When farm is on but we sit in the lobby (world 1000) with no entity, ask the
--- game's own ChallengeMap to load the configured map. ChallengeMap only loads
--- the world; the character still has to be spawned afterwards.
 local function autoMapTick()
     if not S.farmOn then return end
     local w = tonumber(base("world"))
@@ -553,11 +474,14 @@ local function autoMapTick()
     local GM = getManager("GameMgr")
     if not GM then return end
     local lv = math.max(1, playerLevel())
-    local ok = pcall(function() GM:ChallengeMap({ id = S.mapId, level = lv }) end)
+    local meta = MAP_BY_ID[S.mapId]
+    local payload = { id = S.mapId, level = (meta and meta.level) or lv }
+    if meta and meta.quality then payload.quality = meta.quality end
+    local ok = pcall(function() GM:ChallengeMap(payload) end)
     if ok then
         writeMapFile(nil)
-        say(string.format("entering map %d (level %d)", S.mapId, lv), "info")
-        -- the world swap drops the body; respawn a moment later
+        say(string.format("entering map %d (level %d)", S.mapId, payload.level), "info")
+
         task.spawn(function()
             task.wait(4)
             if tonumber(base("world")) ~= 1000 then
@@ -567,17 +491,12 @@ local function autoMapTick()
     end
 end
 
-------------------------------------------------------------------
--- PROGRESSION: attributes, talents, quest mob upkeep
-------------------------------------------------------------------
 local ATTR_SPLITS = {
     ["All Power"]   = { power = 1.0, agile = 0.0, wisdom = 0.0 },
     ["Power 2/3"]   = { power = 2 / 3, agile = 1 / 6, wisdom = 1 / 6 },
     ["Power/Agile"] = { power = 0.5, agile = 0.5, wisdom = 0.0 },
 }
 
--- Total attribute points the game grants: (level-1)*3. The panel computes the
--- same number in ChackSurplusPoint, so this mirrors it exactly.
 local function attrBudget()
     local lv = playerLevel()
     return math.max(0, (lv - 1) * 3)
@@ -589,8 +508,6 @@ local function attrSpent()
         + (tonumber(base("wisdom")) or 0)
 end
 
--- Spend every unspent attribute point. AddAttribute takes a table of deltas and
--- the server rejects an overspend, so the split is clamped to what is left.
 function S.spendAttributes()
     local GM = getManager("GameMgr")
     if not GM then return 0 end
@@ -614,12 +531,6 @@ function S.spendAttributes()
     return sent
 end
 
--- Activate every talent the account has already unlocked. AddTalent only accepts
--- ids in state 2 ("available"); state 3 is already active, state 1 is locked.
--- Cheapest tiers are taken first so the point budget buys the most tiers.
--- Talent pricing, read from DataMgr.DataChange.UpSate: a talent in tier i costs
--- TALENT_COST[i] points, and tier i only unlocks once the accumulated cost of
--- every earlier tier reaches TALENT_GATE[i].
 local TALENT_COST = { 5, 10, 20, 30, 50 }
 local TALENT_GATE = { 0, 10, 30, 80, 130 }
 
@@ -630,10 +541,6 @@ function S.spendTalents()
     local ok, t = pcall(function() return DM:GetTalent() end)
     if not ok or type(t) ~= "table" then return 0 end
 
-    -- Only ask for what the points actually pay for. Firing every state-2 id
-    -- regardless (the old behaviour) meant 24 hopeless requests per poll: the
-    -- server refuses them, they were then remembered as "tried" forever, and
-    -- real upgrades unlocked later by a level-up were never requested at all.
     local queue = {}
     local sig = {}
     for _, tree in ipairs({ "power", "agile", "wisdom" }) do
@@ -669,8 +576,6 @@ function S.spendTalents()
     if #queue == 0 then return 0 end
     table.sort(queue, function(a, b) return a.lvl < b.lvl end)
 
-    -- Point totals rise with every level-up. Anything remembered as "tried" was
-    -- tried at the old budget, so a changed signature wipes that memory.
     local sigStr = table.concat(sig, ",")
     if S.talentSig ~= sigStr then
         S.talentSig = sigStr
@@ -695,10 +600,98 @@ function S.spendTalents()
     return added
 end
 
--- Re-arm the tracked world task. The spawner in TaskInfo.1001 only keeps mobs on
--- the map while a task is being tracked, and it gives up after a few rounds; a
--- fresh StartWorldTask puts real mobs back. That is the difference between the
--- two placeholder Targets and an actual farm.
+local titleCfgCache, modCfgCache
+local function loadTitleConfigs()
+    local NM = getManager("NetMgr")
+    if not NM then return nil, nil end
+    if not titleCfgCache then
+        local ok, td = pcall(function() return NM:InvokeServer("GetConfigData", "TitleData") end)
+        if ok and type(td) == "table" then
+            local map = {}
+            for _, v in pairs(td._array or td) do
+                if type(v) == "table" and v.id then map[tonumber(v.id)] = v end
+            end
+            titleCfgCache = map
+        end
+    end
+    if not modCfgCache then
+        local ok, md = pcall(function() return NM:InvokeServer("GetConfigData", "ModifierData") end)
+        if ok and type(md) == "table" then
+            local map = {}
+            for _, v in pairs(md._array or md) do
+                if type(v) == "table" and v.id then map[tonumber(v.id)] = v end
+            end
+            modCfgCache = map
+        end
+    end
+    return titleCfgCache, modCfgCache
+end
+
+local function scoreTitle(cfg, mods, goal)
+    local mlist = cfg and cfg.modifier and (cfg.modifier._array or cfg.modifier)
+    if type(mlist) ~= "table" then return 0, "" end
+    local score, parts = 0, {}
+    for _, mid in pairs(mlist) do
+        local m = mods[tonumber(mid)]
+        if type(m) == "table" then
+            local tags = m.tag and (m.tag._array or m.tag) or {}
+            local bases = m.base and (m.base._array or m.base) or {}
+            for idx, tag in pairs(tags) do
+                local t = tostring(tag):lower()
+                local val = tonumber(bases[idx]) or 0
+                parts[#parts + 1] = string.format("%s+%s", t, tostring(val))
+                if goal == "Luck" then
+                    if t:find("luck", 1, true) then score += val end
+                elseif goal == "All" then
+                    score += val
+                else
+                    if t:find("atk", 1, true) or t:find("dmg", 1, true) or t:find("crit", 1, true) then
+                        score += val
+                    end
+                end
+            end
+        end
+    end
+    return score, table.concat(parts, ", ")
+end
+
+function S.bestTitle(apply)
+    local GM = getManager("GameMgr")
+    local td, md = loadTitleConfigs()
+    if not td or not md then return nil, 0, "no title config" end
+    local ownedRaw = base("titleDic")
+    local owned = (type(ownedRaw) == "table" and (ownedRaw._array or ownedRaw)) or {}
+    local cur = tonumber(base("title"))
+    local goal = S.titleGoal or "Damage"
+    local best, count, rows = nil, 0, {}
+    for id, cfg in pairs(td) do
+        if owned[id] == true or owned[tostring(id)] == true then
+            count += 1
+            local sc, desc = scoreTitle(cfg, md, goal)
+            local entry = { id = id, name = tostring(cfg.name or id), score = sc, desc = desc }
+            rows[#rows + 1] = entry
+            if not best or sc > best.score or (sc == best.score and id > best.id) then
+                best = entry
+            end
+        end
+    end
+    table.sort(rows, function(a, b) return a.score > b.score end)
+    if not best then
+        S.titleStat.last = "no owned titles"
+        return nil, count, S.titleStat.last, rows
+    end
+    if apply and GM and cur ~= best.id then
+        local ok = pcall(function() GM:ChangeTitle(best.id) end)
+        S.titleStat.last = ok
+            and string.format("equipped %s (%s)", best.name, best.desc)
+            or "ChangeTitle failed"
+        if ok then say("title -> " .. best.name .. " (" .. best.desc .. ")", "success") end
+    else
+        S.titleStat.last = string.format("best %s (%s)", best.name, best.desc)
+    end
+    return best, count, S.titleStat.last, rows
+end
+
 function S.repopTask()
     local DM = getDataMgr()
     local GM = getManager("GameMgr")
@@ -730,15 +723,15 @@ function S.repopTask()
     return okStart
 end
 
-------------------------------------------------------------------
--- TARGETING
-------------------------------------------------------------------
 local function pickTarget()
     local folder = workspace:FindFirstChild("Entity")
     if not folder then return nil end
     local pp = playerPos()
     local minQ = MINQ[S.minQuality] or 0
     local now = os.clock()
+    for mob, exp in pairs(Farm.blacklist) do
+        if now >= exp or not mob.Parent then Farm.blacklist[mob] = nil end
+    end
     local best, bestScore = nil, nil
 
     for _, m in ipairs(folder:GetChildren()) do
@@ -776,9 +769,6 @@ local function targetValid(t)
     return t.part ~= nil
 end
 
-------------------------------------------------------------------
--- FARM TICK
-------------------------------------------------------------------
 local function farmTick()
     if not S.farmOn or S.gen ~= MYGEN then return end
 
@@ -814,7 +804,6 @@ local function farmTick()
     end
     if not t then return end
 
-    -- A target whose HP has not moved for immuneMs is phased or unreachable.
     local hp = t.hum.Health
     local now = os.clock()
     if Farm.lastHp ~= hp then
@@ -840,9 +829,7 @@ local function farmTick()
             sk:Fire("Enter", cf, 1)
         end
     end)
-    -- Remember the last world where a cast actually landed. If a later map wedges
-    -- the bag module (skill 101 never binds), the watchdog needs somewhere sane
-    -- to send the character back to.
+
     if not Farm.lastGoodWorld or os.clock() - (Farm.goodAt or 0) > 30 then
         Farm.goodAt = os.clock()
         local w = tonumber(base("world"))
@@ -871,9 +858,6 @@ local function decayMeter()
     if now - Meter.lastHit > 1.5 then m.dps = 0 end
 end
 
-------------------------------------------------------------------
--- AUTOMATION HELPERS
-------------------------------------------------------------------
 local REWARD_KINDS = { "DailyReward", "TimeReward", "SkinReward", "PassReward" }
 
 function S.claimReward(kind)
@@ -890,6 +874,24 @@ function S.claimAll()
         if ok then sent[#sent + 1] = k else failed[#failed + 1] = k end
     end
     return #sent, table.concat(sent, ","), table.concat(failed, ",")
+end
+
+function S.redeemCode(code)
+    local GM = getManager("GameMgr")
+    if not GM then return false, "no GameMgr" end
+    local s = tostring(code or ""):match("^%s*(.-)%s*$")
+    if s == "" then return false, "empty code" end
+    local ok, err = pcall(function() GM:SendCode(s) end)
+    return ok, ok and ("sent code: " .. s) or tostring(err)
+end
+
+function S.raidAction(kind)
+    local GM = getManager("GameMgr")
+    if not GM then return false, "no GameMgr" end
+    local fn = GM[kind]
+    if type(fn) ~= "function" then return false, "missing " .. tostring(kind) end
+    local ok, err = pcall(function() fn(GM) end)
+    return ok, ok and kind or tostring(err)
 end
 
 function S.startNextTask()
@@ -924,9 +926,6 @@ function S.startNextTask()
     return false, "no new task"
 end
 
--- Mailbox: GameMgr:GetMail(index) is the exact call the Claim button in
--- MailboxPanel makes. Nothing else is needed — the server moves the
--- attachments into the bag. Verified live: 6 mail -> bag 5 -> 8.
 function S.mailKeys()
     local m = base("mail")
     local out = {}
@@ -967,10 +966,6 @@ function S.claimMail()
     return sent, closed, after - before, S.mail.last
 end
 
--- Item use: GameMgr:UseItem(bagIndex, amount). Verified live — opening a
--- Legendary Random Item Crate removed it from the bag and dropped a
--- Greater Fort Stone in. Walk the bag backwards because using an entry
--- can shift the indexes below it.
 function S.useItemsOnce()
     local GM = getManager("GameMgr")
     if not GM then return 0 end
@@ -1034,17 +1029,9 @@ local function taskIds()
     return "count=" .. tostring(tl.count)
 end
 
-------------------------------------------------------------------
--- IMGUI  (same shell as the Dance Now hub)
-------------------------------------------------------------------
 local ImGuiURL = "https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua"
 local ImGuiURLFallback = "https://github.com/RiseBlox/Depthso-Roblox-ImGui/raw/main/ImGui.lua"
 
--- HttpGet has no timeout of its own. On a slow/blocked DNS lookup it can sit
--- forever, and because the fetch happens before the boot section, the whole hub
--- (farm loop included) never starts. That is fatal for an overnight farm, so:
---   1. reuse the library already in memory from a previous generation,
---   2. otherwise fetch on a worker thread and give up after a hard deadline.
 local FETCH_TIMEOUT = 12
 
 local function loadImGuiSource(body)
@@ -1080,8 +1067,6 @@ local function fetchImGui()
     return nil, lastErr
 end
 
--- A previous generation in this same client already loaded the library; its
--- ScreenGui is rebuilt below, so reusing the table is safe and skips the network.
 local ImGui, imguiErr = G.ImGui, nil
 if type(ImGui) ~= "table" then
     ImGui, imguiErr = fetchImGui()
@@ -1092,8 +1077,6 @@ if type(ImGui) ~= "table" then
 end
 G.ImGui = ImGui
 
--- Shared window shape and About layout. The loader normally sets this before
--- running a game file; a direct run fetches it once from the public repo.
 local UI = G.NSMW_UI
 if type(UI) ~= "table" then
     local okBody, uiBody = pcall(function()
@@ -1131,12 +1114,6 @@ local Window, Layout = UI.window(ImGui, {
 G.Window = Window
 S.mainWindow = Window
 
--- The UI half of this file declares a lot of locals (one per tab, section and
--- refresh closure). Luau caps a function at 200 registers and this chunk blew
--- past it ("Out of local registers ... setQuest"), so the whole UI build lives
--- in its own function: its locals are scoped there and the main chunk stays
--- small. Nothing outside needs them - the boot section below only touches S,
--- the farm helpers and RunService.
 local function buildUI()
 
 local T = {
@@ -1202,9 +1179,6 @@ local function btn(parent, key, cfg)
     return w
 end
 
-------------------------------------------------------------------
--- TAB: FARM
-------------------------------------------------------------------
 T.Farm:Separator({ Text = "NSMW  ·  Cursed Blade" })
 textLabel(T.Farm, "Ctrl+H  HUD      Ctrl+U  window      Ctrl+J  reset layout")
 
@@ -1366,6 +1340,58 @@ chk(f3, "autoRetarget", {
     Callback = function(_, v) S.autoRetarget = v end,
 })
 
+local function buildRaidSection(tab)
+    local r1 = section(tab, "Dungeon & Raid", false)
+    local _, setRaid = textLabel(r1, "-")
+    local function refreshRaid()
+        local b = base("bag")
+        local passes = 0
+        if type(b) == "table" and b.count then
+            for i = 1, b.count do
+                local it = b[i]
+                if type(it) == "table" and tonumber(it.id) == 1503 then
+                    passes += tonumber(it.amount) or 1
+                end
+            end
+        end
+        setRaid(string.format("world %s   dungeon passes %d", tostring(base("world")), passes))
+    end
+    refreshRaid()
+    btn(r1, "enterRaid", {
+        Text = "Enter Raid",
+        Callback = function()
+            local ok, msg = S.raidAction("ChallengeRaid")
+            say(msg, ok and "success" or "warning")
+        end,
+    })
+    btn(r1, "startRaid", {
+        Text = "Start Raid",
+        Callback = function()
+            local ok, msg = S.raidAction("StartRaid")
+            say(msg, ok and "success" or "warning")
+        end,
+    })
+    btn(r1, "replayRaid", {
+        Text = "Replay Raid",
+        Callback = function()
+            local ok, msg = S.raidAction("ReplayRaid")
+            say(msg, ok and "success" or "warning")
+        end,
+    })
+    btn(r1, "backLobby", {
+        Text = "Back to Lobby (safe teleport)",
+        Callback = function()
+            writeMapFile(nil)
+            local ok = pcall(function()
+                game:GetService("TeleportService"):Teleport(LOBBY_PLACE, getLP())
+            end)
+            say(ok and "teleporting to lobby..." or "teleport failed", ok and "info" or "error")
+        end,
+    })
+    btn(r1, "refreshRaid", { Text = "Refresh", Callback = refreshRaid })
+end
+buildRaidSection(T.Farm)
+
 local f4 = section(T.Farm, "Actions", false)
 btn(f4, "pick", {
     Text = "Pick Target Now",
@@ -1416,9 +1442,6 @@ task.spawn(function()
     end
 end)
 
-------------------------------------------------------------------
--- TAB: COMBAT
-------------------------------------------------------------------
 local c1 = section(T.Combat, "Damage Meter")
 local _, setDmg = textLabel(c1, "-")
 task.spawn(function()
@@ -1453,9 +1476,6 @@ textLabel(c2,
     "Measured: one cast per frame is accepted at about\n" ..
     "13 hits/s; bigger per-packet batches get dropped.")
 
-------------------------------------------------------------------
--- TAB: CHARACTER
-------------------------------------------------------------------
 local STAT_ROWS = {
     { "exp", "exp" }, { "power", "power" }, { "agile", "agile" },
     { "wisdom", "wisdom" }, { "resetPoint", "reset" },
@@ -1483,13 +1503,6 @@ end
 refreshChar()
 btn(ch1, "refreshChar", { Text = "Refresh", Callback = refreshChar })
 
-------------------------------------------------------------------
--- TAB: CHARACTER · Power Progression
-------------------------------------------------------------------
--- Attributes and talents are the only two things that raise per-hit damage and
--- survivability for free, and this account was sitting on 55 unspent talent
--- points with 3 talents active. This panel spends them and keeps spending as
--- levels come in.
 local cp1 = section(T.Char, "Power Progression")
 chk(cp1, "autoAttr", {
     Label = "Auto Attributes (spend all points)",
@@ -1606,9 +1619,60 @@ btn(cp1, "repopNow", {
     end,
 })
 
-------------------------------------------------------------------
--- TAB: DATA
-------------------------------------------------------------------
+local function buildTitleSection(tab)
+    local ts = section(tab, "Titles")
+    chk(ts, "autoTitle", {
+        Label = "Auto Best Title",
+        Value = S.autoTitle,
+        Callback = function(_, v) S.autoTitle = v end,
+    })
+    cmb(ts, "titleGoal", {
+        Label = "Title priority",
+        Placeholder = S.titleGoal,
+        Items = { "Damage", "Luck", "All" },
+        Selected = S.titleGoal,
+        NoAnimation = true,
+        Callback = function(_, v)
+            if type(v) == "string" then S.titleGoal = v end
+        end,
+    })
+    local _, setTitle = textLabel(ts, "-")
+    local function refreshTitle()
+        setTitle(string.format("equipped #%s   goal %s\n%s",
+            tostring(base("title") or "-"), tostring(S.titleGoal), tostring(S.titleStat.last or "-")))
+    end
+    refreshTitle()
+    btn(ts, "equipBestTitle", {
+        Text = "Equip Best Title Now",
+        Callback = function()
+            local best, n, msg = S.bestTitle(true)
+            refreshTitle()
+            say(best and (msg .. " (" .. n .. " owned)") or msg, best and "success" or "warning")
+        end,
+    })
+    btn(ts, "listTitles", {
+        Text = "Print Owned Titles",
+        Callback = function()
+            local _, n, _, rows = S.bestTitle(false)
+            for _, r in ipairs(rows or {}) do
+                print(string.format("[nsmw] title #%d %s  score=%s  (%s)", r.id, r.name, tostring(r.score), r.desc))
+            end
+            refreshTitle()
+            say(tostring(n) .. " owned titles (see console)", "info")
+        end,
+    })
+    task.spawn(function()
+        while S.gen == MYGEN do
+            task.wait(30)
+            if S.autoTitle and S.gen == MYGEN then
+                pcall(function() S.bestTitle(true) end)
+                pcall(refreshTitle)
+            end
+        end
+    end)
+end
+buildTitleSection(T.Char)
+
 local d1 = section(T.Data, "Config Modules")
 cmb(d1, "configName", {
     Label = "Module",
@@ -1655,9 +1719,6 @@ btn(d3, "checkMgrs", {
     end,
 })
 
-------------------------------------------------------------------
--- TAB: AUTOMATION
-------------------------------------------------------------------
 local au1 = section(T.Auto, "Rewards")
 textLabel(au1, "Calls the same GetReward the panels use.")
 btn(au1, "claimAll", {
@@ -1690,9 +1751,28 @@ textLabel(au2,
     "StartNextTask reads GetWorldTask, picks a guid that is\n" ..
     "not already active, then StartWorldTask + TrackTask.")
 
-------------------------------------------------------------------
--- TAB: MAIL
-------------------------------------------------------------------
+local function buildCodeSection(tab)
+    local ac = section(tab, "Codes", false)
+    if type(ac.InputText) == "function" then
+        ac:InputText({
+            Label = "Promo Code",
+            PlaceHolder = "enter code...",
+            Value = S.codeInput,
+            Callback = function(_, v)
+                if type(v) == "string" then S.codeInput = v end
+            end,
+        })
+    end
+    btn(ac, "redeemCode", {
+        Text = "Redeem Code",
+        Callback = function()
+            local ok, msg = S.redeemCode(S.codeInput)
+            say(msg, ok and "success" or "warning")
+        end,
+    })
+end
+buildCodeSection(T.Auto)
+
 local m1 = section(T.Mail, "Mailbox")
 chk(m1, "autoMail", {
     Label = "Enable auto-claim mail",
@@ -1714,9 +1794,6 @@ btn(m1, "claimMail", {
     end,
 })
 
-------------------------------------------------------------------
--- TAB: USE
-------------------------------------------------------------------
 local u1 = section(T.Use, "Item Use")
 chk(u1, "autoUse", {
     Label = "Enable auto-use item",
@@ -1756,9 +1833,6 @@ btn(u1, "useNow", {
     end,
 })
 
-------------------------------------------------------------------
--- TAB: INFO
-------------------------------------------------------------------
 local i1 = section(T.Info, "Status")
 local _, setInfo = textLabel(i1, "-")
 task.spawn(function()
@@ -1785,9 +1859,7 @@ task.spawn(function()
         end)
     end
 end)
--- Quest chain state: which story step the account is on and what the hub is
--- doing about it. Story steps are the real gate on new maps, so this is the line
--- that tells you whether an overnight run is progressing or stuck.
+
 local _, setChain = textLabel(i1, "-")
 task.spawn(function()
     while S.gen == MYGEN do
@@ -1815,9 +1887,6 @@ btn(i1, "rehook", {
     end,
 })
 
-------------------------------------------------------------------
--- TAB: ABOUT
-------------------------------------------------------------------
 UI.about(T.About, {
     game = "Cursed Blade",
     tagline = "Farm and combat hub for Cursed Blade [ALPHA].",
@@ -1837,9 +1906,6 @@ UI.about(T.About, {
     controls = "Ctrl+U  window    Ctrl+H  HUD    Ctrl+J  reset layout",
 })
 
-------------------------------------------------------------------
--- HUD
-------------------------------------------------------------------
 S.hudWindow = ImGui:CreateWindow({
     Title = "NSMW HUD",
     AutoSize = "Y",
@@ -1950,27 +2016,26 @@ end
 
 S.hudLast = nil
 local rateClock = 0
+local hudClock = 0
 S.hudConn = RunService.Heartbeat:Connect(function()
     if S.gen ~= MYGEN or not S.hudVisible then return end
+    local now = os.clock()
+    if now - hudClock < 0.25 then return end
+    hudClock = now
     local t = Farm.target
     local p = getLP()
     local hum = p and p.Character and p.Character:FindFirstChildOfClass("Humanoid")
-    -- Rate sampling is cheap but pointless every frame; once every 3s is plenty.
-    local now = os.clock()
+
     if now - rateClock > 3 then
         rateClock = now
         pcall(sampleRate)
     end
-    -- playerLevel() is now a local curve lookup, so call it every frame rather
-    -- than caching: a cached value left the HUD stuck on an old level for a long
-    -- time after a level-up.
+
     local lv = playerLevel()
     local expNow = tonumber(base("exp")) or 0
     local need = expToNext(expNow)
     local perMin = tonumber(S.rate.perMin) or 0
-    -- Time to the next level at the current sustained rate. Without it there is no
-    -- way to tell from the HUD whether an overnight run is on track or wasting the
-    -- night on a map that pays nothing.
+
     local eta = "-"
     if need > 0 and perMin > 1000 then
         local mins = need / perMin
@@ -2003,7 +2068,6 @@ end)
 
 S.setHudVisible(S.hudVisible)
 
--- HUD checkbox lives on the Farm tab, next to the master switch.
 local f6 = section(T.Farm, "Interface", false)
 chk(f6, "hud", {
     Label = "Show HUD",
@@ -2034,9 +2098,6 @@ btn(f6, "resetLayout", {
     end,
 })
 
-------------------------------------------------------------------
--- GLOBAL KEYS
-------------------------------------------------------------------
 S.keyConn = UserInputService.InputBegan:Connect(function(input, processed)
     if processed then return end
     local needCtrl = S.hudNeedsCtrl ~= false
@@ -2053,15 +2114,11 @@ S.keyConn = UserInputService.InputBegan:Connect(function(input, processed)
     end
 end)
 
-------------------------------------------------------------------
-------------------------------------------------------------------
--- LOOT / FLEE / QUEST / SELL
-------------------------------------------------------------------
 local EventMgr = getManager("EventMgr")
 local NetMgr   = getManager("NetMgr")
 local GameMgr  = getManager("GameMgr")
 
-S.autoPickup     = S.autoPickup ~= false   -- on by default
+S.autoPickup     = S.autoPickup ~= false
 S.pickMinQuality = S.pickMinQuality or "Common +"
 S.pickStones     = S.pickStones ~= false
 S.autoFlee       = S.autoFlee == true
@@ -2070,35 +2127,32 @@ S.fleeRecover    = tonumber(S.fleeRecover) or 55
 S.fleeUntil      = tonumber(S.fleeUntil) or 0
 S.autoQuest      = S.autoQuest == true
 S.maxActiveTasks = tonumber(S.maxActiveTasks) or 1
-S.autoSell       = false   -- always off on (re)load: it can sell the wrong item
+S.autoSell       = false
 S.sellMaxQuality = S.sellMaxQuality or "Common"
 S.sellSkipType   = S.sellSkipType or "Weapon"
 S.sellMode       = S.sellMode or "Sell"
 S.sellKeepStones = S.sellKeepStones ~= false
 
-S.autoEquip      = S.autoEquip ~= false   -- on by default, only swaps to better gear
+S.autoEquip      = S.autoEquip ~= false
 S.equipMinGain   = tonumber(S.equipMinGain) or 0
--- -1 means "never": a slot you equipped by hand is left alone until you
--- release it. Older builds defaulted to 50 (% better), which still let the
--- auto loop replace a hand-picked item with a strong drop - that is what made
--- a manual sword change look like it "snapped back".
+
 if not S.manualV2 then S.equipManualGain = -1; S.manualV2 = true end
 S.equipManualGain = tonumber(S.equipManualGain) or -1
-S.respectManual  = S.respectManual ~= false   -- on: a sword you equip by hand is not replaced for a tiny gain
+S.respectManual  = S.respectManual ~= false
 S.equipSlots     = S.equipSlots or "All"
 S.equipBasis     = S.equipBasis or "Combat stats"
 
-S.reinforce      = false   -- always off on (re)load: it spends stones
+S.reinforce      = false
 S.reinforceCap   = tonumber(S.reinforceCap) or 0
 S.reinforcePerTick = tonumber(S.reinforcePerTick) or 3
 S.reinforceSlots = S.reinforceSlots or "All"
 S.forge          = S.forge or { total = 0, gain = 0, last = "-" }
 
-S.discard        = false   -- always off on (re)load: it destroys items
+S.discard        = false
 S.discardReserve = tonumber(S.discardReserve) or 3
 S.discardStat    = S.discardStat or { total = 0, last = "-" }
 
-S.furnace        = false   -- always off on (re)load: it spends coin + stones
+S.furnace        = false
 S.furnaceRecipe  = tonumber(S.furnaceRecipe) or 0
 S.furnacePerTick = tonumber(S.furnacePerTick) or 1
 S.furnaceCoinFloor = tonumber(S.furnaceCoinFloor) or 0
@@ -2106,31 +2160,11 @@ S.furnaceStonesOnly = S.furnaceStonesOnly ~= false
 S.furnaceSurplus = tonumber(S.furnaceSurplus) or 10
 S.furnaceStat    = S.furnaceStat or { attempts = 0, wins = 0, coin = 0, last = "-" }
 
-S.autoMail       = S.autoMail ~= false   -- on by default, claiming mail is free loot
-S.autoUse        = S.autoUse == true
-
--- PROGRESSION (safe, permanent power): attribute points and talents are the two
--- biggest power levers an account has, and both are free. Nothing here spends
--- anything that can be lost, so both default ON. (State itself is initialised
--- near the top of the file, before the Character tab is built.)
-S.useChest       = S.useChest ~= false
-S.usePotion      = S.usePotion ~= false
-S.useMaxPerTick  = tonumber(S.useMaxPerTick) or 5
-S.mail = S.mail or {}
-S.mail.claimed = tonumber(S.mail.claimed) or 0
-S.mail.last    = S.mail.last or "-"
-S.use = S.use or {}
-S.use.total = tonumber(S.use.total) or 0
-S.use.last  = S.use.last or "-"
-
 S.loot = S.loot or {}
 S.loot.picked  = tonumber(S.loot.picked) or 0
 S.loot.skipped = tonumber(S.loot.skipped) or 0
 S.loot.stones  = tonumber(S.loot.stones) or 0
 S.loot.last    = S.loot.last or "-"
-
-S.quest = S.quest or {}
-S.quest.state = S.quest.state or "-"
 
 S.sell = S.sell or {}
 S.sell.sold = tonumber(S.sell.sold) or 0
@@ -2142,7 +2176,7 @@ S.gear = S.gear or {}
 S.gear.equipped = tonumber(S.gear.equipped) or 0
 S.gear.last     = S.gear.last or "-"
 S.gear.best     = S.gear.best or {}
-S.gear.hold     = S.gear.hold or {}   -- slot -> uid the player equipped by hand
+S.gear.hold     = S.gear.hold or {}
 
 local QRANK = { common = 1, elite = 2, epic = 3, legend = 4, myth = 5, devil = 6 }
 local PICK_ITEMS = { "All", "Common +", "Elite +", "Epic +", "Legend +", "Myth +" }
@@ -2153,9 +2187,6 @@ local function qrank(q)
     return QRANK[tostring(q)] or 1
 end
 
-------------------------------------------------------------------
--- SLEEP MODE (overnight preset, persisted across reload/rejoin)
-------------------------------------------------------------------
 local function writeSleepFile()
     if type(writefile) ~= "function" then return false end
     local lines = {
@@ -2179,8 +2210,7 @@ end
 local function applySleepPreset()
     S.farmOn = true
     S.autoMap = true
-    -- Farm the highest story map this character can enter rather than idling in
-    -- the level-1 zone: enemy strength scales with level, so the payout scales too.
+
     if (tonumber(S.mapId) or 1001) < 1002 then S.mapId = 1002 end
     S.autoPickup = true
     S.pickStones = true
@@ -2189,12 +2219,10 @@ local function applySleepPreset()
     S.autoQuest = true
     S.autoFlee = true
     S.autoSell = true
-    -- Overnight the bag fills with elite/epic/legend drops that are all worse than
-    -- what is worn. A quality threshold can never clear that, so sleep mode sells
-    -- by comparison instead: anything not an upgrade over the worn slot goes.
+
     S.sellMode = "Upgrade Only"
     S.sellMaxQuality = "Common"
-    S.sellSkipType = "None"   -- common swords/armor too; equipped + stones + potions stay
+    S.sellSkipType = "None"
     S.sellKeepStones = true
     S.safeHp = 40
     S.fleeHp = 40
@@ -2203,7 +2231,7 @@ local function applySleepPreset()
     S.furnace = false
     S.discard = false
     S.autoUse = false
-    -- Progression: free permanent power, so it is part of the overnight set.
+
     S.autoAttr = true
     S.autoTalent = true
     S.autoTaskRepop = true
@@ -2215,9 +2243,7 @@ local function restoreSafeSpot()
     local sy = tonumber(SLEEP_SAVED.safeY)
     local sz = tonumber(SLEEP_SAVED.safeZ)
     local sw = tonumber(SLEEP_SAVED.safeWorld)
-    -- A spot saved on another map is worse than no spot: it would teleport the
-    -- character to coordinates that do not exist on the current map. Only restore
-    -- it when the saved world matches (or the file predates the field).
+
     local cur = tonumber(S.mapId)
     if sx and sy and sz and (sw == nil or cur == nil or sw == cur) then
         S.safePos = { x = sx, y = sy, z = sz, world = sw or cur }
@@ -2248,23 +2274,11 @@ if S.sleepMode then
     restoreSafeSpot()
 end
 
--- (itemConfig lives near the top: see the configAsync note about GetConfig
--- yielding forever, which is why it is not a direct call.)
-
--- ItemData entries carry the *base* (common) template: attribute.count is 1 but
--- the values live behind the metatable, so a plain pairs() sees an empty table
--- and every armour piece scores 0. Reading the table through __index / tostring
--- is unreliable, so armour worth is taken from `price` scaled by quality. That
--- ordering matches what the game shows in the bag, and it is what makes a
--- legend drop clearly better than an elite one of the same id.
 local function priceOf(cfg)
     if type(cfg) ~= "table" then return 0 end
     return tonumber(cfg.price) or 0
 end
 
--- Stones are the enchant currency: every variant (Fort / Enhance / Enchant /
--- Reforge / Extract / Divine / Reroll ...) is script="Metal" and named *Stone.
--- They are always worth picking up regardless of the quality filter.
 local function isStone(cfg, name)
     if type(cfg) == "table" then
         if tostring(cfg.script) == "Metal" then return true end
@@ -2282,7 +2296,6 @@ local function playerHum()
     return c:FindFirstChildOfClass("Humanoid"), c:FindFirstChild("HumanoidRootPart")
 end
 
--- A drop that passes the filter is picked up through the game's own PickUp().
 if S.dropConn then pcall(function() S.dropConn:Disconnect() end) end
 if EventMgr then
     S.dropConn = EventMgr:AddEvent("DropItem", function(drop)
@@ -2309,7 +2322,6 @@ if EventMgr then
     end)
 end
 
--- Task finished -> claim the reward right away.
 if S.taskConn then pcall(function() S.taskConn:Disconnect() end) end
 if EventMgr then
     S.taskConn = EventMgr:AddEvent("TaskFinish", function(guid)
@@ -2361,20 +2373,6 @@ local function startNext()
     return nil
 end
 
--- The story only advances when the CURRENT task is finished, and there are three
--- shapes of task in this game:
---
---   1001  kill N of mob X       -> the farm does this by itself
---   1002  talk to an NPC        -> the dialogue module is client-authoritative:
---                                  DialogueData.<npc> calls AddTaskValue(guid,1,i)
---                                  from the client and the server accepts it. No
---                                  NPC walk-up and no lobby trip needed.
---   1003  enter a map           -> server-checked. The only way is to actually
---                                  load that map, so the chain has to switch.
---
--- Without this the account stops dead on the first "talk to the Blacksmith"
--- step, which is exactly where it had been sitting. The map switch is the slow
--- part (lobby round trip), so it is attempted once per task guid.
 S.questChain = function()
     local DM = getDataMgr()
     local GM = getManager("GameMgr")
@@ -2390,9 +2388,7 @@ S.questChain = function()
         end
     end
     if not guid then return nil end
-    -- Per-task state is keyed by guid and must not leak across steps: a stale
-    -- "already talked / already visited" flag on a NEW task guid would make the
-    -- chain skip that step entirely.
+
     if S.questGuid ~= guid then
         S.questGuid = guid
         S.questReturnAt = nil
@@ -2415,18 +2411,14 @@ S.questChain = function()
     local entries = (type(prog) == "table" and (prog._array or prog)) or {}
 
     if ttype == 1002 then
-        -- Talk task: replay exactly what the dialogue module does. One send per
-        -- progress index, and never twice for the same guid (the server would
-        -- simply ignore the extra, but it would spam the log all night).
+
         S.questTalked = S.questTalked or {}
         local mark = S.questTalked[guid]
         local now = os.clock()
-        -- Retry with backoff: a talk step fired while the task list is still
-        -- settling is silently dropped by the server, and with a permanent
-        -- "done" flag the chain would then sit on that step for the whole night.
+
         if mark and now - mark < 45 then return "talk-wait" end
         S.questTalked[guid] = now
-        local n = tonumber(prog.count) or #entries
+        local n = (type(prog) == "table" and tonumber(prog.count)) or #entries
         for i = 1, math.max(1, n) do
             pcall(function() GM:AddTaskValue(guid, 1, i) end)
             task.wait(0.3)
@@ -2436,17 +2428,13 @@ S.questChain = function()
     end
 
     if ttype == 1003 then
-        -- Enter-map task: the target map id is the first field of the progress
-        -- entry. Only fire when we are actually somewhere else.
+
         local entry = entries[1]
         local target = type(entry) == "table" and tonumber(entry[1]) or nil
         if not target then return nil end
         S.questMapTried = S.questMapTried or {}
         if tonumber(base("world")) == target then
-            -- Standing on the quest map is not the same as finishing the step:
-            -- the server only advances it on the world-change packet. Give it a
-            -- moment, then go back to the farming map so the night is not spent
-            -- on a map that pays less.
+
             if S.questReturned == guid then return "map-here" end
             if not S.questReturnAt then
                 S.questReturnAt = os.clock() + 25
@@ -2456,7 +2444,7 @@ S.questChain = function()
                 local back = tonumber(S.questReturnMap) or 1005
                 S.questReturnAt = nil
                 S.questReturnMap = nil
-                S.questReturned = guid   -- never bounce back to the quest map again
+                S.questReturned = guid
                 if tonumber(base("world")) ~= back then
                     S.requestMap(back)
                     say("quest map done — back to " .. tostring(back), "info")
@@ -2473,19 +2461,14 @@ S.questChain = function()
         return "map"
     end
 
-    -- 1001 kill task: nothing to do, the farm is already killing on this map.
     return "kill"
 end
 
--- Auto flee: teleport to the saved safe spot while HP is below the threshold.
 local function autoFleeTick()
     if not S.autoFlee then return end
     local hum, hrp = playerHum()
     if not hum or not hrp or hum.Health <= 0 then return end
-    -- The saved spot belongs to ONE map. Reusing it after a map change teleports
-    -- the character to coordinates in the old map (which on a different map is
-    -- either mid-air, inside geometry, or far outside the spawn area). Record a
-    -- fresh spot whenever the world differs from the one it was captured on.
+
     local world = tonumber(base("world"))
     if S.safePos and S.safePos.world and world and S.safePos.world ~= world then
         S.safePos = nil
@@ -2509,8 +2492,7 @@ local function autoFleeTick()
         S.fleeUntil = 0
     end
 end
--- buildUI's locals are invisible to the boot heartbeat, so publish the ones the
--- boot loop needs. Without this auto-flee silently never ran.
+
 S.autoFleeTick = autoFleeTick
 
 local function bagUidSet()
@@ -2525,18 +2507,15 @@ local function bagUidSet()
     return set, b
 end
 
--- Forward declaration: the real scoring function is defined in the GEAR section
--- below. sellJunkOnce needs it for "worse than equipped" mode, so the body is
--- bound later with a plain assignment. SLOT_OF_TYPE and equippedSlots are
--- declared here for the same reason: Lua only sees a local after its
--- declaration line, so a function defined above them would capture nil.
 local gearWorth
+local EQUIP_SLOTS = { "main", "helmet", "cuirass", "glove", "boots", "accessory1" }
 local SLOT_OF_TYPE = {
-    Weapon  = "main",
-    Helmet  = "helmet",
-    Cuirass = "cuirass",
-    Glove   = "glove",
-    Boots   = "boots",
+    Weapon    = "main",
+    Helmet    = "helmet",
+    Cuirass   = "cuirass",
+    Glove     = "glove",
+    Boots     = "boots",
+    Accessory = "accessory1",
 }
 
 local function equippedSlots()
@@ -2550,28 +2529,23 @@ local function equippedSlots()
     return m
 end
 
--- The game sells through GameMgr:SellAllItem(listOfBagIndexes) -- that is what
--- SellPanel's "Sell" button calls. Verified live: items leave the bag and coin
--- goes up. SellItem(uid, ...) is a dead end (server ignores it), so it is unused.
+local function equippedUidSet()
+    local eqUid = {}
+    for _, it in pairs(equippedSlots()) do
+        if it.uid then eqUid[it.uid] = true end
+    end
+    return eqUid
+end
+
 local function sellJunkOnce()
     if not GameMgr then return 0, 0, 0, 0 end
     local b0 = base("bag")
     if type(b0) ~= "table" or not b0.count then return 0, 0, 0, 0 end
     local maxRank = SELL_MAX[S.sellMaxQuality] or 1
     local skip = (S.sellSkipType ~= "None") and S.sellSkipType or nil
-    local eq = base("equipData")
-    local eqUid = {}
-    if type(eq) == "table" and type(eq._array) == "table" then
-        for _, it in pairs(eq._array) do
-            if type(it) == "table" and it.uid then eqUid[it.uid] = true end
-        end
-    end
+    local eqUid = equippedUidSet()
     local idxs, uids = {}, {}
-    -- "Upgrade Only": keep exactly the single best candidate per slot (so a real
-    -- upgrade is never sold), sell every other equipment piece regardless of
-    -- quality. A 150/150 bag of elite/epic/legend drops that are all worse than
-    -- the worn legend set is the normal state after an hour of farming, and no
-    -- quality threshold can ever clear it.
+
     local keepWorn = (S.sellMode == "Upgrade Only")
     local wornScore, bestBag = {}, {}
     if keepWorn and type(gearWorth) == "function" then
@@ -2594,7 +2568,7 @@ local function sellJunkOnce()
     local keepUid = {}
     if keepWorn then
         for slot, entry in pairs(bestBag) do
-            -- only keep the best bag copy when it actually beats what is worn
+
             if entry.w > (wornScore[slot] or 0) * 1.001 then keepUid[entry.uid] = true end
         end
     end
@@ -2602,18 +2576,19 @@ local function sellJunkOnce()
         local it = b0[i]
         if type(it) == "table" and it.uid and it.id and not eqUid[it.uid] then
             local cfg = itemConfig(it.id)
-            local q = it.quality or (cfg and cfg.quality) or "common"
-            local itemType = cfg and tostring(cfg.type) or ""
-            local sellable = not (cfg and cfg.sell == false)
-            local skipIt = skip and itemType:find(skip, 1, true) ~= nil
-            local keepStone = S.sellKeepStones and isStone(cfg, cfg and cfg.name)
-            local useAble = cfg and cfg.use == true
-            local keepUse = useAble or itemType == "Chest"
-            local passQuality = qrank(q) <= maxRank
-            local passMode = keepWorn and not keepUid[it.uid] or passQuality
-            if sellable and not skipIt and not keepStone and not keepUse and passMode then
-                idxs[#idxs + 1] = i
-                uids[#uids + 1] = it.uid
+            if cfg then
+                local q = it.quality or cfg.quality or "common"
+                local itemType = tostring(cfg.type or "")
+                local sellable = cfg.sell ~= false
+                local skipIt = skip and itemType:find(skip, 1, true) ~= nil
+                local keepStone = S.sellKeepStones and isStone(cfg, cfg.name)
+                local keepUse = cfg.use == true or itemType == "Chest"
+                local passQuality = qrank(q) <= maxRank
+                local passMode = passQuality and not (keepWorn and keepUid[it.uid])
+                if sellable and not skipIt and not keepStone and not keepUse and passMode then
+                    idxs[#idxs + 1] = i
+                    uids[#uids + 1] = it.uid
+                end
             end
         end
     end
@@ -2638,9 +2613,6 @@ local function sellJunkOnce()
     return removed, (b1 and b1.count) or -1, #idxs, gain
 end
 
-------------------------------------------------------------------
--- GEAR: the game's own power score + real equip call
-------------------------------------------------------------------
 local equipScoreFn
 local function gameScore(it)
     if type(it) ~= "table" or not it.id then return 0 end
@@ -2665,23 +2637,18 @@ local function gameScore(it)
         * (1 + (tonumber(it.reinforce) or 0) / 100) * qm
 end
 
--- Combat power, not market value: what actually hits harder / tanks more.
---   Weapon : atk * rof (damage per second) with crit weighting
---   Armour : sum of attribute values (def and friends)
 local function statScore(it, cfg)
     cfg = cfg or itemConfig(it and it.id)
     if not cfg then return 0 end
     local rf = 1 + (tonumber(it.reinforce) or 0) / 100
-    -- Quality is the single biggest multiplier on a drop and the game's own
-    -- score weights it too. Without it every copy of an item id scores the same
-    -- and nothing in a full bag ever looks worse than the worn piece.
+
     local qm = 1 + (qrank(it.quality or cfg.quality) - 1) * 0.35
     if tostring(cfg.type) == "Weapon" then
         local atk = tonumber(cfg.atk) or 0
         local rof = tonumber(cfg.rof) or 1
         local crit = tonumber(cfg.critical) or 0
         local rng = tonumber(cfg.range) or 6
-        -- dps weighted slightly by range (a bow can hit from further away)
+
         return atk * rof * (1 + crit) * rf * qm * (1 + math.min(rng, 40) / 400)
     end
     local sum = 0
@@ -2702,7 +2669,6 @@ local function equipScore(it)
     return statScore(it, itemConfig(it and it.id)) * 10
 end
 
--- Bound after equipScore exists: sellJunkOnce above only needs the name.
 gearWorth = function(it)
     if type(it) ~= "table" or not it.id then return 0 end
     local ok, v = pcall(equipScore, it)
@@ -2738,11 +2704,6 @@ local function statLine(it, cfg)
     return table.concat(bits, "  |  ")
 end
 
--- Equip by uid, verified. EquipEquipment takes a BAG INDEX, and the bag shifts
--- constantly while farming (loot pickup/sell), so an index resolved a moment ago
--- can point at a different item by the time the server applies it. That is how
--- a swap could land on the wrong weapon. Retry with a fresh index and confirm
--- the slot really holds the wanted uid.
 local function equipByUid(slot, uid, tries)
     if not GameMgr or not uid then return false, "no uid" end
     tries = tries or 3
@@ -2758,7 +2719,6 @@ local function equipByUid(slot, uid, tries)
     return false, "bag shifted"
 end
 
--- Returns: number equipped this pass, human readable summary, per-slot preview
 local function equipBestOnce(apply)
     if not GameMgr then return 0, "no GameMgr", {} end
     local b = base("bag")
@@ -2767,19 +2727,10 @@ local function equipBestOnce(apply)
     local eqUid = {}
     for _, it in pairs(eq) do if it.uid then eqUid[it.uid] = true end end
 
-    -- Manual pick protection.
-    --
-    -- `S.gear.ours[slot]` is the uid THIS hub last equipped in that slot (nil
-    -- when the hub has never equipped that slot). Anything else that is worn
-    -- was put there by the player, so it is a manual pick and is only replaced
-    -- when a bag item is better by `equipManualGain` percent. Using the hub's
-    -- own record instead of diffing ticks matters: the auto loop runs every 5s
-    -- and would overwrite a plain "changed since last tick" snapshot before it
-    -- could ever be seen.
     S.gear.hold = S.gear.hold or {}
     S.gear.ours = S.gear.ours or {}
     if next(S.gear.ours) == nil then
-        -- first run after a fresh inject: accept whatever is already worn
+
         for slot, it in pairs(eq) do
             if it and it.uid then S.gear.ours[slot] = it.uid end
         end
@@ -2800,9 +2751,11 @@ local function equipBestOnce(apply)
     end
 
     local best = {}
+    local maxGearLv = playerLevel() + 5
     for i = 1, b.count do
         local it = b[i]
-        if type(it) == "table" and it.uid and it.id and not eqUid[it.uid] then
+        if type(it) == "table" and it.uid and it.id and not eqUid[it.uid]
+            and (tonumber(it.level) or 0) <= maxGearLv then
             local cfg = itemConfig(it.id)
             local slot = cfg and SLOT_OF_TYPE[tostring(cfg.type)]
             if slot then
@@ -2823,8 +2776,7 @@ local function equipBestOnce(apply)
     local mgWeapon = tonumber(S.equipManualGain) or -1
     local manualMul = (mgWeapon < 0) and math.huge or (1 + mgWeapon / 100)
     local changed, lines, preview = 0, {}, {}
-    local order = { "main", "helmet", "cuirass", "glove", "boots" }
-    for _, slot in ipairs(order) do
+    for _, slot in ipairs(EQUIP_SLOTS) do
         local cand = best[slot]
         if cand then
             local cur = eq[slot]
@@ -2864,9 +2816,6 @@ local function equipBestOnce(apply)
     return changed, table.concat(lines, "; "), preview
 end
 
--- Forget manual picks: whatever is worn right now becomes "ours", so the auto
--- loop is free to replace it again. Needed because simply clearing `hold` does
--- nothing - the next pass re-flags the slot as manual (ours ~= worn uid).
 function S.releaseHolds()
     local eq = equippedSlots()
     S.gear.hold = {}
@@ -2877,25 +2826,7 @@ function S.releaseHolds()
     return true
 end
 
-------------------------------------------------------------------
--- REINFORCE: forge one equipped item with one stone
---
--- The Forge button in ForgePanel calls exactly this:
---     GameMgr:ReinforceEquipment(equippedSlotName, bagIndex, ???)
--- No — it calls ReinforceEquipment(barIndex, stoneIndex):
---     u61 = the bag slot of the EQUIPMENT being forged
---     u56 = the bag slot of the STONE
--- An equipped item is not in the bag, so it has to be unequipped
--- first, and the bag indexes are re-read after every unequip.
---
--- Verified live on a glove and a weapon:
---   Fort Stone        +1 per stone
---   Greater Fort      +2 per stone
---   Supreme Fort      +5 per stone
---   Greater Enhance   +0   (does not work on the equipment slots)
--- so only the Fort family is fed to the forge.
-------------------------------------------------------------------
-local FORT_STONES = { [1001] = 1, [1002] = 2, [1003] = 3 }   -- id -> priority
+local FORT_STONES = { [1001] = 1, [1002] = 2, [1003] = 3 }
 
 local function equippedUidOf(slot)
     local eq = equippedSlots()
@@ -2912,7 +2843,6 @@ local function findBagByUid(uid)
     end
 end
 
--- Lowest-rank stone first, so the cheap ones are spent before the good ones.
 local function findFortStone()
     local b = base("bag")
     if type(b) ~= "table" or not b.count then return nil end
@@ -2934,7 +2864,6 @@ local function reinforceLevel(slot)
     return tonumber(it and it.reinforce) or 0
 end
 
--- Forge one stone onto one slot. Returns true plus the new level.
 local function reinforceSlot(slot)
     if not GameMgr then return false, 0, "no GameMgr" end
     local uid, cur = equippedUidOf(slot)
@@ -2951,9 +2880,12 @@ local function reinforceSlot(slot)
     task.wait(0.35)
 
     local gi = findBagByUid(uid)
+    if not gi then
+        task.wait(0.35)
+        gi = findBagByUid(uid)
+    end
     local after = before
     if not gi then
-        pcall(function() GameMgr:EquipEquipment(uid) end)
         return false, before, "lost item after unequip"
     end
 
@@ -2965,7 +2897,6 @@ local function reinforceSlot(slot)
         after = bIt and (tonumber(bIt.reinforce) or before) or before
     end
 
-    -- always put it back, whatever happened above
     local gi2 = findBagByUid(uid)
     if gi2 then pcall(function() GameMgr:EquipEquipment(gi2) end) end
     task.wait(0.35)
@@ -2976,11 +2907,10 @@ end
 function S.reinforceOnce()
     if not GameMgr then return 0, "no GameMgr" end
     S.forge = S.forge or { total = 0, gain = 0, last = "-" }
-    local slots = { "main", "helmet", "cuirass", "glove", "boots" }
     local budget = math.max(1, tonumber(S.reinforcePerTick) or 3)
     local done, lines = 0, {}
 
-    for _, slot in ipairs(slots) do
+    for _, slot in ipairs(EQUIP_SLOTS) do
         if done >= budget then break end
         if (S.reinforceSlots or "All") == "All" or (S.reinforceSlots or ""):lower():find(slot, 1, true) then
             if equippedUidOf(slot) then
@@ -3002,48 +2932,33 @@ function S.reinforceOnce()
     return done, S.forge.last
 end
 
-------------------------------------------------------------------
--- DISCARD: DiscardItem(index) — bag index, walks backwards.
--- Verified live: discarded a Helm from a chest, bag 9 -> 9 (chest +1).
-------------------------------------------------------------------
 function S.discardItem()
-    local DM = getDataMgr()
-    if not DM then return 0, "no DataMgr" end
     local b = base("bag")
     if type(b) ~= "table" or not b.count then return 0, "empty bag" end
     if not GameMgr then return 0, "no GameMgr" end
 
-    local eq = base("equipData")
-    local eqUid = {}
-    if type(eq) == "table" and type(eq._array) == "table" then
-        for _, it in pairs(eq._array) do
-            if type(it) == "table" and it.uid then eqUid[it.uid] = true end
-        end
-    end
-
-    local cap = tonumber(base("bagCapacity")) or 0
-    local reserve = tonumber(S.discardReserve) or 3
+    local eqUid = equippedUidSet()
     local n = 0
     local lines = {}
-
-    S.discard = S.discard or { total = 0, last = "-" }
 
     for i = b.count, 1, -1 do
         local it = b[i]
         if type(it) == "table" and it.uid and it.id then
             local cfg = itemConfig(it.id)
-            local sell = cfg and cfg.sell
-            local t = cfg and tostring(cfg.type) or ""
-            local name = cfg and tostring(cfg.name) or ""
-            local isStone = isStone(cfg, name)
-            local useAble = cfg and cfg.use == true
-            local keep = eqUid[it.uid] or isStone or sell ~= false or useAble or t == "Chest"
-            if not keep then
-                local ok = pcall(function() GameMgr:DiscardItem(i) end)
-                if ok then
-                    n += 1
-                    if #lines < 6 then
-                        lines[#lines + 1] = name .. "#" .. tostring(it.id)
+            if cfg then
+                local sell = cfg.sell
+                local t = tostring(cfg.type or "")
+                local name = tostring(cfg.name or "")
+                local stone = isStone(cfg, name)
+                local useAble = cfg.use == true
+                local keep = eqUid[it.uid] or stone or sell ~= false or useAble or t == "Chest"
+                if not keep then
+                    local ok = pcall(function() GameMgr:DiscardItem(i) end)
+                    if ok then
+                        n += 1
+                        if #lines < 6 then
+                            lines[#lines + 1] = name .. "#" .. tostring(it.id)
+                        end
                     end
                 end
             end
@@ -3055,7 +2970,6 @@ function S.discardItem()
     return n, S.discardStat.last
 end
 
--- Bag guard: discard junk when the bag crosses the capacity line.
 function S.bagGuard()
     local cap = tonumber(base("bagCapacity")) or 0
     if cap <= 0 then return 0, "no cap" end
@@ -3066,20 +2980,6 @@ function S.bagGuard()
     return S.discardItem()
 end
 
-------------------------------------------------------------------
--- FURNACE: merge stones into higher tiers
---
--- GameMgr:FurnaceItem(recipeId, times). Verified live:
---   FurnaceItem(1001, 1)  -> 5x Fort Stone + 100 coin consumed,
---   Greater Fort Stone did NOT appear: probability 15 is a PERCENT
---   success chance, not a guaranteed result.
---
--- FurnaceData is not in the client config bundle, it is fetched with
--- NetMgr:InvokeServer("GetConfigData", "FurnaceData"). Each recipe is
---   cost._array = { { "Item", <id>, <amount> }, { "Resources", "coin", <n> } }
---   get._array  = { { "Item"/"Resources", <id>, <amount> } }
---   probability = success % (15, 10, 50, ...)
-------------------------------------------------------------------
 local furnaceCache
 
 function S.furnaceRecipes(force)
@@ -3139,12 +3039,6 @@ local function bagCountOfItem(itemId)
     return n
 end
 
--- A recipe is "stone only" when every item it eats is a real stone item.
--- The furnace tree also has alchemy recipes (mutagen / crystal chains) and
--- treasure chests, and those share script="Metal" with stones, so the check
--- is by name + type, not by script.
--- Verified: mutagen (1054-1056) and crystal (1500-1502) are Metal but not
--- named *Stone; "Reforge Stone Treasure" (1420) is a Chest.
 local function isFurnaceStone(id)
     local cfg = itemConfig(tonumber(id))
     if not cfg then return false end
@@ -3163,10 +3057,6 @@ end
 S.recipeStoneOnly = recipeStoneOnly
 S.isFurnaceStone = isFurnaceStone
 
--- Merging is a coin sink with a 10-50% success chance, and one Greater stone
--- is worth fewer forge levels than the 5 base stones it eats, so auto mode only
--- touches STONES YOU HAVE SURPLUS OF. With surplus = 10, a recipe that eats
--- 5x Fort Stone only fires while the bag holds 15+ of them.
 local function surplusOk(r)
     local need = tonumber(S.furnaceSurplus) or 0
     if need <= 0 then return true end
@@ -3189,8 +3079,6 @@ function S.furnaceAffordable(recipe, coinFloor)
     return true
 end
 
--- One merge attempt per budget unit. Auto mode walks the chain from the
--- cheapest recipe up, so low tier stones are eaten first.
 function S.furnaceOnce()
     if not GameMgr then return 0, "no GameMgr" end
     S.furnaceStat = S.furnaceStat or { attempts = 0, wins = 0, coin = 0, last = "-" }
@@ -3248,9 +3136,6 @@ function S.furnaceOnce()
     return attempts, S.furnaceStat.last
 end
 
-------------------------------------------------------------------
--- UI · Auto Flee (Farm tab)
-------------------------------------------------------------------
 local ff = section(T.Farm, "Auto Flee")
 chk(ff, "autoFlee", {
     Label = "Enable Auto Flee",
@@ -3271,7 +3156,7 @@ btn(ff, "setSafe", {
         local _, hrp = playerHum()
         if not hrp then say("no HRP", "warning"); return end
         local p = hrp.Position
-        S.safePos = { x = p.X, y = p.Y, z = p.Z }
+        S.safePos = { x = p.X, y = p.Y, z = p.Z, world = tonumber(base("world")) }
         if S.sleepMode and S.saveSleepProfile then pcall(S.saveSleepProfile) end
         say(string.format("safe spot %.0f, %.0f, %.0f", p.X, p.Y, p.Z), "success")
     end,
@@ -3285,9 +3170,6 @@ local function refreshFlee()
 end
 refreshFlee()
 
-------------------------------------------------------------------
--- TAB: LOOT
-------------------------------------------------------------------
 local l1 = section(T.Loot, "Auto Pickup")
 chk(l1, "autoPickup", {
     Label = "Enable Auto Pickup",
@@ -3430,11 +3312,8 @@ textLabel(l3,
     "membuang item sell=false yang bukan stone/potion/chest.\n" ..
     "Bag guard membuang junk hanya saat bag menembus kapasitas.")
 
-------------------------------------------------------------------
--- TAB: GEAR
-------------------------------------------------------------------
 local g1 = section(T.Gear, "Auto Equip")
-local refreshGear   -- forward declaration: buttons below capture this local
+local refreshGear
 chk(g1, "autoEquip", {
     Label = "Enable Auto Equip Best Gear",
     Value = S.autoEquip,
@@ -3490,7 +3369,7 @@ local _, setGear = textLabel(g1, "-")
 function refreshGear()
     local eq = equippedSlots()
     local lines = {}
-    for _, slot in ipairs({ "main", "helmet", "cuirass", "glove", "boots" }) do
+    for _, slot in ipairs(EQUIP_SLOTS) do
         local it = eq[slot]
         if it then
             local cfg = itemConfig(it.id)
@@ -3536,7 +3415,7 @@ btn(g1, "previewBest", {
         local _, summary, preview = equipBestOnce(false)
         refreshGear()
         local lines = {}
-        for _, slot in ipairs({ "main", "helmet", "cuirass", "glove", "boots" }) do
+        for _, slot in ipairs(EQUIP_SLOTS) do
             local p = preview[slot]
             if p then
                 lines[#lines + 1] = (p.better and "* " or "  ") .. slot .. "\n    now: " ..
@@ -3576,7 +3455,7 @@ cmb(g2, "reinforcePerTick", {
 cmb(g2, "reinforceSlots", {
     Label = "Which slots",
     Placeholder = S.reinforceSlots,
-    Items = { "All", "main", "helmet", "cuirass", "glove", "boots" },
+    Items = { "All", "main", "helmet", "cuirass", "glove", "boots", "accessory1" },
     Selected = S.reinforceSlots,
     NoAnimation = true,
     Callback = function(_, v) if type(v) == "string" then S.reinforceSlots = v end end,
@@ -3586,7 +3465,7 @@ local function refreshForge()
     local f = S.forge or {}
     local eq = equippedSlots()
     local lv = {}
-    for _, slot in ipairs({ "main", "helmet", "cuirass", "glove", "boots" }) do
+    for _, slot in ipairs(EQUIP_SLOTS) do
         local it = eq[slot]
         if it then lv[#lv + 1] = slot .. " " .. tostring(it.reinforce or 0) end
     end
@@ -3752,9 +3631,6 @@ task.spawn(function()
     end
 end)
 
-------------------------------------------------------------------
--- TAB: QUEST
-------------------------------------------------------------------
 local q1 = section(T.Quest, "Auto Quest")
 chk(q1, "autoQuest", {
     Label = "Enable Auto Quest",
@@ -3808,8 +3684,7 @@ task.spawn(function()
             if active < S.maxActiveTasks then
                 pcall(function() started = startNext() end)
             end
-            -- Drive the tracked story task forward. This is what makes the chain
-            -- actually progress instead of parking on the first dialogue step.
+
             local step = nil
             if S.questChain then pcall(function() step = S.questChain() end) end
             S.quest.state = string.format("active %d  claimed %d  %s", active, claimed, tostring(step or started or "-"))
@@ -3884,8 +3759,6 @@ task.spawn(function()
     end
 end)
 
--- Attributes: a level-up adds 3 points, so this only has work to do every so
--- often. Cheap to poll, and the server rejects an overspend anyway.
 task.spawn(function()
     while S.gen == MYGEN do
         task.wait(8)
@@ -3896,8 +3769,6 @@ task.spawn(function()
     end
 end)
 
--- Talents: unlocked talents are permanent free stats. Re-checked slowly because
--- the pool only changes on level-up.
 task.spawn(function()
     while S.gen == MYGEN do
         task.wait(20)
@@ -3908,9 +3779,6 @@ task.spawn(function()
     end
 end)
 
--- Quest mob upkeep: TaskInfo.1001 stops feeding spawns once its queue drains,
--- which is why the map falls back to the two placeholder Targets and the farm
--- goes quiet. Re-arming the tracked task refills it.
 task.spawn(function()
     while S.gen == MYGEN do
         task.wait(math.max(10, S.taskRepopEvery))
@@ -3921,8 +3789,6 @@ task.spawn(function()
     end
 end)
 
--- BOOT
-------------------------------------------------------------------
 UI.tabs(Window, {
     { name = "Farm",       tab = T.Farm },
     { name = "Loot",       tab = T.Loot },
@@ -3937,10 +3803,63 @@ UI.tabs(Window, {
     { name = "Use",        tab = T.Use },
     { name = "About",      tab = T.About },
 }, Layout)
-end -- buildUI
+end
 
 buildUI()
 BUILDING = false
+
+local function bodyWatch()
+    local w = tonumber(base("world"))
+    if not w or w == 1000 then return end
+    local lp = getLP()
+    local ch = lp and lp.Character
+    local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+    local alive = hum and hum.Health > 0
+    if alive then
+        Boot.bodyTry = 0
+    else
+        local now = os.clock()
+        if now - (Boot.bodyAt or 0) >= 8 then
+            Boot.bodyAt = now
+            Boot.bodyTry = (Boot.bodyTry or 0) + 1
+            local GM = getManager("GameMgr")
+            if GM and (ch == nil or Boot.bodyTry >= 2) then
+                pcall(function() GM:PlayerRespawn({}) end)
+                say(string.format("body missing on map %d — respawning", w), "warning")
+                Boot.bodyTry = 0
+            end
+        end
+    end
+
+    local me = getCP()
+    if not me then return end
+    local hasAtk = me.skillList and me.skillList[101] ~= nil
+    if hasAtk then
+        Boot.repairAt = 0
+        Boot.repairFails = 0
+        return
+    end
+    local now2 = os.clock()
+    if now2 - (Boot.repairAt or 0) < 10 then return end
+    Boot.repairAt = now2
+    local okEv = pcall(function() me:TrigerEvent("FinishLoad") end)
+    local okEq = pcall(function() me:EquipItem("main") end)
+    if okEv or okEq then
+        say(string.format("map %d: attack skill unbound — rebuilt bag/equip", w), "warning")
+    end
+
+    Boot.repairFails = (Boot.repairFails or 0) + 1
+    if Boot.repairFails >= 3 then
+        Boot.repairFails = 0
+
+        local back = tonumber(Boot.lastGoodMap) or 1002
+        if w ~= back then
+            S.mapId = back
+            say(string.format("map %d cannot bind attack — falling back to %d", w, back), "warning")
+            pcall(function() S.requestMap(back) end)
+        end
+    end
+end
 
 S.farmConn = RunService.Heartbeat:Connect(function()
     if S.gen ~= MYGEN then return end
@@ -3958,72 +3877,6 @@ S.farmConn = RunService.Heartbeat:Connect(function()
         pcall(bodyWatch)
     end
 end)
-
--- A dead or missing body stops the farm silently: farmTick returns early and the
--- HUD keeps showing the last numbers, which is exactly the state that wastes an
--- overnight run. Re-request a body every few seconds while the world is loaded.
-function bodyWatch()
-    local w = tonumber(base("world"))
-    if not w or w == 1000 then return end   -- lobby has its own entry path
-    local lp = getLP()
-    local ch = lp and lp.Character
-    local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-    local alive = hum and hum.Health > 0
-    if alive then
-        Boot.bodyTry = 0
-    else
-        local now = os.clock()
-        if now - (Boot.bodyAt or 0) >= 8 then
-            Boot.bodyAt = now
-            Boot.bodyTry = (Boot.bodyTry or 0) + 1
-            local GM = getManager("GameMgr")
-            if GM and (ch == nil or Boot.bodyTry >= 2) then
-                pcall(function() GM:PlayerRespawn({}) end)
-                say(string.format("body missing on map %d — respawning", w), "warn")
-                Boot.bodyTry = 0
-            end
-        end
-    end
-
-    -- Half-loaded client: the character exists but the bag never initialised, so
-    -- no weapon is equipped and skill 101 (the basic attack) was never bound.
-    -- That happens on some maps: the "FinishLoad" event that BagMgr listens on is
-    -- never fired, so the farm sits at 0 hits forever while everything looks fine.
-    -- Firing it by hand rebuilds the bag, equips `main`, and binds the attack.
-    local me = getCP()
-    if not me then return end
-    local hasAtk = me.skillList and me.skillList[101] ~= nil
-    if hasAtk then
-        Boot.repairAt = 0
-        Boot.repairFails = 0
-        return
-    end
-    local now2 = os.clock()
-    if now2 - (Boot.repairAt or 0) < 10 then return end
-    Boot.repairAt = now2
-    local okEv = pcall(function() me:TrigerEvent("FinishLoad") end)
-    local okEq = pcall(function() me:EquipItem("main") end)
-    if okEv or okEq then
-        say(string.format("map %d: attack skill unbound — rebuilt bag/equip", w), "warn")
-    end
-
-    -- If the rebuild does not stick, this map cannot be farmed at all: the bag
-    -- module never initialised on this world and the attack stays unbound, so the
-    -- character stands there for the whole night with 0 hits. Give it three
-    -- attempts, then drop back to a map that is known to load cleanly.
-    Boot.repairFails = (Boot.repairFails or 0) + 1
-    if Boot.repairFails >= 3 then
-        Boot.repairFails = 0
-        -- Fall back to the map that last farmed successfully rather than a
-        -- hardcoded one: on this account the good map moves forward with level.
-        local back = tonumber(Boot.lastGoodMap) or 1002
-        if w ~= back then
-            S.mapId = back
-            say(string.format("map %d cannot bind attack — falling back to %d", w, back), "warn")
-            pcall(function() S.requestMap(back) end)
-        end
-    end
-end
 
 S.windowVisible = true
 S.setWindowVisible(true)
