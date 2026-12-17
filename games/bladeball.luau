@@ -429,7 +429,8 @@ local function pickCurveCFrame(cam, overrideMode)
 end
 
 -- Runs the game's own swing and timing calls in-process, then fires the parry press.
-local function pressDirectSwing()
+-- withTelemetry replays the native packet order: swing -> BlockPressInput -> ParryAttempt.
+local function pressDirectSwing(withTelemetry)
     if not directSwingReady then return false, "swing unavailable" end
     local ch = lp.Character
     local humanoid = ch and ch:FindFirstChildOfClass("Humanoid")
@@ -462,12 +463,18 @@ local function pressDirectSwing()
     end)
     if not ok then return false, "swing error" end
 
+    if withTelemetry and blockPressInput then
+        pcall(function()
+            blockPressInput:FireServer(remoteInputType(), nil, nil)
+        end)
+    end
+
     if parryButtonPress then
         pcall(function() parryButtonPress:Fire() end)
     elseif parryAttemptRemote then
         pcall(function() parryAttemptRemote:FireServer() end)
     end
-    return true, "DirectSwing"
+    return true, withTelemetry and "DirectSwing+Telemetry" or "DirectSwing"
 end
 
 local function pressRemote()
@@ -491,10 +498,10 @@ local function press(fastClash, curveOverride)
     if pressing then return false end
     pressing = true
     local path = C.inputPath
-    if path == "DirectSwing" or path == "BlockPressInput" or path == "ParryAttempt" then
+    if path == "DirectSwing" or path == "DirectSwing+Telemetry" or path == "BlockPressInput" or path == "ParryAttempt" then
         local ok, how
-        if path == "DirectSwing" then
-            ok, how = pressDirectSwing()
+        if path == "DirectSwing" or path == "DirectSwing+Telemetry" then
+            ok, how = pressDirectSwing(path == "DirectSwing+Telemetry")
             if not ok then
                 -- Fallback to real F keypress if DirectSwing hits a transient error
                 lastPressPath = "Keypress(fallback:" .. tostring(how) .. ")"
@@ -2823,18 +2830,18 @@ cmb(p1, "pressMode", {
 
 cmb(p1, "inputPath", {
     Label = "Input Path",
-    Items = { "Keypress", "DirectSwing", "BlockPressInput", "ParryAttempt" },
+    Items = { "Keypress", "DirectSwing", "DirectSwing+Telemetry", "BlockPressInput", "ParryAttempt" },
     Selected = C.inputPath,
     NoAnimation = true,
     Callback = function(_, v)
-        if v == "DirectSwing" or v == "Keypress" or v == "BlockPressInput" or v == "ParryAttempt" then
+        if v == "DirectSwing" or v == "DirectSwing+Telemetry" or v == "Keypress" or v == "BlockPressInput" or v == "ParryAttempt" then
             C.inputPath = v
         end
     end,
 })
 
 cmb(p1, "curveDir", {
-    Label = "Curve Aim (Keypress + DirectSwing)",
+    Label = "Curve Aim (Keypress + DirectSwing*)",
     Items = { "Camera", "Nearest", "Farthest", "Up", "Backwards" },
     Selected = C.curveDir,
     NoAnimation = true,
@@ -3526,6 +3533,7 @@ local h2 = section(T.Human, "Input path", true)
 
 local PATH_INFO = {
     DirectSwing = "DirectSwing [RISKY: hsh-p3]: skips InputBegan/BlockPressInput telemetry.\nUse Keypress (default) to stay safe.",
+    ["DirectSwing+Telemetry"] = "DirectSwing+Telemetry [TEST]: same swing as DirectSwing, but replays\nthe native packet order: swing -> BlockPressInput telemetry -> ParryAttempt.\nIf hsh-p3 is a missing-packet check, this should pass it.",
     Keypress = "Keypress: real F through VirtualInputManager. The whole\nchain runs because a key arrived; costs one input round-trip.",
     BlockPressInput = "BlockPressInput: the input telemetry packet. Measured to\nfire without producing a parry - kept for comparison.",
     ParryAttempt = "ParryAttempt (bare): parry with no swing behind it. This is\nthe flagged path; selectable to reproduce, not to use.",
@@ -3537,7 +3545,7 @@ local _, setPathLive = textLabel(h2, "Last press: -")
 btn(h2, "cyclePath", {
     Text = "Switch Input Path",
     Callback = function()
-        local order = { "DirectSwing", "Keypress", "BlockPressInput", "ParryAttempt" }
+        local order = { "DirectSwing", "DirectSwing+Telemetry", "Keypress", "BlockPressInput", "ParryAttempt" }
         local idx = 1
         for i, name in ipairs(order) do
             if name == C.inputPath then idx = i break end
@@ -3697,7 +3705,7 @@ UI.about(T.About, {
     build = "v67 r30  ·  placeId 15234596844",
     what = {
         "Predicts contact from hitbox-edge distance slope with adaptive RTT ping compensation and instant deflect cooldown reset.",
-        "Four input paths: Keypress (default, full native telemetry), DirectSwing (in-process swing + Curve Aim), BlockPressInput, ParryAttempt.",
+        "Five input paths: Keypress (default, full native telemetry), DirectSwing (in-process swing + Curve Aim), DirectSwing+Telemetry (replays the native packet order to dodge hsh-p3), BlockPressInput, ParryAttempt.",
         "Point-blank panic fallback, close-range clash engine, cooldown slot protection, auto-ability, and auto-follow movement.",
         "Visuals & Cosmetics: Parry Range Ring, Player/Ball ESP, Custom FOV, Potato Mode, Fake Winstreak (red/blue flame), 2,929 Visual Swords (+ Slash VFX & SFX), 1,065 Explosions, and 1,302 Emotes.",
         "Utilities: Save/Load Config, Claim All Rewards, Hourly Wheel Spin, Promo Code Redeemer, Anti-AFK, and Low-Latency FFlags.",
