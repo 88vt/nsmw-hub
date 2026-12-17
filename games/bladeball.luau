@@ -67,7 +67,7 @@ local DEFAULTS = {
     manualSpamKey    = Enum.KeyCode.X,
     autoSpam         = false,
     autoSpamDist     = 26,
-    spamIntervalMs   = 20,
+    spamIntervalMs   = 16,
 
     autoAbility      = false,
     abilityMode      = "Defensive",
@@ -521,11 +521,18 @@ local function press(fastClash)
             end)
         end)
     end
-    local holdSec = fastClash and 0.008 or math.max(0.015, C.holdMs / 1000)
-    task.delay(holdSec, function()
-        pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
-        pressing = false
-    end)
+    if fastClash then
+        -- Fast-release on next scheduler tick: 100% genuine InputBegan telemetry, zero holdMs bottleneck
+        task.defer(function()
+            pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
+            pressing = false
+        end)
+    else
+        task.delay(math.max(0.015, C.holdMs / 1000), function()
+            pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
+            pressing = false
+        end)
+    end
     return true
 end
 
@@ -853,7 +860,7 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
 
     local isFastReason = (reason == "clash" or reason == "panic")
     local isSpamReason = (reason == "manual" or reason == "autospam")
-    local spamSec = math.max(0.015, (C.spamIntervalMs or 20) / 1000)
+    local spamSec = math.max(0.008, (C.spamIntervalMs or 16) / 1000)
     local isCloseClash = isFastReason and (((d0 or 999) <= 16) or now <= clashState.activeUntil)
 
     -- Manual spam (holding X): user explicitly overrides auto cooldowns/settlePending for max CPS clashes
@@ -2756,7 +2763,7 @@ cmb(p1, "pressMode", {
 
 cmb(p1, "inputPath", {
     Label = "Input Path",
-    Items = { "DirectSwing", "Keypress", "BlockPressInput", "ParryAttempt" },
+    Items = { "Keypress", "DirectSwing", "BlockPressInput", "ParryAttempt" },
     Selected = C.inputPath,
     NoAnimation = true,
     Callback = function(_, v)
@@ -2918,10 +2925,10 @@ sld(c2, "autoSpamDist", {
 sld(c2, "spamIntervalMs", {
     Label = "Spam Interval (ms)",
     Value = C.spamIntervalMs,
-    MinValue = 15,
+    MinValue = 8,
     MaxValue = 300,
     Format = "%.0f ms",
-    Callback = function(_, v) C.spamIntervalMs = math.max(15, v) end,
+    Callback = function(_, v) C.spamIntervalMs = math.max(8, v) end,
 })
 
 textLabel(c2, "Hold the spam key (default X) for rapid clash presses at the chosen interval.\nAuto Spam only fires when the ball targets you (not from you) in clash range\nand respects Cooldown Protection so it won't burn your parry on slow balls.")
@@ -3429,7 +3436,7 @@ sld(h1, "whiffPct", {
 local h2 = section(T.Human, "Input path", true)
 
 local PATH_INFO = {
-    DirectSwing = "DirectSwing (no key event): calls the game's own swing\nfunction in-process, bracketed by ParryFuncTiming, then fires\nParryButtonPress. Same swing and same measured duration a\nreal key produces, without waiting for the input pipeline.",
+    DirectSwing = "DirectSwing [RISKY: hsh-p3]: skips InputBegan/BlockPressInput telemetry.\nUse Keypress (default) to stay safe.",
     Keypress = "Keypress: real F through VirtualInputManager. The whole\nchain runs because a key arrived; costs one input round-trip.",
     BlockPressInput = "BlockPressInput: the input telemetry packet. Measured to\nfire without producing a parry - kept for comparison.",
     ParryAttempt = "ParryAttempt (bare): parry with no swing behind it. This is\nthe flagged path; selectable to reproduce, not to use.",
