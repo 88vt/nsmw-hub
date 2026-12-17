@@ -1876,8 +1876,8 @@ local function mkWidget(container, frame, method, cfg)
         end
     end
 
-    -- When placing compact widgets inside a custom HBox frame (slots, search bars, action rows),
-    -- build Starlight-matched native GuiObjects directly in `frame` so layout stays crisp.
+    -- When placing compact widgets inside a custom HBox/Grid frame (slots, search bars, action rows),
+    -- build Starlight-matched native GuiObjects directly in `frame` with ZIndex >= 6 (above Starlight's Global Z=3 backdrop).
     if typeof(frame) == "Instance" then
         widgetOrder[frame] = (widgetOrder[frame] or 0) + 1
         local ord = cfg.LayoutOrder or widgetOrder[frame]
@@ -1892,7 +1892,7 @@ local function mkWidget(container, frame, method, cfg)
             local b = Instance.new("TextButton")
             b.Name = "Btn"
             b.Size = isHBox and UDim2.new(0, 0, 0, 26) or (cfg.Size or UDim2.fromOffset(96, 26))
-            b.BackgroundColor3 = Color3.fromRGB(28, 34, 48)
+            b.BackgroundColor3 = Color3.fromRGB(30, 36, 52)
             b.BorderSizePixel = 0
             b.AutoButtonColor = false
             b.Font = Enum.Font.GothamSemibold
@@ -1900,11 +1900,22 @@ local function mkWidget(container, frame, method, cfg)
             b.TextColor3 = Color3.fromRGB(236, 242, 252)
             b.TextTruncate = Enum.TextTruncate.AtEnd
             b.Text = tostring(cfg.Text or "Button")
+            b.ZIndex = 6
             b.LayoutOrder = ord
             b.Parent = frame
             attachFlex(b)
             local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 6); c.Parent = b
-            local s = Instance.new("UIStroke"); s.Color = Color3.fromRGB(46, 56, 78); s.Thickness = 1; s.Parent = b
+            local s = Instance.new("UIStroke"); s.Color = Color3.fromRGB(52, 64, 90); s.Thickness = 1; s.Parent = b
+            b.MouseEnter:Connect(function()
+                if b.BackgroundColor3 == Color3.fromRGB(30, 36, 52) then
+                    b.BackgroundColor3 = Color3.fromRGB(40, 48, 70)
+                end
+            end)
+            b.MouseLeave:Connect(function()
+                if b.BackgroundColor3 == Color3.fromRGB(40, 48, 70) then
+                    b.BackgroundColor3 = Color3.fromRGB(30, 36, 52)
+                end
+            end)
             b.Activated:Connect(function()
                 if cfg.Callback then pcall(cfg.Callback) end
             end)
@@ -1913,22 +1924,23 @@ local function mkWidget(container, frame, method, cfg)
             local tb = Instance.new("TextBox")
             tb.Name = "Input"
             tb.Size = isHBox and UDim2.new(0, 0, 0, 26) or (cfg.Size or UDim2.new(1, 0, 0, 26))
-            tb.BackgroundColor3 = Color3.fromRGB(16, 20, 30)
+            tb.BackgroundColor3 = Color3.fromRGB(18, 22, 34)
             tb.BorderSizePixel = 0
             tb.ClearTextOnFocus = false
             tb.Font = Enum.Font.GothamMedium
             tb.TextSize = 12
             tb.TextXAlignment = Enum.TextXAlignment.Left
             tb.TextColor3 = Color3.fromRGB(236, 242, 252)
-            tb.PlaceholderColor3 = Color3.fromRGB(110, 124, 150)
+            tb.PlaceholderColor3 = Color3.fromRGB(115, 130, 158)
             tb.PlaceholderText = tostring(cfg.PlaceHolder or cfg.Placeholder or "")
             tb.Text = tostring(cfg.Value or "")
+            tb.ZIndex = 6
             tb.LayoutOrder = ord
             tb.Parent = frame
             attachFlex(tb)
             local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 6); c.Parent = tb
             local p = Instance.new("UIPadding"); p.PaddingLeft = UDim.new(0, 8); p.PaddingRight = UDim.new(0, 8); p.Parent = tb
-            local s = Instance.new("UIStroke"); s.Color = Color3.fromRGB(46, 56, 78); s.Thickness = 1; s.Parent = tb
+            local s = Instance.new("UIStroke"); s.Color = Color3.fromRGB(52, 64, 90); s.Thickness = 1; s.Parent = tb
             tb:GetPropertyChangedSignal("Text"):Connect(function()
                 if cfg.Callback then pcall(cfg.Callback, tb, tb.Text) end
             end)
@@ -1944,6 +1956,7 @@ local function mkWidget(container, frame, method, cfg)
             l.TextTruncate = Enum.TextTruncate.AtEnd
             l.TextColor3 = Color3.fromRGB(190, 204, 224)
             l.Text = tostring(cfg.Text or "")
+            l.ZIndex = 6
             l.LayoutOrder = ord
             l.Parent = frame
             attachFlex(l)
@@ -1951,7 +1964,8 @@ local function mkWidget(container, frame, method, cfg)
         end
     end
 
-    local ok, proxy = pcall(function() return container[method](container, cfg) end)
+    local target = (type(frame) == "table" and type(frame[method]) == "function") and frame or container
+    local ok, proxy = pcall(function() return target[method](target, cfg) end)
     if not ok then
         say("widget " .. tostring(method) .. " failed: " .. tostring(proxy), "warn")
         return nil, nil
@@ -2008,13 +2022,13 @@ end
 
 local function hbox(parent, height, gap, ord)
     local box = rawContainer(parent)
-    widgetOrder[box] = (widgetOrder[box] or 0) + 1
     local f = Instance.new("Frame")
     f.Name = "HBox"
     f.BackgroundTransparency = 1
     f.ClipsDescendants = true
+    f.ZIndex = 6
     f.Size = UDim2.new(1, 0, 0, height or 28)
-    f.LayoutOrder = ord or widgetOrder[box]
+    f.LayoutOrder = ord or 0
     f.Parent = box
     local l = Instance.new("UIListLayout")
     l.FillDirection = Enum.FillDirection.Horizontal
@@ -2181,6 +2195,8 @@ order(pageLbl, 3)
 local host = Instance.new("Frame")
 host.Name = "EmoteGrid"
 host.BackgroundTransparency = 1
+host.ZIndex = 6
+host.LayoutOrder = 0
 host.Size = UDim2.new(1, 0, 0, 0)
 host.AutomaticSize = Enum.AutomaticSize.Y
 host.Parent = rawContainer(gridSection)
@@ -2401,6 +2417,8 @@ order(carryPageLbl, 3)
 local carryHost = Instance.new("Frame")
 carryHost.Name = "CarryGrid"
 carryHost.BackgroundTransparency = 1
+carryHost.ZIndex = 6
+carryHost.LayoutOrder = 0
 carryHost.Size = UDim2.new(1, 0, 0, 0)
 carryHost.AutomaticSize = Enum.AutomaticSize.Y
 carryHost.Parent = rawContainer(carryGridSection)
@@ -2505,6 +2523,8 @@ local wornSection = section(T.Cos, "Worn items (click to remove)", true)
 local wornHost = Instance.new("Frame")
 wornHost.Name = "WornList"
 wornHost.BackgroundTransparency = 1
+wornHost.ZIndex = 6
+wornHost.LayoutOrder = 0
 wornHost.Size = UDim2.new(1, 0, 0, 0)
 wornHost.AutomaticSize = Enum.AutomaticSize.Y
 wornHost.Parent = rawContainer(wornSection)
@@ -2648,6 +2668,8 @@ order(cosPageLbl, 3)
 local cosHost = Instance.new("Frame")
 cosHost.Name = "CosmeticGrid"
 cosHost.BackgroundTransparency = 1
+cosHost.ZIndex = 6
+cosHost.LayoutOrder = 0
 cosHost.Size = UDim2.new(1, 0, 0, 0)
 cosHost.AutomaticSize = Enum.AutomaticSize.Y
 cosHost.Parent = rawContainer(cosGridSection)
@@ -3785,7 +3807,7 @@ S.visSyncShake = visSyncShake
 local visFrame = rawContainer(tab)
 local visSeen = {}
 local function refreshVis(force)
-    if not force and visFrame and not visFrame.Visible then return end
+    if not force and typeof(visFrame) == "Instance" and not visFrame.Visible then return end
     local l1
     if not visAnyEsp() then
         l1 = "esp off   enable a toggle below"
@@ -5066,7 +5088,7 @@ do
         end
 
         local function refreshMove(force)
-            if not force and mvFrame and not mvFrame.Visible then return end
+            if not force and typeof(mvFrame) == "Instance" and not mvFrame.Visible then return end
             mvModules()
             local base = MV.base
             local lc = localChar()
@@ -5436,7 +5458,7 @@ do
     local seen = {}
     for _, tab in pairs(T) do
         local box = containerOf(tab)
-        if box and not seen[box] then
+        if typeof(box) == "Instance" and not seen[box] then
             seen[box] = true
             local i = 0
             for _, ch in ipairs(box:GetChildren()) do

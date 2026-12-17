@@ -652,6 +652,68 @@ local function wrapGroupbox(getGb, ctx)
         return handle
     end
 
+    function api:Keybind(cfg)
+        cfg = cfg or {}
+        local gb = getGb()
+        local id = nextId("kb")
+        local curKc = typeof(cfg.Value) == "EnumItem" and cfg.Value or Enum.KeyCode.Unknown
+        local curName = curKc.Name
+        local handle = {}
+        local bindEl = nil
+
+        if gb then
+            local ok, lblEl = pcall(function()
+                return gb:CreateLabel({ Name = tostring(cfg.Label or "Keybind") }, id)
+            end)
+            if ok and lblEl then
+                task.spawn(function()
+                    local deadline = os.clock() + 2
+                    while not lblEl.Instance and os.clock() < deadline do task.wait(0.03) end
+                    if not lblEl.Instance then return end
+                    local okB, res = pcall(function()
+                        return lblEl:AddBind({
+                            CurrentValue = curName,
+                            HoldToInteract = false,
+                            SyncToggleState = false,
+                            Callback = function() end,
+                            BindChanged = function(newKey)
+                                local raw = typeof(newKey) == "EnumItem" and newKey.Name or tostring(newKey or "")
+                                local kName = raw:gsub("^Enum%.KeyCode%.", "")
+                                local okK, kc = pcall(function() return Enum.KeyCode[kName] end)
+                                if okK and kc then
+                                    curKc = kc
+                                    curName = kc.Name
+                                    if type(cfg.Callback) == "function" then
+                                        pcall(cfg.Callback, handle, kc)
+                                    end
+                                end
+                            end,
+                        }, id .. "_kb")
+                    end)
+                    if okB then bindEl = res end
+                end)
+            end
+        end
+
+        function handle:GetValue() return curKc end
+        function handle:SetValue(v, fireCb)
+            if typeof(v) == "EnumItem" then
+                curKc = v
+                curName = v.Name
+            elseif type(v) == "string" then
+                local okK, kc = pcall(function() return Enum.KeyCode[v] end)
+                if okK and kc then curKc = kc; curName = kc.Name end
+            end
+            if bindEl and type(bindEl.Set) == "function" then
+                pcall(function() bindEl:Set({ CurrentValue = curName }) end)
+            end
+            if fireCb and type(cfg.Callback) == "function" then
+                pcall(cfg.Callback, handle, curKc)
+            end
+        end
+        return handle
+    end
+
     function api:Row()
         return api
     end
@@ -680,8 +742,8 @@ function UI.window(_ImGui, spec)
     end
     if G then G._NSMW_STARLIGHT = Starlight end
 
-    -- Disable Starlight's heavy 4,800-object fade loop; we toggle sg.Enabled in 0.01ms below.
-    Starlight.WindowKeybind = "Unknown"
+    -- Disable Starlight's heavy 4,800-object fade loop; use F15 (never "Unknown", which matches mouse/touch!).
+    Starlight.WindowKeybind = "F15"
 
     local w, h
     if mobile then
@@ -738,6 +800,7 @@ function UI.window(_ImGui, spec)
     local tabCount = 0
     local keyConn = nil
     local floatToggle = nil
+    local zConns = {}
 
     local Window = {
         Open = true,
@@ -784,11 +847,23 @@ function UI.window(_ImGui, spec)
             Icon = resolveIcon(name, 92401939426051),
         }, "nsmw_tab_" .. tostring(tabCount))
 
+        local function attachZLift(body)
+            if typeof(body) ~= "Instance" then return body end
+            local function lift(obj)
+                if obj:IsA("GuiObject") and obj.ZIndex < 6 then
+                    obj.ZIndex = 6
+                end
+            end
+            for _, d in ipairs(body:GetDescendants()) do lift(d) end
+            zConns[#zConns + 1] = body.DescendantAdded:Connect(lift)
+            return body
+        end
+
         local function waitGbBody(gb)
             if not gb then return nil end
             local dl = os.clock() + 1.0
             while not gb.ParentingItem and os.clock() < dl do task.wait() end
-            return gb.ParentingItem
+            return attachZLift(gb.ParentingItem)
         end
 
         local gbCount = 0
@@ -815,8 +890,7 @@ function UI.window(_ImGui, spec)
         setmetatable(tabObj, {
             __index = function(_, k)
                 if k == "ChildContainer" or k == "Content" then
-                    local gb = ensureDefaultGb()
-                    return gb and gb.ParentingItem or nil
+                    return defaultGb and defaultGb.ParentingItem or nil
                 end
                 return nil
             end,
@@ -876,6 +950,8 @@ function UI.window(_ImGui, spec)
     function Window:Remove()
         self.Open = false
         if keyConn then pcall(function() keyConn:Disconnect() end); keyConn = nil end
+        for _, cn in ipairs(zConns) do pcall(function() cn:Disconnect() end) end
+        zConns = {}
         if floatToggle then pcall(floatToggle.destroy); floatToggle = nil end
         if G and G._NSMW_STARLIGHT == Starlight then G._NSMW_STARLIGHT = nil end
         pcall(function() Starlight:Destroy() end)
