@@ -1617,6 +1617,53 @@ loop(function()
     end
 end)
 
+local ImGuiURL = "https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua"
+local ImGuiURLFallback = "https://github.com/RiseBlox/Depthso-Roblox-ImGui/raw/main/ImGui.lua"
+local FETCH_TIMEOUT = 12
+
+local function loadImGuiSource(body)
+    if type(body) ~= "string" or #body < 2000 then return nil, "short body" end
+    local chunk, err = loadstring(body)
+    if not chunk then return nil, "loadstring: " .. tostring(err) end
+    local ok, lib = pcall(chunk)
+    if ok and type(lib) == "table" then return lib end
+    return nil, "chunk failed: " .. tostring(lib)
+end
+
+local function fetchImGui()
+    local lastErr = "no attempt"
+    for _, url in ipairs({ ImGuiURL, ImGuiURLFallback }) do
+        local done, body = false, nil
+        task.spawn(function()
+            local ok, res = pcall(function() return game:HttpGet(url) end)
+            body = ok and res or nil
+            done = true
+        end)
+        local deadline = os.clock() + FETCH_TIMEOUT
+        while not done and os.clock() < deadline do task.wait(0.1) end
+        if not done then
+            lastErr = "HttpGet timed out"
+        else
+            local lib, err = loadImGuiSource(body)
+            if lib then return lib end
+            lastErr = tostring(err)
+        end
+    end
+    return nil, lastErr
+end
+
+local ImGui = G.ImGui
+if type(ImGui) ~= "table" then
+    local lib, err = fetchImGui()
+    if type(lib) ~= "table" then
+        warn("[anime] ImGui unavailable: " .. tostring(err))
+        S.teardown()
+        return "NSMW ANIME: ImGui unavailable (stopped)"
+    end
+    ImGui = lib
+end
+G.ImGui = ImGui
+
 local UI = G.NSMW_UI
 if type(UI) ~= "table" then
     local okBody, uiBody = pcall(function()
@@ -1637,9 +1684,27 @@ end
 if S.dead then return "NSMW ANIME: stopped" end
 G.NSMW_UI = UI
 
+pcall(function()
+    local pg = LP:FindFirstChildOfClass("PlayerGui") or LP:WaitForChild("PlayerGui", 10)
+    if pg and ImGui.ScreenGui and ImGui.ScreenGui.Parent ~= pg then
+        ImGui.ScreenGui.Parent = pg
+    end
+
+    if ImGui.ScreenGui then
+        ImGui.ScreenGui.Name = "NSMW_AnimeUI"
+        ImGui.ScreenGui.DisplayOrder = 9999
+        ImGui.ScreenGui.ResetOnSpawn = false
+    end
+end)
+if S.dead or not ImGui.ScreenGui or not ImGui.ScreenGui.Parent then
+    S.teardown()
+    return "NSMW ANIME: screen unavailable (stopped)"
+end
+S.uiParent = ImGui.ScreenGui.Parent:GetFullName()
+
 local BUILDING = true
 
-local created, Window, Layout = pcall(UI.window, nil, {
+local created, Window, Layout = pcall(UI.window, ImGui, {
     game = "My Anime Mine",
     width = 680,
     height = 560,
@@ -1649,7 +1714,6 @@ if not created or not Window then
     error(created and "NSMW ANIME: missing window" or Window, 0)
 end
 S.window = Window
-S.uiParent = Window.ScreenGui and Window.ScreenGui.Parent and Window.ScreenGui.Parent:GetFullName() or "Starlight"
 
 local function buildUI()
     local T = {

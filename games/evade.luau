@@ -108,7 +108,7 @@ end)()
 S.search      = ""
 S.ownedOnly   = false
 S.page        = 1
-S.pageSize    = 18
+S.pageSize    = 48
 S.assignSlot  = 0
 S.autoIdle    = false
 S.autoEvery   = 25
@@ -153,7 +153,7 @@ S.cosSetSlot  = true
 S.cosWant     = {}
 
 S.cosPage     = 1
-S.cosPageSize = 18
+S.cosPageSize = 48
 S.cosSearch   = ""
 S.cosOwnedOnly = false
 S.tagText     = ""
@@ -170,7 +170,7 @@ S.cosError    = ""
 S.cosPendingRender = true
 
 S.carryPage       = 1
-S.carryPageSize   = 18
+S.carryPageSize   = 48
 S.carrySearch     = ""
 S.carryPendingRender = true
 S.carryList       = nil
@@ -1790,6 +1790,52 @@ function restoreCarrySlot()
     return true, "slot restored" .. (back and " + carry restored" or "")
 end
 
+local ImGuiURL = "https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua"
+local ImGuiURLFallback = "https://github.com/RiseBlox/Depthso-Roblox-ImGui/raw/main/ImGui.lua"
+local FETCH_TIMEOUT = 12
+
+local function loadImGuiSource(body)
+    if type(body) ~= "string" or #body < 2000 then return nil, "short body" end
+    local chunk, err = loadstring(body)
+    if not chunk then return nil, "loadstring: " .. tostring(err) end
+    local ok, lib = pcall(chunk)
+    if ok and type(lib) == "table" then return lib end
+    return nil, "chunk failed: " .. tostring(lib)
+end
+
+local function fetchImGui()
+    local lastErr = "no attempt"
+    for _, url in ipairs({ ImGuiURL, ImGuiURLFallback }) do
+        local done, body = false, nil
+        task.spawn(function()
+            local ok, res = pcall(function() return game:HttpGet(url) end)
+            body = ok and res or nil
+            done = true
+        end)
+        local deadline = os.clock() + FETCH_TIMEOUT
+        while not done and os.clock() < deadline do
+            task.wait(0.1)
+        end
+        if not done then
+            lastErr = "HttpGet timed out after " .. FETCH_TIMEOUT .. "s"
+        else
+            local lib, err = loadImGuiSource(body)
+            if lib then return lib end
+            lastErr = tostring(err)
+        end
+    end
+    return nil, lastErr
+end
+
+local ImGui = G.ImGui
+if type(ImGui) ~= "table" then
+    ImGui = fetchImGui()
+end
+if type(ImGui) ~= "table" then
+    return "NSMW EVADE: ImGui unavailable (see console)"
+end
+G.ImGui = ImGui
+
 local Shell = G.NSMW_UI
 if type(Shell) ~= "table" then
     local okBody, uiBody = pcall(function()
@@ -1808,11 +1854,33 @@ if type(Shell) ~= "table" then
 end
 G.NSMW_UI = Shell
 
+local function parkUI()
+    if not LP then return end
+    local pg = LP:FindFirstChildOfClass("PlayerGui") or LP:WaitForChild("PlayerGui", 10)
+    local sg = ImGui.ScreenGui
+    if not pg or not sg then return end
+    if sg.Parent ~= pg then pcall(function() sg.Parent = pg end) end
+    pcall(function() sg.Name = "NSMW_EvadeUI" end)
+    pcall(function() sg.DisplayOrder = 9999 end)
+    pcall(function() sg.ResetOnSpawn = false end)
+end
+parkUI()
+
+for k in pairs(ImGui.Windows or {}) do ImGui.Windows[k] = nil end
+
+pcall(function()
+    local sg = ImGui.ScreenGui
+    if sg then
+        for _, ch in ipairs(sg:GetChildren()) do
+            pcall(function() ch:Destroy() end)
+        end
+    end
+end)
 pcall(function()
     local pg = LP:FindFirstChildOfClass("PlayerGui")
     if not pg then return end
     for _, ch in ipairs(pg:GetChildren()) do
-        if ch:IsA("ScreenGui") then
+        if ch:IsA("ScreenGui") and ch ~= ImGui.ScreenGui then
             local ours = ch.Name == "NSMW_EvadeUI" or ch.Name == "NSMW_EvadeESP"
                 or ch.Name == "NSMW_ESP_Tag" or ch.Name == "DepsoImGui"
             if ours then pcall(function() ch:Destroy() end) end
@@ -1826,7 +1894,7 @@ end)
 
 local BUILDING = true
 
-local Window, Layout = Shell.window(nil, {
+local Window, Layout = Shell.window(ImGui, {
     game = "Evade",
     width = 680,
     height = 560,
@@ -1840,37 +1908,18 @@ local filtered = nil
 
 local function buildUI()
 
-T.Emotes = Window:CreateTab({ Name = "Emotes",     Section = "Wardrobe" })
-T.Carry  = Window:CreateTab({ Name = "Carry",      Section = "Wardrobe" })
-T.Cos    = Window:CreateTab({ Name = "Cosmetics",  Section = "Wardrobe" })
-T.Inv    = Window:CreateTab({ Name = "Inventory",  Section = "Wardrobe" })
-T.Move   = Window:CreateTab({ Name = "Movement",   Section = "Gameplay" })
-T.Vis    = Window:CreateTab({ Name = "Visuals",    Section = "Gameplay" })
-T.Auto   = Window:CreateTab({ Name = "Automation", Section = "Gameplay" })
-T.About  = Window:CreateTab({ Name = "About",      Section = "Hub" })
+T.Emotes = Window:CreateTab({ Name = "Emotes" })
+T.Carry  = Window:CreateTab({ Name = "Carry" })
+T.Cos    = Window:CreateTab({ Name = "Cosmetics" })
+T.Inv    = Window:CreateTab({ Name = "Inventory" })
+T.Vis    = Window:CreateTab({ Name = "Visuals" })
+T.Auto   = Window:CreateTab({ Name = "Automation" })
+T.Move   = Window:CreateTab({ Name = "Movement" })
+T.About  = Window:CreateTab({ Name = "About" })
 
-local function section(tab, title, open, col)
-    return tab:CollapsingHeader({ Title = title, Open = open ~= false, Column = col })
+local function section(tab, title, open)
+    return tab:CollapsingHeader({ Title = title, Open = open ~= false })
 end
-
-local function themePal()
-    if Shell and type(Shell.themeColors) == "function" then
-        return Shell.themeColors(Window.Starlight)
-    end
-    return {
-        surface = Color3.fromRGB(27, 29, 33),
-        hover = Color3.fromRGB(43, 47, 56),
-        input = Color3.fromRGB(17, 19, 22),
-        border = Color3.fromRGB(65, 69, 77),
-        borderHover = Color3.fromRGB(85, 89, 97),
-        text = Color3.fromRGB(245, 247, 250),
-        muted = Color3.fromRGB(165, 165, 165),
-        accent = Color3.fromRGB(96, 165, 250),
-        accentBg = Color3.fromRGB(30, 52, 82),
-    }
-end
-local FONT_SEMI = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.SemiBold)
-local FONT_MED  = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.Medium)
 
 local function containerOf(x)
     local ok, c = pcall(function() return x.ChildContainer end)
@@ -1894,106 +1943,29 @@ local function mkWidget(container, frame, method, cfg)
             return cb(...)
         end
     end
-
-    -- When placing compact widgets inside a custom HBox/Grid frame (slots, pager, emote/cosmetic cards),
-    -- build Starlight V2 theme-synced BuilderSans GuiObjects directly in `frame` with ZIndex = 6.
-    if typeof(frame) == "Instance" then
-        widgetOrder[frame] = (widgetOrder[frame] or 0) + 1
-        local ord = cfg.LayoutOrder or widgetOrder[frame]
-        local isHBox = (frame.Name == "HBox")
-        local tc = themePal()
-        local function attachFlex(obj)
-            if not isHBox then return end
-            local fl = Instance.new("UIFlexItem")
-            fl.FlexMode = Enum.UIFlexMode.Fill
-            fl.Parent = obj
-        end
-        if method == "Button" then
-            local b = Instance.new("TextButton")
-            b.Name = "Btn"
-            b.Size = isHBox and UDim2.new(0, 0, 0, 28) or (cfg.Size or UDim2.fromOffset(96, 28))
-            b.BackgroundColor3 = tc.surface
-            b.BorderSizePixel = 0
-            b.AutoButtonColor = false
-            b.FontFace = FONT_SEMI
-            b.TextSize = 13
-            b.TextColor3 = tc.text
-            b.TextTruncate = Enum.TextTruncate.AtEnd
-            b.Text = tostring(cfg.Text or "Button")
-            b.ZIndex = 6
-            b.LayoutOrder = ord
-            b.Parent = frame
-            attachFlex(b)
-            local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = b
-            local p = Instance.new("UIPadding"); p.PaddingLeft = UDim.new(0, 8); p.PaddingRight = UDim.new(0, 8); p.Parent = b
-            local s = Instance.new("UIStroke"); s.Color = tc.border; s.Thickness = 1; s.Transparency = 0.4; s.Parent = b
-            b.MouseEnter:Connect(function()
-                if b:GetAttribute("_active") then return end
-                b.BackgroundColor3 = tc.hover
-                s.Color = tc.borderHover
-                s.Transparency = 0.15
-            end)
-            b.MouseLeave:Connect(function()
-                if b:GetAttribute("_active") then return end
-                b.BackgroundColor3 = tc.surface
-                s.Color = tc.border
-                s.Transparency = 0.4
-            end)
-            b.Activated:Connect(function()
-                if cfg.Callback then pcall(cfg.Callback) end
-            end)
-            return b, b
-        elseif method == "InputText" then
-            local tb = Instance.new("TextBox")
-            tb.Name = "Input"
-            tb.Size = isHBox and UDim2.new(0, 0, 0, 28) or (cfg.Size or UDim2.new(1, 0, 0, 28))
-            tb.BackgroundColor3 = tc.input
-            tb.BorderSizePixel = 0
-            tb.ClearTextOnFocus = false
-            tb.FontFace = FONT_MED
-            tb.TextSize = 13
-            tb.TextXAlignment = Enum.TextXAlignment.Left
-            tb.TextColor3 = tc.text
-            tb.PlaceholderColor3 = tc.muted
-            tb.PlaceholderText = tostring(cfg.PlaceHolder or cfg.Placeholder or "")
-            tb.Text = tostring(cfg.Value or "")
-            tb.ZIndex = 6
-            tb.LayoutOrder = ord
-            tb.Parent = frame
-            attachFlex(tb)
-            local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 8); c.Parent = tb
-            local p = Instance.new("UIPadding"); p.PaddingLeft = UDim.new(0, 10); p.PaddingRight = UDim.new(0, 10); p.Parent = tb
-            local s = Instance.new("UIStroke"); s.Color = tc.border; s.Thickness = 1; s.Transparency = 0.35; s.Parent = tb
-            tb:GetPropertyChangedSignal("Text"):Connect(function()
-                if cfg.Callback then pcall(cfg.Callback, tb, tb.Text) end
-            end)
-            return tb, tb
-        elseif method == "Label" then
-            local l = Instance.new("TextLabel")
-            l.Name = "Lbl"
-            l.Size = isHBox and UDim2.new(0, 0, 0, 24) or (cfg.Size or UDim2.new(1, 0, 0, 24))
-            l.BackgroundTransparency = 1
-            l.FontFace = FONT_MED
-            l.TextSize = 12
-            l.TextXAlignment = isHBox and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
-            l.TextTruncate = Enum.TextTruncate.AtEnd
-            l.TextColor3 = tc.muted
-            l.Text = tostring(cfg.Text or "")
-            l.ZIndex = 6
-            l.LayoutOrder = ord
-            l.Parent = frame
-            attachFlex(l)
-            return l, l
-        end
-    end
-
-    local target = (type(frame) == "table" and type(frame[method]) == "function") and frame or container
-    local ok, proxy = pcall(function() return target[method](target, cfg) end)
+    local box = containerOf(container)
+    local before = {}
+    for _, c in ipairs(box:GetChildren()) do before[c] = true end
+    local ok, proxy = pcall(function() return container[method](container, cfg) end)
     if not ok then
         say("widget " .. tostring(method) .. " failed: " .. tostring(proxy), "warn")
         return nil, nil
     end
-    return proxy, proxy
+    local found = nil
+    for _, c in ipairs(box:GetChildren()) do
+        if not before[c] and c:IsA("GuiObject") then
+            found = c
+            break
+        end
+    end
+    if found and frame then pcall(function() found.Parent = frame end) end
+
+    if found then
+        local host = found.Parent or box
+        widgetOrder[host] = (widgetOrder[host] or 0) + 1
+        pcall(function() found.LayoutOrder = widgetOrder[host] end)
+    end
+    return found, proxy
 end
 
 local function textLabel(parent, initial)
@@ -2045,13 +2017,12 @@ end
 
 local function hbox(parent, height, gap, ord)
     local box = rawContainer(parent)
+    widgetOrder[box] = (widgetOrder[box] or 0) + 1
     local f = Instance.new("Frame")
     f.Name = "HBox"
     f.BackgroundTransparency = 1
-    f.ClipsDescendants = true
-    f.ZIndex = 6
     f.Size = UDim2.new(1, 0, 0, height or 28)
-    f.LayoutOrder = ord or 0
+    f.LayoutOrder = ord or widgetOrder[box]
     f.Parent = box
     local l = Instance.new("UIListLayout")
     l.FillDirection = Enum.FillDirection.Horizontal
@@ -2067,49 +2038,20 @@ local function order(inst, n)
     return inst
 end
 
-local function setBtnActive(b, active)
-    if typeof(b) ~= "Instance" then return end
-    local tc = themePal()
-    b:SetAttribute("_active", active and true or nil)
-    b.BackgroundColor3 = active and tc.accentBg or tc.surface
-    b.TextColor3 = active and tc.text or tc.text
-    local s = b:FindFirstChildOfClass("UIStroke")
-    if s then
-        s.Color = active and tc.accent or tc.border
-        s.Transparency = active and 0.05 or 0.4
-    end
-end
+T.Emotes:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Emotes" })
 
-local function makeStatusCard(tab, title, col)
-    local box = section(tab, title or "Live Status", true, col or 1)
-    local p = box:Paragraph({ Title = "", Text = "Waiting for round..." })
-    local lines = { "", "", "" }
-    local function sync()
-        local out = {}
-        for _, l in ipairs(lines) do
-            if l and l ~= "" and l ~= "-" then out[#out + 1] = l end
-        end
-        p.Text = #out > 0 and table.concat(out, "\n") or "-"
-    end
-    local function setter(idx)
-        return function(txt)
-            lines[idx] = tostring(txt or "")
-            sync()
-        end
-    end
-    return box, setter(1), setter(2), setter(3)
-end
+local _, setStatus = textLabel(T.Emotes, "waiting for a round")
+local _, setStatus2 = textLabel(T.Emotes, "-")
+local _, setHint = textLabel(T.Emotes, "Ctrl+U  window")
 
--- ── TAB 1: EMOTES (Col 1: Status, Loadout, Actions, Options | Col 2: Emote Library) ──
-local _, setStatus, setStatus2, setHint = makeStatusCard(T.Emotes, "Emote Status", 1)
-
-local slotBox = section(T.Emotes, "Loadout Slots", true, 1)
+local slotBox = section(T.Emotes, "Loadout slots  (click a slot, then an emote)")
 UI.slotBtns = {}
-local slotRows = { hbox(slotBox, 28, 6), hbox(slotBox, 28, 6) }
+local slotRows = { hbox(slotBox, 26, 6), hbox(slotBox, 26, 6) }
 for i = 1, 6 do
     local row = slotRows[i <= 3 and 1 or 2]
     local b = btnIn(row, T.Emotes, {
         Text = tostring(i),
+        Size = UDim2.fromOffset(200, 26),
         LayoutOrder = i,
         Callback = function()
             if S.assignSlot == i then
@@ -2123,12 +2065,12 @@ for i = 1, 6 do
     })
     UI.slotBtns[i] = b
 end
-local _, setSlotHint = textLabel(slotBox, "No slot selected — click any emote to play it")
+local _, setSlotHint = textLabel(slotBox, "no slot selected - clicking an emote plays it")
 
-local ctlSec = section(T.Emotes, "Actions", true, 1)
-local ctlRow1 = hbox(ctlSec, 28, 6)
-local playModeBtn = btnIn(ctlRow1, T.Emotes, {
-    Text = "Play Mode",
+local ctl = hbox(section(T.Emotes, "Controls"), 26, 6)
+local playModeBtn = btnIn(ctl, T.Emotes, {
+    Text = "Play only",
+    Size = UDim2.fromOffset(96, 26),
     LayoutOrder = 1,
     Callback = function()
         S.assignSlot = 0
@@ -2137,36 +2079,39 @@ local playModeBtn = btnIn(ctlRow1, T.Emotes, {
     end,
 })
 UI.playModeBtn = playModeBtn
-btnIn(ctlRow1, T.Emotes, {
-    Text = "Stop Emote",
+btnIn(ctl, T.Emotes, {
+    Text = "Stop",
+    Size = UDim2.fromOffset(80, 26),
     LayoutOrder = 2,
     Callback = function()
         stopEmote()
         S.refreshSoon()
     end,
 })
-local ctlRow2 = hbox(ctlSec, 28, 6)
-btnIn(ctlRow2, T.Emotes, {
+btnIn(ctl, T.Emotes, {
     Text = "Re-apply",
-    LayoutOrder = 1,
+    Size = UDim2.fromOffset(90, 26),
+    LayoutOrder = 3,
     Callback = function()
         if S.currentId == 0 then return end
         playEmote(S.currentId)
         S.refreshSoon()
     end,
 })
-btnIn(ctlRow2, T.Emotes, {
-    Text = "Fix Ragdoll",
-    LayoutOrder = 2,
+btnIn(ctl, T.Emotes, {
+    Text = "Fix ragdoll",
+    Size = UDim2.fromOffset(105, 26),
+    LayoutOrder = 4,
     Callback = function()
         local ok, why = clearRagdoll()
         say("ragdoll: " .. tostring(why), ok and "info" or "warn")
         S.refreshSoon()
     end,
 })
-btnIn(ctlRow2, T.Emotes, {
-    Text = "Refresh",
-    LayoutOrder = 3,
+btnIn(ctl, T.Emotes, {
+    Text = "Refresh items",
+    Size = UDim2.fromOffset(118, 26),
+    LayoutOrder = 5,
     Callback = function()
         S.emoteList, S.emoteById = nil, nil
         ensureIndex()
@@ -2176,9 +2121,29 @@ btnIn(ctlRow2, T.Emotes, {
     end,
 })
 
-local filterBox = section(T.Emotes, "Options", true, 1)
+local filterBox = section(T.Emotes, "Filter")
+UI.searchBox = mkWidget(filterBox, nil, "InputText", {
+    Label = "",
+    PlaceHolder = "search an emote",
+    Value = S.search,
+    Size = UDim2.new(1, 0, 0, 30),
+    Callback = function(_, v)
+        if BUILDING then return end
+        S.search = tostring(v or "")
+        S.page = 1
+        S.pendingRender = true
+    end,
+})
+
+pcall(function()
+    local lbl = UI.searchBox and UI.searchBox:FindFirstChild("Label")
+    if lbl then
+        lbl.Visible = false
+        lbl.Size = UDim2.new(0, 0, 0, 0)
+    end
+end)
 local ownedCb = chk(filterBox, {
-    Label = "Owned emotes only",
+    Label = "Owned only",
     Value = S.ownedOnly,
     Callback = function(_, v)
         S.ownedOnly = v
@@ -2189,28 +2154,18 @@ local ownedCb = chk(filterBox, {
 UI.ownedCb = ownedCb
 
 chk(filterBox, {
-    Label = "Auto-stop on knock / ragdoll / carried",
+    Label = "Stop the local emote/carry when the game state forbids it (knock, ragdoll, carried)",
     Value = true,
     Callback = function(_, v)
         S.stopEmoteOnState = v
     end,
 })
 
-local gridSection = section(T.Emotes, "Emote Library", true, 2)
-UI.searchBox = mkWidget(gridSection, nil, "InputText", {
-    Label = "Search",
-    PlaceHolder = "Type emote name...",
-    Value = S.search,
-    Callback = function(_, v)
-        if BUILDING then return end
-        S.search = tostring(v or "")
-        S.page = 1
-        S.pendingRender = true
-    end,
-})
-local pagerRow = hbox(gridSection, 28, 6)
+local gridSection = section(T.Emotes, "Emotes", true)
+local pagerRow = hbox(gridSection, 26, 6)
 btnIn(pagerRow, T.Emotes, {
     Text = "< Prev",
+    Size = UDim2.fromOffset(70, 26),
     LayoutOrder = 1,
     Callback = function()
         if S.page > 1 then S.page = S.page - 1 end
@@ -2218,29 +2173,28 @@ btnIn(pagerRow, T.Emotes, {
         S.refreshSoon()
     end,
 })
-local pageLbl, setPage = textLabelIn(pagerRow, T.Emotes, "1 / 1")
-order(pageLbl, 2)
 btnIn(pagerRow, T.Emotes, {
     Text = "Next >",
-    LayoutOrder = 3,
+    Size = UDim2.fromOffset(70, 26),
+    LayoutOrder = 2,
     Callback = function()
         S.page = S.page + 1
         S.pendingRender = true
         S.refreshSoon()
     end,
 })
+local pageLbl, setPage = textLabelIn(pagerRow, T.Emotes, "page 1")
+order(pageLbl, 3)
 
 local host = Instance.new("Frame")
 host.Name = "EmoteGrid"
 host.BackgroundTransparency = 1
-host.ZIndex = 6
-host.LayoutOrder = 0
 host.Size = UDim2.new(1, 0, 0, 0)
 host.AutomaticSize = Enum.AutomaticSize.Y
 host.Parent = rawContainer(gridSection)
 
 local grid = Instance.new("UIGridLayout")
-grid.CellSize = UDim2.new(0.5, -4, 0, 28)
+grid.CellSize = UDim2.fromOffset(150, 26)
 grid.CellPadding = UDim2.fromOffset(6, 6)
 grid.SortOrder = Enum.SortOrder.LayoutOrder
 grid.Parent = host
@@ -2305,53 +2259,56 @@ local function renderGrid()
             rendered[#rendered + 1] = b
         end
     end
-    setPage(string.format("%d / %d  (%d)", S.page, pages, total))
+    setPage(string.format("page %d / %d   %d emotes", S.page, pages, total))
     S.pendingRender = false
 end
 
--- ── TAB 2: CARRY (Col 1: Status, Pose & Actions, Options | Col 2: Carry Library) ──
-local _, setCarryStatus, setCarryHint = makeStatusCard(T.Carry, "Carry Status", 1)
+T.Carry:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Carry" })
+local _, setCarryStatus = textLabel(T.Carry, "waiting for a round")
+local _, setCarryHint = textLabel(T.Carry, "-")
 
-local carryActSec = section(T.Carry, "Pose & Actions", true, 1)
-local carryPoseRow = hbox(carryActSec, 28, 6)
-local carryCarrierBtn = btnIn(carryPoseRow, T.Carry, {
-    Text = "Carry Pose",
+local carryCtl = hbox(section(T.Carry, "Controls"), 26, 6)
+local carryCarrierBtn = btnIn(carryCtl, T.Carry, {
+    Text = "Carry pose",
+    Size = UDim2.fromOffset(88, 26),
     LayoutOrder = 1,
     Callback = function()
         S.carryMode = "carry"
         S.refreshSoon()
     end,
 })
-local carryCarriedBtn = btnIn(carryPoseRow, T.Carry, {
-    Text = "Carried Pose",
+local carryCarriedBtn = btnIn(carryCtl, T.Carry, {
+    Text = "Carried pose",
+    Size = UDim2.fromOffset(96, 26),
     LayoutOrder = 2,
     Callback = function()
         S.carryMode = "carried"
         S.refreshSoon()
     end,
 })
-local carryActRow1 = hbox(carryActSec, 28, 6)
-btnIn(carryActRow1, T.Carry, {
-    Text = "Stop Carry",
-    LayoutOrder = 1,
+btnIn(carryCtl, T.Carry, {
+    Text = "Stop",
+    Size = UDim2.fromOffset(64, 26),
+    LayoutOrder = 3,
     Callback = function()
         stopCarry()
         S.refreshSoon()
     end,
 })
-btnIn(carryActRow1, T.Carry, {
+btnIn(carryCtl, T.Carry, {
     Text = "Re-apply",
-    LayoutOrder = 2,
+    Size = UDim2.fromOffset(84, 26),
+    LayoutOrder = 4,
     Callback = function()
         if S.carryCurrentId == 0 then return end
         playCarry(S.carryCurrentId)
         S.refreshSoon()
     end,
 })
-local carryActRow2 = hbox(carryActSec, 28, 6)
-btnIn(carryActRow2, T.Carry, {
-    Text = "Write Carry Slot",
-    LayoutOrder = 1,
+btnIn(carryCtl, T.Carry, {
+    Text = "Set slot",
+    Size = UDim2.fromOffset(78, 26),
+    LayoutOrder = 5,
     Callback = function()
         if S.carryCurrentId == 0 then return end
         local ok, why = setCarrySlot(S.carryCurrentId)
@@ -2359,9 +2316,10 @@ btnIn(carryActRow2, T.Carry, {
         S.refreshSoon()
     end,
 })
-btnIn(carryActRow2, T.Carry, {
-    Text = "Restore Slot",
-    LayoutOrder = 2,
+btnIn(carryCtl, T.Carry, {
+    Text = "Restore slot",
+    Size = UDim2.fromOffset(96, 26),
+    LayoutOrder = 6,
     Callback = function()
         local ok, why = restoreCarrySlot()
         say("carry slot: " .. tostring(why), ok and "info" or "warn")
@@ -2369,9 +2327,9 @@ btnIn(carryActRow2, T.Carry, {
     end,
 })
 
-local carryOpt = section(T.Carry, "Options", true, 1)
+local carryOpt = section(T.Carry, "Options", true)
 chk(carryOpt, {
-    Label = "Attach nearest player to carrier rig",
+    Label = "Hang the nearest player on the carrier model (their rig snaps back on Stop)",
     Value = false,
     Callback = function(_, v)
         S.carryPartner = v
@@ -2379,7 +2337,7 @@ chk(carryOpt, {
 })
 
 chk(carryOpt, {
-    Label = "Mirror carry picked in game menu",
+    Label = "Apply the carry picked in the game's own menu (mirrors it onto your character)",
     Value = true,
     Callback = function(_, v)
         S.carryRegOn = v
@@ -2392,11 +2350,12 @@ chk(carryOpt, {
     end,
 })
 
-local carryGridSection = section(T.Carry, "Carry Library", true, 2)
-local carryBox = mkWidget(carryGridSection, nil, "InputText", {
-    Label = "Search",
-    PlaceHolder = "Type carry name...",
+local carryFilter = section(T.Carry, "Filter")
+local carryFilterRow = hbox(carryFilter, 30, 6)
+local carryBox = inputIn(carryFilterRow, T.Carry, {
+    PlaceHolder = "search a carry animation",
     Value = "",
+    Size = UDim2.fromOffset(300, 28),
     Callback = function(_, v)
         if BUILDING then return end
         S.carrySearch = tostring(v or "")
@@ -2404,30 +2363,17 @@ local carryBox = mkWidget(carryGridSection, nil, "InputText", {
         S.carryPendingRender = true
     end,
 })
-local carryPager = hbox(carryGridSection, 28, 6)
-btnIn(carryPager, T.Carry, {
-    Text = "< Prev",
-    LayoutOrder = 1,
-    Callback = function()
-        if S.carryPage > 1 then S.carryPage = S.carryPage - 1 end
-        S.carryPendingRender = true
-        S.refreshSoon()
-    end,
-})
-local carryPageLbl, setCarryPage = textLabelIn(carryPager, T.Carry, "1 / 1")
-order(carryPageLbl, 2)
-btnIn(carryPager, T.Carry, {
-    Text = "Next >",
-    LayoutOrder = 3,
-    Callback = function()
-        S.carryPage = S.carryPage + 1
-        S.carryPendingRender = true
-        S.refreshSoon()
-    end,
-})
-btnIn(carryPager, T.Carry, {
-    Text = "Refresh",
-    LayoutOrder = 4,
+pcall(function()
+    local lbl = carryBox and carryBox:FindFirstChild("Label")
+    if lbl then
+        lbl.Visible = false
+        lbl.Size = UDim2.new(0, 0, 0, 0)
+    end
+end)
+btnIn(carryFilterRow, T.Carry, {
+    Text = "Refresh list",
+    Size = UDim2.fromOffset(110, 26),
+    LayoutOrder = 2,
     Callback = function()
         S.carryList, S.carryById = nil, nil
         S.carryPendingRender = true
@@ -2435,17 +2381,40 @@ btnIn(carryPager, T.Carry, {
     end,
 })
 
+local carryGridSection = section(T.Carry, "Carry animations", true)
+local carryPager = hbox(carryGridSection, 26, 6)
+btnIn(carryPager, T.Carry, {
+    Text = "< Prev",
+    Size = UDim2.fromOffset(70, 26),
+    LayoutOrder = 1,
+    Callback = function()
+        if S.carryPage > 1 then S.carryPage = S.carryPage - 1 end
+        S.carryPendingRender = true
+        S.refreshSoon()
+    end,
+})
+btnIn(carryPager, T.Carry, {
+    Text = "Next >",
+    Size = UDim2.fromOffset(70, 26),
+    LayoutOrder = 2,
+    Callback = function()
+        S.carryPage = S.carryPage + 1
+        S.carryPendingRender = true
+        S.refreshSoon()
+    end,
+})
+local carryPageLbl, setCarryPage = textLabelIn(carryPager, T.Carry, "page 1")
+order(carryPageLbl, 3)
+
 local carryHost = Instance.new("Frame")
 carryHost.Name = "CarryGrid"
 carryHost.BackgroundTransparency = 1
-carryHost.ZIndex = 6
-carryHost.LayoutOrder = 0
 carryHost.Size = UDim2.new(1, 0, 0, 0)
 carryHost.AutomaticSize = Enum.AutomaticSize.Y
 carryHost.Parent = rawContainer(carryGridSection)
 
 local carryGrid = Instance.new("UIGridLayout")
-carryGrid.CellSize = UDim2.new(0.5, -4, 0, 28)
+carryGrid.CellSize = UDim2.fromOffset(150, 26)
 carryGrid.CellPadding = UDim2.fromOffset(6, 6)
 carryGrid.SortOrder = Enum.SortOrder.LayoutOrder
 carryGrid.Parent = carryHost
@@ -2499,17 +2468,18 @@ local function renderCarryGrid()
             carryRendered[#carryRendered + 1] = b
         end
     end
-    setCarryPage(string.format("%d / %d  (%d)", S.carryPage, pages, total))
+    setCarryPage(string.format("page %d / %d   %d carries", S.carryPage, pages, total))
     S.carryPendingRender = false
 end
 
--- ── TAB 3: COSMETICS (Col 1: Status, Worn, Custom Name | Col 2: Category & Library) ──
-local _, setCosStatus, setCosStatus2 = makeStatusCard(T.Cos, "Cosmetics Status", 1)
+T.Cos:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Cosmetics" })
+local _, setCosStatus = textLabel(T.Cos, "waiting for a round")
+local _, setCosStatus2 = textLabel(T.Cos, "-")
 
-local wornSection = section(T.Cos, "Worn Items", true, 1)
-local cosCtl = hbox(wornSection, 28, 6)
+local cosCtl = hbox(section(T.Cos, "Worn"), 26, 6)
 btnIn(cosCtl, T.Cos, {
-    Text = "Clear All",
+    Text = "Clear all",
+    Size = UDim2.fromOffset(90, 26),
     LayoutOrder = 1,
     Callback = function()
         local n = cosClearAll()
@@ -2519,6 +2489,7 @@ btnIn(cosCtl, T.Cos, {
 })
 btnIn(cosCtl, T.Cos, {
     Text = "Re-apply",
+    Size = UDim2.fromOffset(90, 26),
     LayoutOrder = 2,
     Callback = function()
         local ids = {}
@@ -2535,17 +2506,18 @@ btnIn(cosCtl, T.Cos, {
         S.refreshSoon()
     end,
 })
-local _, setCosWorn = textLabel(wornSection, "Nothing worn")
+local cosWornLbl, setCosWorn = textLabelIn(cosCtl, T.Cos, "nothing worn")
+order(cosWornLbl, 3)
+
+local wornSection = section(T.Cos, "Worn items (click to remove)", true)
 local wornHost = Instance.new("Frame")
 wornHost.Name = "WornList"
 wornHost.BackgroundTransparency = 1
-wornHost.ZIndex = 6
-wornHost.LayoutOrder = 0
 wornHost.Size = UDim2.new(1, 0, 0, 0)
 wornHost.AutomaticSize = Enum.AutomaticSize.Y
 wornHost.Parent = rawContainer(wornSection)
 local wornLayout = Instance.new("UIListLayout")
-wornLayout.Padding = UDim.new(0, 6)
+wornLayout.Padding = UDim.new(0, 4)
 wornLayout.SortOrder = Enum.SortOrder.LayoutOrder
 wornLayout.Parent = wornHost
 
@@ -2573,8 +2545,8 @@ local function renderWorn()
     wornRows = {}
     for i, id in ipairs(ids) do
         local b = btnIn(wornHost, T.Cos, {
-            Text = "×  " .. wornName(id),
-            Size = UDim2.new(1, 0, 0, 28),
+            Text = "x  " .. wornName(id),
+            Size = UDim2.fromOffset(320, 24),
             LayoutOrder = i,
             Callback = function()
                 local ok, why = cosToggle(id)
@@ -2590,11 +2562,11 @@ local function renderWorn()
     end
 end
 
-local tagSection = section(T.Cos, "Custom Nameplate", true, 1)
-inputIn(tagSection, T.Cos, {
-    Label = "Display Name",
-    PlaceHolder = "Empty = real display name",
+local tagSection = section(T.Cos, "Your name (local)")
+local tagBox = inputIn(tagSection, T.Cos, {
+    PlaceHolder = "empty = real display name",
     Value = S.tagText,
+    Size = UDim2.fromOffset(280, 28),
     Callback = function(_, v)
         if BUILDING then return end
         S.tagText = tostring(v or "")
@@ -2602,35 +2574,36 @@ inputIn(tagSection, T.Cos, {
         S.refreshSoon()
     end,
 })
+pcall(function()
+    local lbl = tagBox and tagBox:FindFirstChild("Label")
+    if lbl then
+        lbl.Visible = false
+        lbl.Size = UDim2.new(0, 0, 0, 0)
+    end
+end)
 
-local cosGridSection = section(T.Cos, "Cosmetics Library", true, 2)
-local kindLabels, kindByLabel, kindLabelByKey = {}, {}, {}
-for _, k in ipairs(COS_KINDS) do
-    kindLabels[#kindLabels + 1] = k.label
-    kindByLabel[k.label] = k.key
-    kindLabelByKey[k.key] = k.label
-end
-local kindCombo = cosGridSection:Combo({
-    Label = "Category",
-    Items = kindLabels,
-    Selected = kindLabelByKey[S.cosKind] or kindLabels[1],
-    Callback = function(_, picked)
-        if BUILDING then return end
-        local key = kindByLabel[tostring(picked)]
-        if key and key ~= S.cosKind then
-            S.cosKind = key
+local kindRow = hbox(section(T.Cos, "Category"), 26, 6)
+local kindBtns = {}
+for i, k in ipairs(COS_KINDS) do
+    kindBtns[i] = btnIn(kindRow, T.Cos, {
+        Text = k.label,
+        Size = UDim2.fromOffset(100, 26),
+        LayoutOrder = i,
+        Callback = function()
+            S.cosKind = k.key
             S.cosList = nil
             S.cosPage = 1
             S.cosPendingRender = true
             S.refreshSoon()
-        end
-    end,
-})
+        end,
+    })
+end
 
-inputIn(cosGridSection, T.Cos, {
-    Label = "Search",
-    PlaceHolder = "Type cosmetic name...",
+local cosFilter = section(T.Cos, "Filter")
+local cosBox = inputIn(cosFilter, T.Cos, {
+    PlaceHolder = "search cosmetics",
     Value = "",
+    Size = UDim2.fromOffset(260, 28),
     Callback = function(_, v)
         if BUILDING then return end
         S.cosSearch = tostring(v or "")
@@ -2638,8 +2611,15 @@ inputIn(cosGridSection, T.Cos, {
         S.cosPendingRender = true
     end,
 })
-chk(cosGridSection, {
-    Label = "Owned items only",
+pcall(function()
+    local lbl = cosBox and cosBox:FindFirstChild("Label")
+    if lbl then
+        lbl.Visible = false
+        lbl.Size = UDim2.new(0, 0, 0, 0)
+    end
+end)
+chk(cosFilter, {
+    Label = "Owned only",
     Value = false,
     Callback = function(_, v)
         S.cosOwnedOnly = v
@@ -2648,9 +2628,11 @@ chk(cosGridSection, {
     end,
 })
 
-local cosPager = hbox(cosGridSection, 28, 6)
+local cosGridSection = section(T.Cos, "Cosmetics", true)
+local cosPager = hbox(cosGridSection, 26, 6)
 btnIn(cosPager, T.Cos, {
     Text = "< Prev",
+    Size = UDim2.fromOffset(70, 26),
     LayoutOrder = 1,
     Callback = function()
         if S.cosPage > 1 then S.cosPage = S.cosPage - 1 end
@@ -2658,29 +2640,28 @@ btnIn(cosPager, T.Cos, {
         S.refreshSoon()
     end,
 })
-local cosPageLbl, setCosPage = textLabelIn(cosPager, T.Cos, "1 / 1")
-order(cosPageLbl, 2)
 btnIn(cosPager, T.Cos, {
     Text = "Next >",
-    LayoutOrder = 3,
+    Size = UDim2.fromOffset(70, 26),
+    LayoutOrder = 2,
     Callback = function()
         S.cosPage = S.cosPage + 1
         S.cosPendingRender = true
         S.refreshSoon()
     end,
 })
+local cosPageLbl, setCosPage = textLabelIn(cosPager, T.Cos, "page 1")
+order(cosPageLbl, 3)
 
 local cosHost = Instance.new("Frame")
 cosHost.Name = "CosmeticGrid"
 cosHost.BackgroundTransparency = 1
-cosHost.ZIndex = 6
-cosHost.LayoutOrder = 0
 cosHost.Size = UDim2.new(1, 0, 0, 0)
 cosHost.AutomaticSize = Enum.AutomaticSize.Y
 cosHost.Parent = rawContainer(cosGridSection)
 
 local cosGrid = Instance.new("UIGridLayout")
-cosGrid.CellSize = UDim2.new(0.5, -4, 0, 28)
+cosGrid.CellSize = UDim2.fromOffset(150, 26)
 cosGrid.CellPadding = UDim2.fromOffset(6, 6)
 cosGrid.SortOrder = Enum.SortOrder.LayoutOrder
 cosGrid.Parent = cosHost
@@ -2739,17 +2720,19 @@ local function renderCosGrid()
             cosRendered[#cosRendered + 1] = b
         end
     end
-    setCosPage(string.format("%d / %d  (%d)", S.cosPage, pages, total))
+    setCosPage(string.format("page %d / %d   %d items", S.cosPage, pages, total))
     S.cosPendingRender = false
 end
 
--- ── TAB 4: INVENTORY (Col 1: Status, Owned List, Equipped Slots | Col 2: How It Works) ──
-local _, setInvStatus, setInvStatus2 = makeStatusCard(T.Inv, "Inventory Status", 1)
+T.Inv:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Inventory (local)" })
+local _, setInvStatus = textLabel(T.Inv, "reading inventory...")
+local _, setInvStatus2 = textLabel(T.Inv, "-")
 
-local invOwnedSec = section(T.Inv, "Owned List Unlocker", true, 1)
-local invUnlockBtn = btn(invOwnedSec, {
-    Text = "Unlock All Items (Local)",
-    Primary = true,
+local invCtl = hbox(section(T.Inv, "Owned list"), 26, 6)
+local invUnlockBtn = btnIn(invCtl, T.Inv, {
+    Text = "Unlock all",
+    Size = UDim2.fromOffset(110, 26),
+    LayoutOrder = 1,
     Callback = function()
         local ok, why = invUnlockAll()
         if ok then say(why) else say(why, "warn") end
@@ -2760,8 +2743,10 @@ local invUnlockBtn = btn(invOwnedSec, {
         S.refreshSoon()
     end,
 })
-btn(invOwnedSec, {
-    Text = "Restore Real Inventory",
+btnIn(invCtl, T.Inv, {
+    Text = "Restore real",
+    Size = UDim2.fromOffset(110, 26),
+    LayoutOrder = 2,
     Callback = function()
         local ok, why = invRestore()
         if ok then say(why) else say(why, "warn") end
@@ -2772,11 +2757,15 @@ btn(invOwnedSec, {
         S.refreshSoon()
     end,
 })
-local _, setInvCount = textLabel(invOwnedSec, "0 ids")
+local invCountLbl, setInvCount = textLabelIn(invCtl, T.Inv, "0 ids")
+order(invCountLbl, 3)
 
-local invHint = section(T.Inv, "Equipped Slots (Local)", true, 1)
-btn(invHint, {
-    Text = "Restore Equipped Slots & Skins",
+local invHint = section(T.Inv, "Equipped slots (local)")
+local eqCtl = hbox(invHint, 26, 6)
+btnIn(eqCtl, T.Inv, {
+    Text = "Restore slots",
+    Size = UDim2.fromOffset(110, 26),
+    LayoutOrder = 1,
     Callback = function()
         local ok, why = equipRestore()
         local n = skinRestore()
@@ -2788,14 +2777,15 @@ btn(invHint, {
         S.refreshSoon()
     end,
 })
-local _, setEqStatus = textLabel(invHint, "-")
+local eqStatusLbl, setEqStatus = textLabelIn(eqCtl, T.Inv, "-")
+order(eqStatusLbl, 2)
 chk(invHint, {
     Label = "Wearing a cosmetic also sets its game slot",
     Value = S.cosSetSlot,
     Callback = function(_, v) S.cosSetSlot = v end,
 })
 
-local invHint2 = section(T.Inv, "How It Works", true, 2)
+local invHint2 = section(T.Inv, "How it works", true)
 textLabel(invHint2, table.concat({
     "The owned list is one bit per registry id in the Inventory store,",
     "and every menu in the game reads that same bitfield: the picker,",
@@ -3631,7 +3621,7 @@ tab:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Visuals & ESP" })
 local _, setVisStatus = textLabel(tab, "all visuals off")
 local _, setVisStatus2 = textLabel(tab, "fullbright off   no fog off   fov default")
 
-local vEsp = section(tab, "ESP", true, 1)
+local vEsp = section(tab, "ESP", true)
 local _, chkBot = chk(vEsp, {
     Label = "Nextbot ESP (name + distance)",
     Value = VIS.espNextbots,
@@ -3694,7 +3684,7 @@ chk(vEsp, {
     Callback = function(_, v) VIS.espDistance = v and true or false end,
 })
 
-local vAlert = section(tab, "Danger Alert", true, 2)
+local vAlert = section(tab, "Danger alert", true)
 local _, chkDanger = chk(vAlert, {
     Label = "Nearest Nextbot warning banner",
     Value = VIS.dangerAlert,
@@ -3713,7 +3703,7 @@ sld(vAlert, {
     Callback = function(_, v) VIS.dangerRange = math.floor(v + 0.5) end,
 })
 
-local vLight = section(tab, "Lighting & Camera", true, 2)
+local vLight = section(tab, "Lighting & Camera", true)
 local _, chkFb = chk(vLight, {
     Label = "Fullbright",
     Value = VIS.fullbright,
@@ -3803,7 +3793,7 @@ S.visSyncShake = visSyncShake
 local visFrame = rawContainer(tab)
 local visSeen = {}
 local function refreshVis(force)
-    if not force and typeof(visFrame) == "Instance" and not visFrame.Visible then return end
+    if not force and visFrame and not visFrame.Visible then return end
     local l1
     if not visAnyEsp() then
         l1 = "esp off   enable a toggle below"
@@ -3848,7 +3838,7 @@ end
 T.Auto:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Automation" })
 local _, setAutoStatus = textLabel(T.Auto, "-")
 
-local a1 = section(T.Auto, "Idle Emote", true, 1)
+local a1 = section(T.Auto, "Idle emote")
 chk(a1, {
     Label = "Play a random emote while standing still",
     Value = S.autoIdle,
@@ -3895,7 +3885,7 @@ btnIn(erow, T.Auto, {
 })
 local _, setAutoCount = textLabel(a1, "-")
 
-local a2 = section(T.Auto, "Ragdoll", true, 2)
+local a2 = section(T.Auto, "Ragdoll")
 chk(a2, {
     Label = "Clear the ragdoll flag before playing",
     Value = S.autoFixRag,
@@ -3912,7 +3902,7 @@ btn(a2, {
     end,
 })
 
-local a3 = section(T.Auto, "Window", true, 2)
+local a3 = section(T.Auto, "Window")
 local _, setKey = textLabel(a3, "Ctrl+U  show / hide")
 btn(a3, {
     Text = "Reset layout",
@@ -4030,7 +4020,7 @@ do
             return true, "redeemed: " .. trimmed
         end
 
-        local aGame = section(tab, "Gameplay & Survival", true, 1)
+        local aGame = section(tab, "Gameplay & Survival", true)
         local _, setGameStatus = textLabel(aGame, "revive off   auto vote off")
         local _, chkRevive = chk(aGame, {
             Label = "Auto Revive nearby downed teammates (within 10 studs)",
@@ -4093,7 +4083,7 @@ do
             end,
         })
 
-        local aRew = section(tab, "Rewards & Codes", true, 1)
+        local aRew = section(tab, "Rewards & Codes", true)
         local _, setRewStatus = textLabel(aRew, "daily login & promo codes")
         btn(aRew, {
             Text = "Claim Daily Login",
@@ -4126,7 +4116,7 @@ do
             end,
         })
 
-        local aCfg = section(tab, "Config (nsmw_evade.json)", true, 2)
+        local aCfg = section(tab, "Config (nsmw_evade.json)", true)
         local _, setCfgStatus = textLabel(aCfg, (type(writefile) == "function") and "ready" or "file api unavailable")
 
         local function saveConfig()
@@ -4358,7 +4348,7 @@ do
                 "Client", "Movement", "MoveStats", "BaseStats"))
         end
 
-        local mvLive = section(tab, "Live Telemetry", true, 1)
+        local mvLive = section(tab, "Live", true)
         local _, setMvLive = textLabel(mvLive, "waiting for a round")
         local _, setMvBase = textLabel(mvLive, "-")
         local mvCtl = hbox(mvLive, 26, 6)
@@ -4789,7 +4779,7 @@ do
             end
         end)
 
-        local edashBox = section(tab, "E-Dash Macro", true, 1)
+        local edashBox = section(tab, "E-Dash Macro (Momentum + Emote Cancel)", true)
         local MC_CHK = {} :: { [string]: any }
         local _, edashW = chk(edashBox, {
             Label = "Enable E-Dash hotkey (redirects momentum to camera)",
@@ -4846,7 +4836,7 @@ do
             Callback = function(_, v) MC.edashPower = math.floor(v + 0.5) end,
         })
 
-        local macroBox = section(tab, "Traversal Macros", true, 2)
+        local macroBox = section(tab, "Traversal macros (off by default)", true)
         local _, setMacroStatus = textLabel(macroBox, "-")
         local _, setMacroStat = textLabel(macroBox, "-")
 
@@ -4963,7 +4953,7 @@ do
             end,
         })
 
-        local msBox = section(tab, "Movement Stats (MoveStats)", true, 1)
+        local msBox = section(tab, "Movement stats tuning (MoveStats)", true)
         local _, chkNativeBhop = chk(msBox, {
             Label = "Native Frictionless Bhop (BhopEnabled)",
             Value = MS.bhopNative,
@@ -5084,7 +5074,7 @@ do
         end
 
         local function refreshMove(force)
-            if not force and typeof(mvFrame) == "Instance" and not mvFrame.Visible then return end
+            if not force and mvFrame and not mvFrame.Visible then return end
             mvModules()
             local base = MV.base
             local lc = localChar()
@@ -5244,11 +5234,17 @@ local function refreshSlots()
             local name = id and (byId[id] and byId[id].name or tostring(id)) or "empty"
             local text = tostring(i) .. " · " .. name
             pcall(function() b.Text = text end)
-            setBtnActive(b, S.assignSlot == i)
+            local active = S.assignSlot == i
+            pcall(function()
+                b.TextColor3 = active and Color3.fromRGB(140, 240, 170) or Color3.fromRGB(235, 235, 235)
+            end)
         end
     end
     if UI.playModeBtn then
-        setBtnActive(UI.playModeBtn, S.assignSlot == 0)
+        local active = S.assignSlot == 0
+        pcall(function()
+            UI.playModeBtn.TextColor3 = active and Color3.fromRGB(140, 240, 170) or Color3.fromRGB(235, 235, 235)
+        end)
     end
     if S.assignSlot > 0 then
         setSlotHint("click an emote to write slot " .. tostring(S.assignSlot))
@@ -5300,8 +5296,14 @@ local function refreshCos()
         #list,
         S.cosError ~= "" and ("last error: " .. S.cosError) or "click an item to wear it"
     ))
-    if kindCombo and kindLabelByKey[S.cosKind] and kindCombo:GetValue() ~= kindLabelByKey[S.cosKind] then
-        pcall(function() kindCombo:SetValue(kindLabelByKey[S.cosKind], false) end)
+    for i, k in ipairs(COS_KINDS) do
+        local b = kindBtns[i]
+        if b then
+            pcall(function()
+                b.TextColor3 = (S.cosKind == k.key)
+                    and Color3.fromRGB(140, 240, 170) or Color3.fromRGB(235, 235, 235)
+            end)
+        end
     end
     renderWorn()
 end
@@ -5329,8 +5331,18 @@ local function refreshCarry()
         charId,
         S.carryError ~= "" and ("last error: " .. S.carryError) or "click a carry to play it"
     ))
-    if carryCarrierBtn then setBtnActive(carryCarrierBtn, S.carryMode == "carry") end
-    if carryCarriedBtn then setBtnActive(carryCarriedBtn, S.carryMode == "carried") end
+    if carryCarrierBtn then
+        pcall(function()
+            carryCarrierBtn.TextColor3 = (S.carryMode == "carry")
+                and Color3.fromRGB(140, 240, 170) or Color3.fromRGB(235, 235, 235)
+        end)
+    end
+    if carryCarriedBtn then
+        pcall(function()
+            carryCarriedBtn.TextColor3 = (S.carryMode == "carried")
+                and Color3.fromRGB(140, 240, 170) or Color3.fromRGB(235, 235, 235)
+        end)
+    end
 end
 
 local function refreshInv()
@@ -5432,7 +5444,7 @@ do
     local seen = {}
     for _, tab in pairs(T) do
         local box = containerOf(tab)
-        if typeof(box) == "Instance" and not seen[box] then
+        if box and not seen[box] then
             seen[box] = true
             local i = 0
             for _, ch in ipairs(box:GetChildren()) do

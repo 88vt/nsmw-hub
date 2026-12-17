@@ -1272,7 +1272,21 @@ local function loadConfig()
     return true, "loaded"
 end
 
--- ── UI Bootstrap (NSMW Starlight Shell) ──────────────────────────────────────
+-- ── UI Bootstrap (NSMW Shell + Depthso ImGui) ─────────────────────────────────
+
+local ImGui = G.ImGui
+if type(ImGui) ~= "table" then
+    local okI, body = pcall(function()
+        return game:HttpGet("https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua")
+    end)
+    if okI and type(body) == "string" then
+        local fn = loadstring(body, "=imgui")
+        if fn then
+            local okM, mod = pcall(fn)
+            if okM and type(mod) == "table" then ImGui = mod end
+        end
+    end
+end
 
 local UI = G.NSMW_UI
 if type(UI) ~= "table" then
@@ -1289,11 +1303,18 @@ if type(UI) ~= "table" then
 end
 
 local Window = nil
-if type(UI) == "table" then
+if type(ImGui) == "table" and type(UI) == "table" then
+    G.ImGui = ImGui
     G.NSMW_UI = UI
+    pcall(function()
+        local pg = LP:FindFirstChildOfClass("PlayerGui")
+        if pg and ImGui.ScreenGui and ImGui.ScreenGui.Parent ~= pg then
+            ImGui.ScreenGui.Parent = pg
+        end
+    end)
 
     local Layout
-    Window, Layout = UI.window(nil, {
+    Window, Layout = UI.window(ImGui, {
         game = "Universal · LARP",
         width = 650,
         height = 550,

@@ -2157,6 +2157,37 @@ function S.setMode(modeId)
     return false, "mode stayed " .. tostring(Controller.currentMode)
 end
 
+local ImGuiURL = "https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua"
+local ImGuiURLFallback = "https://github.com/RiseBlox/Depthso-Roblox-ImGui/raw/main/ImGui.lua"
+
+local function fetchImGui()
+    local lastErr = "no attempt"
+    for _, url in ipairs({ ImGuiURL, ImGuiURLFallback }) do
+        local ok, body = pcall(function() return game:HttpGet(url) end)
+        if ok and type(body) == "string" and #body > 2000 then
+            local chunk, err = loadstring(body)
+            if chunk then
+                local ok2, lib = pcall(chunk)
+                if ok2 and type(lib) == "table" then return lib end
+                lastErr = "chunk failed: " .. tostring(lib)
+            else
+                lastErr = "loadstring: " .. tostring(err) .. " (got " .. #body .. " bytes)"
+            end
+        else
+            lastErr = "HttpGet failed: " .. tostring(body)
+        end
+    end
+    return nil, lastErr
+end
+
+local ImGui, imguiErr = fetchImGui()
+if not ImGui then
+    warn("[nsmw] could not load the ImGui library — " .. tostring(imguiErr))
+    warn("[nsmw] the hub logic is already installed; only the window is missing.")
+    return "NSMW: ImGui unavailable (see console)"
+end
+G.ImGui = ImGui
+
 local UI = G.NSMW_UI
 if type(UI) ~= "table" then
     local okBody, uiBody = pcall(function()
@@ -2174,11 +2205,16 @@ if type(UI) ~= "table" then
     return "NSMW: ui/init.luau unavailable (load through loader.luau)"
 end
 G.NSMW_UI = UI
-local ImGui = G.ImGui
 
 if S.mainWindow then pcall(function() S.mainWindow:Remove() end) end
 if S.hudWindow then pcall(function() S.hudWindow:Remove() end) end
 if G.Window and G.Window ~= S.mainWindow then pcall(function() G.Window:Remove() end) end
+for k in pairs(ImGui.Windows or {}) do ImGui.Windows[k] = nil end
+pcall(function()
+    local pg = LP:FindFirstChild("PlayerGui")
+    local old = pg and pg:FindFirstChild("DepsoImGui")
+    if old and old ~= ImGui.ScreenGui then old:Destroy() end
+end)
 
 local BUILDING = true
 
@@ -2196,7 +2232,7 @@ S.notify = function(text, kind)
     if S.flashHud then pcall(S.flashHud, kind) end
 end
 
-local Window, Layout = UI.window(nil, {
+local Window, Layout = UI.window(ImGui, {
     game = "Dance Now!",
     width = 680,
     height = 560,
