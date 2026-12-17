@@ -828,7 +828,8 @@ local function settlePending(now, nextBall, reason)
 
     local isClashMode = (reason == "clash" or reason == "panic" or reason == "autospam")
     if pending.ball == nextBall then
-        local minGap = isClashMode and 0.016 or C.shield
+        -- Wait for sig-retarget (which clears pending at 0ms on deflect); never double-tap an in-flight parry
+        local minGap = isClashMode and math.max(0.18, latency * 1.8 + 0.06) or C.shield
         if now - pending.t <= minGap then return false end
     end
     local reached = pending.minD <= pending.range + C.contactMargin
@@ -903,12 +904,9 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
 
             life = math.clamp(d0 / math.max(40, b.AssemblyLinearVelocity.Magnitude) + 0.30, 0.45, 1.5) }
         if st then
-            local bv = b.AssemblyLinearVelocity
             st.handled = true
             st.handledAt = now
-            st.handledSpeed = bv.Magnitude
-            st.handledVel = bv
-            st.handledFrom = b:GetAttribute("from")
+            st.handledD = d0
         end
         lastPressInfo = string.format("%s d0=%.0f v=%.0f", reason, d0, b.AssemblyLinearVelocity.Magnitude)
         L(string.format("PRESS[%s] d=%.0f ttr=%.2f |v|=%.0f from=%s", reason, d0, ttr or 0, b.AssemblyLinearVelocity.Magnitude, tostring(b:GetAttribute("from"))))
@@ -1122,7 +1120,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                     st.handled = false
                 end
 
-                if st.handled and d > C.rearmDist then
+                if st.handled and (not isTgt or (st.handledD and d > st.handledD + C.rearmDist)) then
                     st.handled = false
                 end
 
@@ -1130,26 +1128,11 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                     and not (pending and pending.ball == b) then
                     st.handled = false
                 end
-                -- Sub-tick bounce detection: if target went me -> enemy -> me within a single server snapshot,
-                -- speed jumps or velocity flips sharply; ONLY then clear handled (never double-tap in-flight packets!).
-                if isTgt and st.handled and st.handledAt then
-                    local dtH = now - st.handledAt
-                    if dtH >= 0.024 and d <= 14 and enemyNear <= 14 then
-                        local vMag = v.Magnitude
-                        local speedJump = st.handledSpeed and (vMag >= st.handledSpeed + 4)
-                        local dirFlip = st.handledVel and st.handledVel.Magnitude > 5 and vMag > 5
-                            and (st.handledVel.Unit:Dot(v.Unit) < 0.25)
-                        if speedJump or dirFlip then
-                            st.handled = false
-                            readyAt = now
-                            nextPressAt = now
-                            deflectBypassUntil = now + 1.5
-                        end
-                    end
-                    -- Fallback retry only after >1 full RTT if ball is STILL targeting us at lethal range
-                    if st.handled and dtH >= math.max(0.16, latency * 1.5 + 0.07) and d <= range + C.contactMargin then
-                        st.handled = false
-                    end
+                -- Emergency retry ONLY after >2 RTT if our parry packet was genuinely dropped and ball is still at lethal range
+                if isTgt and st.handled and st.handledAt
+                    and (now - st.handledAt >= math.max(0.28, latency * 2.2 + 0.12))
+                    and d <= range + C.contactMargin then
+                    st.handled = false
                 end
 
                 if d < 60 then
