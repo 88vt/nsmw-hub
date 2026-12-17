@@ -38,9 +38,15 @@ local ScopeReach = safeReq(Shared, "ScopeReach")
 local EggsMod    = safeReq(Shared, "Eggs")
 local HerdMod    = safeReq(Shared, "Herd")
 local FormatMod  = safeReq(Shared, "Format")
+local PassMod    = safeReq(Shared, "ChristmasPass")
+local IndexMod   = safeReq(Shared, "AnimalIndex")
+local SleighFlow = safeReq(
+    Shared and Shared:FindFirstChild("Events") and Shared.Events:FindFirstChild("SleighRun"),
+    "Flow"
+)
 
 local S = {
-    version = "snipeanimals-2.0",
+    version = "snipeanimals-2.1",
     gen = ((G.NSMW_SNIPE and G.NSMW_SNIPE.gen) or 0) + 1,
     dead = false,
     conns = {},
@@ -55,6 +61,9 @@ local S = {
     flyersHit = 0,
     boostClicks = 0,
     boostSeq = 0,
+    passClaimed = 0,
+    trailsClaimed = 0,
+    rareSniped = 0,
     clickedTaps = setmetatable({}, { __mode = "k" }),
     nextShotAt = 0,
     shotLock = {},
@@ -62,6 +71,8 @@ local S = {
         fullAutoFarm = false,
         cycleMode = true,
         autoAfkBoost = true,
+        rareInterrupt = true,
+        rareMinRank = 4, -- 3=Epic+, 4=Legendary+, 5=Mythic+
         snipeSecs = 25,
         trainSecs = 25,
         autoSnipe = false,
@@ -79,10 +90,15 @@ local S = {
         autoUpgFarm = false,
         autoUpgAfk = false,
         autoFrost = false,
+        autoChristmasPass = true,
+        autoClaimTrails = true,
+        autoSleighRun = false,
         espAnimals = false,
         espInRangeOnly = true,
         espRareOnly = false,
         skipCutscene = true,
+        hideOtherPets = false,
+        hideMyPets = false,
         noFog = false,
         fullbright = false,
         fovOn = false,
@@ -104,6 +120,11 @@ local S = {
     lastEquipAt = 0,
     lastUpgAt = 0,
     lastFrostAt = 0,
+    lastPassAt = 0,
+    lastEventAt = 0,
+    lastSleighAt = 0,
+    eventClaimedDone = false,
+    petVisOrig = nil,
     lastScopeSyncAt = 0,
     cyclePhase = "Snipe",
     cycleSwitchAt = 0,
@@ -535,6 +556,128 @@ local function redeemCode(raw)
     return ok, ok and tostring(res or ("sent " .. code)) or tostring(res)
 end
 
+local function claimChristmasPass()
+    local rem = Remotes and Remotes:FindFirstChild("ChristmasPass")
+    if not rem then return false, "ChristmasPass remote missing" end
+    local raw = LP:GetAttribute("ChristmasPass")
+    if type(raw) ~= "string" or raw == "" then return false, "no pass data" end
+    local okD, data = pcall(function() return HttpService:JSONDecode(raw) end)
+    if not okD or type(data) ~= "table" then return false, "invalid pass json" end
+
+    local count = 0
+    local function claimSlots(slots, mode)
+        if type(slots) ~= "table" then return end
+        for i, sl in ipairs(slots) do
+            if type(sl) == "table" and not sl.Claimed and (tonumber(sl.Got) or 0) >= (tonumber(sl.Goal) or 1) then
+                pcall(function() rem:FireServer(mode, i) end)
+                count = count + 1
+            end
+        end
+    end
+    claimSlots(data.Slots, "Quest")
+    if type(data.Daily) == "table" then claimSlots(data.Daily.Slots, "Daily") end
+
+    if PassMod and type(PassMod.tier) == "function" then
+        local okT, maxTier = pcall(PassMod.tier, tonumber(data.XP) or 0)
+        maxTier = okT and tonumber(maxTier) or 0
+        local freeBits = type(data.Free) == "string" and data.Free or ""
+        local premBits = type(data.Premium) == "string" and data.Premium or ""
+        local hasPrem = type(PassMod.hasPremium) == "function" and select(2, pcall(PassMod.hasPremium, LP)) == true
+        for t = 1, maxTier do
+            if string.sub(freeBits, t, t) ~= "1" then
+                pcall(function() rem:FireServer("Tier", "Free", t) end)
+                count = count + 1
+            end
+            if hasPrem and string.sub(premBits, t, t) ~= "1" then
+                pcall(function() rem:FireServer("Tier", "Premium", t) end)
+                count = count + 1
+            end
+        end
+    end
+
+    if count > 0 then S.passClaimed = S.passClaimed + count end
+    return count > 0, count > 0 and ("claimed " .. tostring(count) .. " pass rewards") or "no pass rewards ready"
+end
+
+local function claimTrailsAndEvents()
+    local count = 0
+    local ctRem = Remotes and Remotes:FindFirstChild("ClaimTrail")
+    if ctRem and IndexMod and type(IndexMod.claimable) == "function" then
+        local okC, list = pcall(IndexMod.claimable, LP)
+        if okC and type(list) == "table" then
+            for stageName, canClaim in pairs(list) do
+                if canClaim then
+                    pcall(function() ctRem:FireServer(stageName) end)
+                    count = count + 1
+                    S.trailsClaimed = S.trailsClaimed + 1
+                end
+            end
+        end
+    end
+    if not S.eventClaimedDone and LP:GetAttribute("EventRsvpReady") == true then
+        local evRem = Remotes and Remotes:FindFirstChild("EventClaim")
+        if evRem and evRem:IsA("RemoteFunction") then
+            S.eventClaimedDone = true
+            local okE, res = pcall(function() return evRem:InvokeServer() end)
+            if okE and res then count = count + 1 end
+        end
+    end
+    return count > 0, count > 0 and ("claimed " .. tostring(count) .. " trail/event rewards") or "nothing to claim"
+end
+
+local function claimOfflineEarnings()
+    local rem = Remotes and Remotes:FindFirstChild("OfflineEarnings")
+    if not rem then return false, "OfflineEarnings missing" end
+    pcall(function() rem:FireServer("claim") end)
+    return true, "offline earnings claim sent"
+end
+
+local function tryJoinSleighRun()
+    local rem = Remotes and Remotes:FindFirstChild("SleighRunJoin")
+    if not (rem and rem:IsA("RemoteFunction")) then return false, "SleighRunJoin missing" end
+    if SleighFlow and type(SleighFlow.state) == "function" then
+        local okS, st = pcall(SleighFlow.state)
+        local now = workspace:GetServerTimeNow()
+        if okS and type(st) == "table" and type(st.At) == "number" and type(st.End) == "number" then
+            if now >= st.At and now < st.End and S.lastSleighAt ~= st.At then
+                S.lastSleighAt = st.At
+                local okJ, res = pcall(function() return rem:InvokeServer() end)
+                return okJ and res ~= false, okJ and ("Sleigh Run: " .. tostring(res or "joined")) or tostring(res)
+            end
+            return false, "Sleigh Run portal closed"
+        end
+    end
+    return false, "Sleigh Run state unavailable"
+end
+
+local function getDiceSummary()
+    local g = tonumber(LP:GetAttribute("OwnedGoldDice")) or 0
+    local r = tonumber(LP:GetAttribute("OwnedRainbowDice")) or 0
+    local v = tonumber(LP:GetAttribute("OwnedVoidDice")) or 0
+    local x = tonumber(LP:GetAttribute("OwnedGlitchDice")) or 0
+    return string.format("G:%d R:%d V:%d X:%d", g, r, v, x)
+end
+
+local function applyPetVisibility()
+    local rem = Remotes and Remotes:FindFirstChild("SetPetVisibility")
+    if not S.petVisOrig then
+        S.petVisOrig = {
+            ShowOtherPets = LP:GetAttribute("ShowOtherPets") ~= false,
+            ShowMyPets = LP:GetAttribute("ShowMyPets") ~= false,
+        }
+    end
+    local wantOther = not S.cfg.hideOtherPets
+    local wantMy = not S.cfg.hideMyPets
+    if (LP:GetAttribute("ShowOtherPets") ~= false) ~= wantOther then
+        pcall(function() LP:SetAttribute("ShowOtherPets", wantOther) end)
+        if rem then pcall(function() rem:FireServer("ShowOtherPets", wantOther) end) end
+    end
+    if (LP:GetAttribute("ShowMyPets") ~= false) ~= wantMy then
+        pcall(function() LP:SetAttribute("ShowMyPets", wantMy) end)
+        if rem then pcall(function() rem:FireServer("ShowMyPets", wantMy) end) end
+    end
+end
+
 -- ── Quick Teleports ───────────────────────────────────────────────────────────
 
 local function tpPos(pos, label)
@@ -564,6 +707,45 @@ local function tpFrostMachine()
     local fm = workspace:FindFirstChild("FrostWeatherMachine")
     local p = partOf(fm)
     return p and tpPos(p.Position, "Frost Machine") or false, "Frost Machine not found"
+end
+
+local function tryRareInterrupt()
+    if not (S.cfg.rareInterrupt and LP:GetAttribute("AfkTraining") == true) then return false end
+    if os.clock() < S.nextShotAt then return false end
+    local hv = workspace:FindFirstChild("HerdView")
+    if not hv then return false end
+    local bestM, bestRank, bestHid = nil, -1, nil
+    local now = os.clock()
+    local lockDur = (HerdMod and tonumber(HerdMod.KillLock)) or 4.0
+    for _, m in ipairs(hv:GetChildren()) do
+        local hid = m:GetAttribute("HerdId")
+        local p = partOf(m)
+        if hid ~= nil and p and canShootZ(p.Position.Z) then
+            local lockAt = S.shotLock[hid]
+            if not lockAt or (now - lockAt) >= lockDur then
+                local _, _, rank = animalMeta(m.Name)
+                if rank >= S.cfg.rareMinRank and rank > bestRank then
+                    bestRank, bestM, bestHid = rank, m, hid
+                end
+            end
+        end
+    end
+    if not bestM then return false end
+    local rem = Remotes and Remotes:FindFirstChild("HerdShoot")
+    if not rem then return false end
+    say("rare interrupt: sniping " .. bestM.Name .. " (rank " .. tostring(bestRank) .. ")")
+    tpShootingLine()
+    if S.cfg.autoMaxScope then syncMaxScope() end
+    task.wait(0.18)
+    S.shotSeq = S.shotSeq + 1
+    S.shotLock[bestHid] = os.clock()
+    pcall(function() rem:FireServer(bestHid, S.cfg.luckySnipe == true, S.shotSeq) end)
+    S.shotsFired = S.shotsFired + 1
+    S.rareSniped = S.rareSniped + 1
+    S.nextShotAt = math.max(S.nextShotAt, os.clock() + math.max(0.4, S.cfg.snipeInterval))
+    task.wait(0.35)
+    tpAfkStation()
+    return true
 end
 
 -- ── Animal ESP (No extra HUD clutter!) ───────────────────────────────────────
@@ -935,6 +1117,7 @@ if type(ImGui) == "table" and type(UI) == "table" then
                     S.cfg.autoMaxScope = true
                     S.cfg.autoGoLine = true
                     S.cfg.autoAfkBoost = true
+                    S.cfg.rareInterrupt = true
                     S.cfg.autoFlyers = true
                     S.cfg.autoEquipBest = true
                     S.cfg.autoSellAll = true
@@ -942,6 +1125,8 @@ if type(ImGui) == "table" and type(UI) == "table" then
                     S.cfg.autoUpgFarm = true
                     S.cfg.autoUpgAfk = true
                     S.cfg.autoFrost = true
+                    S.cfg.autoChristmasPass = true
+                    S.cfg.autoClaimTrails = true
                     S.cyclePhase = "Snipe"
                     S.cycleSwitchAt = os.clock() + S.cfg.snipeSecs
                     S.cfg.autoSnipe = true
@@ -967,6 +1152,14 @@ if type(ImGui) == "table" and type(UI) == "table" then
                 if v then scanExistingAfkTaps() end
             end,
         })
+        chk(s0, "rareInterrupt", {
+            Label = "Rare+ Sniper Interrupt (pause AFK Train -> snipe Rare+ -> return)",
+            Value = S.cfg.rareInterrupt,
+            Callback = function(v) S.cfg.rareInterrupt = v end,
+        })
+        sld(s0, { Label = "Interrupt Min Tier (3=Epic, 4=Leg, 5=Mythic)", Value = S.cfg.rareMinRank, MinValue = 3, MaxValue = 5, Format = "Tier %.0f+", Callback = function(v)
+            S.cfg.rareMinRank = math.floor(v + 0.5)
+        end })
         sld(s0, { Label = "Snipe phase (seconds)", Value = S.cfg.snipeSecs, MinValue = 10, MaxValue = 120, Format = "%.0fs", Callback = function(v)
             S.cfg.snipeSecs = math.floor(v + 0.5)
         end })
@@ -1025,11 +1218,19 @@ if type(ImGui) == "table" and type(UI) == "table" then
         btn(uRow, { Text = "Upgrade Farm", Callback = function() local _, m = tryUpgradeFarm(); setUpStatus(m) end })
         btn(uRow, { Text = "Upgrade AFK", Callback = function() local _, m = tryUpgradeAfk(); setUpStatus(m) end })
 
-        local s2 = sec(tab, "Events, Free Chest & Codes", true)
+        local s2 = sec(tab, "Pass, Events, Trails, Chest & Codes", true)
+        chk(s2, "autoChristmasPass", { Label = "Auto Claim Christmas Pass (Quests + Tiers)", Value = S.cfg.autoChristmasPass, Callback = function(v) S.cfg.autoChristmasPass = v end })
+        chk(s2, "autoClaimTrails", { Label = "Auto Claim Index Trails & Event Rewards", Value = S.cfg.autoClaimTrails, Callback = function(v) S.cfg.autoClaimTrails = v end })
         chk(s2, "autoFrost", { Label = "Auto Frost Weather Machine (Claim + Try)", Value = S.cfg.autoFrost, Callback = function(v) S.cfg.autoFrost = v end })
+        chk(s2, "autoSleighRun", { Label = "Auto Join Sleigh Run Event (when open)", Value = S.cfg.autoSleighRun, Callback = function(v) S.cfg.autoSleighRun = v end })
         local eRow = s2:Row()
-        btn(eRow, { Text = "Claim Free Chest", Callback = function() local _, m = claimFreeChest(); setUpStatus(m) end })
-        btn(eRow, { Text = "Frost Machine Now", Callback = function() local _, m = tryFrostMachine(); setUpStatus(m) end })
+        btn(eRow, { Text = "Claim Pass Now", Callback = function() local _, m = claimChristmasPass(); setUpStatus(m) end })
+        btn(eRow, { Text = "Claim Trails/Event", Callback = function() local _, m = claimTrailsAndEvents(); setUpStatus(m) end })
+        btn(eRow, { Text = "Offline Earnings", Callback = function() local _, m = claimOfflineEarnings(); setUpStatus(m) end })
+        local eRow2 = s2:Row()
+        btn(eRow2, { Text = "Claim Free Chest", Callback = function() local _, m = claimFreeChest(); setUpStatus(m) end })
+        btn(eRow2, { Text = "Frost Machine Now", Callback = function() local _, m = tryFrostMachine(); setUpStatus(m) end })
+        btn(eRow2, { Text = "Join Sleigh Run", Callback = function() local _, m = tryJoinSleighRun(); setUpStatus(m) end })
         local codeIn = ""
         s2:InputText({ Label = "Promo Code", PlaceHolder = "enter code...", Value = "", Callback = function(_, v) codeIn = tostring(v or "") end })
         btn(s2, { Text = "Redeem Code", Callback = function() local _, m = redeemCode(codeIn); setUpStatus(m) end })
@@ -1045,9 +1246,15 @@ if type(ImGui) == "table" and type(UI) == "table" then
         chk(s1, "espInRangeOnly", { Label = "Show In-Range Animals Only", Value = S.cfg.espInRangeOnly, Callback = function(v) S.cfg.espInRangeOnly = v end })
         chk(s1, "espRareOnly", { Label = "Show Rare+ Tiers Only", Value = S.cfg.espRareOnly, Callback = function(v) S.cfg.espRareOnly = v end })
 
-        local s2 = sec(tab, "Cutscene, Lighting, Camera & Movement", true)
+        local s2 = sec(tab, "Cutscene, FPS Boost, Lighting & Movement", true)
         chk(s2, "skipCutscene", { Label = "Skip Shot Cutscene (disable catch animation)", Value = S.cfg.skipCutscene, Callback = function(v)
             S.cfg.skipCutscene = v; applySkipCutscene()
+        end })
+        chk(s2, "hideOtherPets", { Label = "Hide Other Players' Pets (FPS Boost)", Value = S.cfg.hideOtherPets, Callback = function(v)
+            S.cfg.hideOtherPets = v; applyPetVisibility()
+        end })
+        chk(s2, "hideMyPets", { Label = "Hide My Pets (Max AFK FPS)", Value = S.cfg.hideMyPets, Callback = function(v)
+            S.cfg.hideMyPets = v; applyPetVisibility()
         end })
         chk(s2, "noFog", { Label = "No Fog (clear Stage Fog)", Value = S.cfg.noFog, Callback = function(v) S.cfg.noFog = v; applyLighting() end })
         chk(s2, "fullbright", { Label = "Fullbright", Value = S.cfg.fullbright, Callback = function(v) S.cfg.fullbright = v; applyLighting() end })
@@ -1168,6 +1375,7 @@ loop(function()
             end
             task.wait(0.10)
         else
+            if S.cfg.rareInterrupt then pcall(tryRareInterrupt) end
             task.wait(0.25)
         end
     end
@@ -1194,6 +1402,13 @@ loop(function()
         if S.cfg.autoFrost and (now - S.lastFrostAt) >= 5 then
             S.lastFrostAt = now; pcall(tryFrostMachine)
         end
+        if S.cfg.autoChristmasPass and (now - S.lastPassAt) >= 6 then
+            S.lastPassAt = now; pcall(claimChristmasPass)
+        end
+        if S.cfg.autoClaimTrails and (now - S.lastEventAt) >= 10 then
+            S.lastEventAt = now; pcall(claimTrailsAndEvents)
+        end
+        if S.cfg.autoSleighRun then pcall(tryJoinSleighRun) end
         if S.cfg.noFog or S.cfg.fullbright then pcall(applyLighting) end
         if S.cfg.fovOn then pcall(applyFov) end
 
@@ -1214,8 +1429,8 @@ loop(function()
             local farm = tonumber(LP:GetAttribute("FarmLevel")) or 1
             local afk = tonumber(LP:GetAttribute("AfkTargetLevel")) or 1
             setUpLive(string.format(
-                "Money: $%s (+$%s/s)   ·   Gun #%d   ·   Farm Lv.%d   ·   AFK Lv.%d",
-                fmtNum(money), fmtNum(inc), gun, farm, afk
+                "Money: $%s (+$%s/s) · Gun #%d · Farm %d · AFK %d · Pass +%d · Dice %s",
+                fmtNum(money), fmtNum(inc), gun, farm, afk, S.passClaimed, getDiceSummary()
             ))
         end
     end
@@ -1234,6 +1449,13 @@ S.unload = function()
     if S.dead then return end
     S.dead = true
     pcall(function() S.cfg.skipCutscene = false; applySkipCutscene() end)
+    pcall(function()
+        if S.petVisOrig then
+            S.cfg.hideOtherPets = not S.petVisOrig.ShowOtherPets
+            S.cfg.hideMyPets = not S.petVisOrig.ShowMyPets
+            applyPetVisibility()
+        end
+    end)
     pcall(espClearAll)
     pcall(function() S.cfg.noFog, S.cfg.fullbright = false, false; applyLighting() end)
     pcall(function() S.cfg.fovOn = false; applyFov() end)
@@ -1253,6 +1475,11 @@ S.api = {
     tryUpgradeFarm = tryUpgradeFarm,
     tryUpgradeAfk = tryUpgradeAfk,
     claimFreeChest = claimFreeChest,
+    claimChristmasPass = claimChristmasPass,
+    claimTrailsAndEvents = claimTrailsAndEvents,
+    claimOfflineEarnings = claimOfflineEarnings,
+    tryJoinSleighRun = tryJoinSleighRun,
+    tryRareInterrupt = tryRareInterrupt,
     tryFrostMachine = tryFrostMachine,
     redeemCode = redeemCode,
     tpMyFarm = tpMyFarm,
@@ -1266,6 +1493,7 @@ S.api = {
 
 pcall(loadConfig)
 pcall(applySkipCutscene)
+pcall(applyPetVisibility)
 pcall(watchAfkBoost)
-say("hub ready v2.0 (generation " .. tostring(MYGEN) .. ")")
+say("hub ready v2.1 (generation " .. tostring(MYGEN) .. ")")
 return { version = S.version, unload = S.unload }
