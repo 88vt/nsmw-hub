@@ -22,7 +22,7 @@ if G.NSMW_DEMONOLOGY and type(G.NSMW_DEMONOLOGY.unload) == "function" then
 end
 
 local S = {
-    version = "demonology-2.0",
+    version = "demonology-2.2",
     gen = ((G.NSMW_DEMONOLOGY and G.NSMW_DEMONOLOGY.gen) or 0) + 1,
     dead = false,
     conns = {},
@@ -52,6 +52,7 @@ local S = {
         infStamina = false,
         speedOn = false,
         speedVal = 16,
+        autoSpiritBox = false,
         antiAfk = true,
     },
     autoEv = {},
@@ -60,15 +61,13 @@ local S = {
     ghostDb = {},
     evNameById = {},
     eventsLog = {},
+    lastSpiritAskAt = 0,
+    spiritAskIdx = 0,
     espGui = nil,
     espHlFolder = nil,
     espEntries = {},
-    hudCard = nil,
-    hudBadge = nil,
-    hudTitle = nil,
-    hudMeta = nil,
-    hudEv = nil,
-    hudStroke = nil,
+    hud = nil,
+    hudCollapsed = false,
     tracerLine = nil,
     tracerConn = nil,
     fbOrig = nil,
@@ -127,6 +126,36 @@ local EV_LABELS = {
     [6] = "Handprints",
     [7] = "Laser",
     [8] = "Wither",
+}
+
+local GHOST_WIKI = {
+    Aswang       = "Permanently gains speed after every kill. TEST: drop Salt -> slows down when stepping in salt.",
+    Banshee      = "Breaks glass more often & has a distinct wail during hunts. TEST: listen for unique wail / check Broken Glass.",
+    Demon        = "Hunts at high energy & chains hunts back-to-back. TEST: Crosses are much more effective at stopping hunts.",
+    Doppelganger = "Mimics other ghosts' abilities & can fake Ghost Orb! TEST: if Orb is present with 0 matches, suspect Doppelganger.",
+    Draugr       = "Targets the hunter with the highest energy. TEST: Rock Salt only slows Draugr down (does not block it).",
+    Dullahan     = "Gains speed the longer it keeps line-of-sight on its target. TEST: take a photo -> appears headless in photos!",
+    Dybbuk       = "Can throw player corpses. TEST: play a Music Box -> gets stunned the first time it is played.",
+    Eidolon      = "Shows up in photos even while invisible! TEST: taking its photo immediately triggers a hunt.",
+    Entity       = "Can teleport itself & teleport items before throwing them. TEST: watch for sudden room teleports / item teleports.",
+    Ghoul        = "May get enraged & hunt if it hears talking/Spirit Box. TEST: cannot disable electronics or static cameras during hunts.",
+    Keres        = "Targets the lowest-energy hunter; loses speed after each kill. TEST: keep energy high & watch speed drop post-kill.",
+    Leviathan    = "Can flicker electronics & shut off lights OUTSIDE of hunts. TEST: watch for light/gear glitches when not hunting.",
+    Nightmare    = "Causes hallucinations & hunts much more often in the dark. TEST: keep lights ON to suppress hunts.",
+    Oni          = "Sprints fast during hunts & manifests much more often. TEST: watch for high hunt speed on HUD + frequent manifestations.",
+    Phantom      = "Blinks slower during hunts & moves faster while invisible. TEST: watch for slow blink intervals during a chase.",
+    Ravager      = "Throws multiple objects at once. TEST: every ability/throw leaves an EMF Level 5 reading.",
+    Revenant     = "Very short hunt cooldown, but rests after killing someone. TEST: time the short gap between consecutive hunts.",
+    Shadow       = "Barely alters temperature & is less active in lit rooms. TEST: turn lights ON -> activity drops noticeably.",
+    Siren        = "Slows players it sees during hunts & always answers in a female voice on Spirit Box with a distinct hum.",
+    Specter      = "Throws items frequently & never roams out of its Favorite Room except during hunts. TEST: CurrentRoom stays FavoriteRoom.",
+    Spirit       = "No documented strengths. TEST: can change the flame color of lit candles!",
+    Umbra        = "Makes ZERO footstep sounds during hunts! TEST: slows down drastically when moving through lit rooms.",
+    Vesper       = "Hunts solely by sound & can track through walls. TEST: stay silent to test if it loses track of you.",
+    Vex          = "Can walk straight through walls! TEST: completely invisible on LIDAR Scans.",
+    Wisp         = "Can walk through fire (Holy Oil) & always starts hunts from its Favorite Room. TEST: cannot blow out candles.",
+    Wraith       = "Rapidly drains hunter energy. TEST: refuses to step in lines of Salt (salt stays undisturbed).",
+    Wretch       = "Moves faster as average team energy drops. TEST: refuses to start a hunt near a lit flame/candle.",
 }
 
 local function loadGhostDatabase()
@@ -224,7 +253,7 @@ local function markAutoEvidence(id, reason)
     say("evidence detected: " .. (S.evNameById[id] or tostring(id)))
 end
 
--- Hook server events for real-time evidence detection (Wither, LIDAR)
+-- Hook server events for real-time evidence detection (Wither, Spirit Box)
 do
     local evs = ReplicatedStorage:FindFirstChild("Events")
     if evs then
@@ -232,6 +261,22 @@ do
         if wither and wither:IsA("RemoteEvent") then
             conn(wither.OnClientEvent:Connect(function()
                 if alive() then markAutoEvidence(8, "ObjectWithered") end
+            end))
+        end
+        local bubble = evs:FindFirstChild("CreateChatBubble")
+        if bubble and bubble:IsA("RemoteEvent") then
+            conn(bubble.OnClientEvent:Connect(function(target, msg)
+                if not alive() then return end
+                if typeof(target) == "Instance" then
+                    local cur = target
+                    while cur and cur ~= workspace do
+                        if cur:GetAttribute("ItemName") == "Spirit Box" then
+                            markAutoEvidence(2, "Spirit Box: " .. tostring(msg or "response"))
+                            return
+                        end
+                        cur = cur.Parent
+                    end
+                end
             end))
         end
     end
@@ -286,27 +331,42 @@ local function scanEvidence()
         end
     end
 
-    -- Check Flower Pot (Wither), EMF Reader (ReadingLevel), Spirit Book (Decal/PhotoRewardType)
+    -- Check Flower Pot (Wither), EMF Reader (ReadingLevel), Spirit Book (Decal), Spirit Box (GhostTalk LED)
+    -- Scan both placed items in workspace.Items AND held items on any player's Character
+    local function checkItemModel(m)
+        local nm = tostring(m:GetAttribute("ItemName") or "")
+        local prt = tostring(m:GetAttribute("PhotoRewardType") or "")
+        if nm == "Flower Pot" or prt == "WitheredFlowers" then
+            if prt == "WitheredFlowers" or m:GetAttribute("Disabled") == true then
+                markAutoEvidence(8, "Withered Flower Pot")
+            end
+        elseif nm == "EMF Reader" then
+            local lvl = tonumber(m:GetAttribute("ReadingLevel") or m:GetAttribute("EMFLevel") or m:GetAttribute("Reading")) or 0
+            if lvl >= 5 then markAutoEvidence(1, "EMF 5") end
+        elseif nm == "Spirit Book" then
+            local wrote = (m:GetAttribute("Written") == true) or (m:GetAttribute("HasWriting") == true) or (prt == "GhostWriting")
+            if not wrote then
+                for _, d in ipairs(m:GetDescendants()) do
+                    if d:IsA("Decal") and d.Texture ~= "" then wrote = true; break end
+                end
+            end
+            if wrote then markAutoEvidence(3, "Spirit Book") end
+        elseif nm == "Spirit Box" then
+            local gt = m:FindFirstChild("GhostTalk", true)
+            if gt and gt:IsA("BasePart") and gt.Material == Enum.Material.Neon then
+                markAutoEvidence(2, "Spirit Box GhostTalk")
+            end
+        end
+    end
+
     local wsItems = workspace:FindFirstChild("Items")
     if wsItems then
-        for _, m in ipairs(wsItems:GetChildren()) do
-            local nm = tostring(m:GetAttribute("ItemName") or "")
-            local prt = tostring(m:GetAttribute("PhotoRewardType") or "")
-            if nm == "Flower Pot" or prt == "WitheredFlowers" then
-                if prt == "WitheredFlowers" or m:GetAttribute("Disabled") == true then
-                    markAutoEvidence(8, "Withered Flower Pot")
-                end
-            elseif nm == "EMF Reader" then
-                local lvl = tonumber(m:GetAttribute("ReadingLevel") or m:GetAttribute("EMFLevel") or m:GetAttribute("Reading")) or 0
-                if lvl >= 5 then markAutoEvidence(1, "EMF 5") end
-            elseif nm == "Spirit Book" then
-                local wrote = (m:GetAttribute("Written") == true) or (m:GetAttribute("HasWriting") == true) or (prt == "GhostWriting")
-                if not wrote then
-                    for _, d in ipairs(m:GetDescendants()) do
-                        if d:IsA("Decal") and d.Texture ~= "" then wrote = true; break end
-                    end
-                end
-                if wrote then markAutoEvidence(3, "Spirit Book") end
+        for _, m in ipairs(wsItems:GetChildren()) do checkItemModel(m) end
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr.Character then
+            for _, m in ipairs(plr.Character:GetChildren()) do
+                if m:GetAttribute("ItemName") ~= nil then checkItemModel(m) end
             end
         end
     end
@@ -441,9 +501,356 @@ local function espClearAll()
     for k in pairs(S.espEntries) do espDropEntry(k) end
     if S.espGui then
         pcall(function() S.espGui:Destroy() end)
-        S.espGui, S.hudCard, S.hudBadge, S.hudTitle, S.hudMeta, S.hudEv, S.hudStroke = nil, nil, nil, nil, nil, nil, nil
+        S.espGui = nil
+        S.hud = nil
     end
     if S.espHlFolder then pcall(function() S.espHlFolder:Destroy() end); S.espHlFolder = nil end
+end
+
+local EV_SHORT = { "EMF", "BOX", "BOOK", "FREEZ", "ORB", "PRINT", "LASER", "WITHR" }
+
+local function makeGlassCapsule(parent, name, w, h, radius)
+    local wrap = Instance.new("Frame")
+    wrap.Name = name
+    wrap.Size = UDim2.fromOffset(w, h)
+    wrap.BackgroundTransparency = 1
+    wrap.Parent = parent
+
+    local shadow = Instance.new("Frame")
+    shadow.Size = UDim2.new(1, 4, 1, 5)
+    shadow.Position = UDim2.fromOffset(-2, 1)
+    shadow.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+    shadow.BackgroundTransparency = 0.72
+    shadow.BorderSizePixel = 0
+    shadow.ZIndex = 1
+    shadow.Parent = wrap
+    local shC = Instance.new("UICorner"); shC.CornerRadius = UDim.new(0, radius + 2); shC.Parent = shadow
+
+    local glass = Instance.new("Frame")
+    glass.Name = "Glass"
+    glass.Size = UDim2.fromScale(1, 1)
+    glass.BackgroundColor3 = Color3.fromRGB(24, 31, 46)
+    glass.BackgroundTransparency = 0.28
+    glass.BorderSizePixel = 0
+    glass.ClipsDescendants = true
+    glass.ZIndex = 2
+    glass.Parent = wrap
+    local gC = Instance.new("UICorner"); gC.CornerRadius = UDim.new(0, radius); gC.Parent = glass
+
+    local gGrad = Instance.new("UIGradient")
+    gGrad.Rotation = 135
+    gGrad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(58, 72, 102)),
+        ColorSequenceKeypoint.new(0.45, Color3.fromRGB(20, 26, 38)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(34, 44, 64)),
+    })
+    gGrad.Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0.20),
+        NumberSequenceKeypoint.new(0.5, 0.36),
+        NumberSequenceKeypoint.new(1, 0.24),
+    })
+    gGrad.Parent = glass
+
+    local rim = Instance.new("UIStroke")
+    rim.Thickness = 1.25
+    rim.Color = Color3.fromRGB(255, 255, 255)
+    rim.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    rim.Parent = glass
+    local rimGrad = Instance.new("UIGradient")
+    rimGrad.Rotation = 35
+    rimGrad.Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0.38),
+        NumberSequenceKeypoint.new(0.32, 0.86),
+        NumberSequenceKeypoint.new(0.68, 0.88),
+        NumberSequenceKeypoint.new(1, 0.48),
+    })
+    rimGrad.Parent = rim
+
+    -- Top curved specular lens shimmer (signature iOS Liquid Glass highlight)
+    local sheen = Instance.new("Frame")
+    sheen.Name = "Sheen"
+    sheen.Size = UDim2.new(0.76, 0, 0, 1)
+    sheen.Position = UDim2.new(0.12, 0, 0, 1)
+    sheen.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    sheen.BorderSizePixel = 0
+    sheen.ZIndex = 4
+    sheen.Parent = glass
+    local sGrad = Instance.new("UIGradient")
+    sGrad.Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 1),
+        NumberSequenceKeypoint.new(0.3, 0.32),
+        NumberSequenceKeypoint.new(0.7, 0.42),
+        NumberSequenceKeypoint.new(1, 1),
+    })
+    sGrad.Parent = sheen
+
+    return wrap, glass, rim
+end
+
+local function buildTacticalHud(sg)
+    local LEFT_W, RIGHT_W, H = 228, 336, 54
+    local root = Instance.new("Frame")
+    root.Name = "GhostDetectorHUD"
+    root.AnchorPoint = Vector2.new(0.5, 0)
+    root.Position = UDim2.new(0.5, 0, 0, 10)
+    root.Size = UDim2.fromOffset(S.hudCollapsed and LEFT_W or (LEFT_W + 8 + RIGHT_W), H)
+    root.BackgroundTransparency = 1
+    root.Visible = false
+    root.Parent = sg
+
+    local duoLayout = Instance.new("UIListLayout")
+    duoLayout.FillDirection = Enum.FillDirection.Horizontal
+    duoLayout.Padding = UDim.new(0, 8)
+    duoLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    duoLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    duoLayout.Parent = root
+
+    -- ── Left Capsule: Dynamic Ghost Status Island ──
+    local leftWrap, leftGlass = makeGlassCapsule(root, "StatusIsland", LEFT_W, H, 22)
+
+    local halo = Instance.new("Frame")
+    halo.Size = UDim2.fromOffset(16, 16)
+    halo.Position = UDim2.fromOffset(12, 9)
+    halo.BackgroundColor3 = COL_SAFE
+    halo.BackgroundTransparency = 0.76
+    halo.BorderSizePixel = 0
+    halo.ZIndex = 3
+    halo.Parent = leftGlass
+    local hC = Instance.new("UICorner"); hC.CornerRadius = UDim.new(1, 0); hC.Parent = halo
+
+    local dot = Instance.new("Frame")
+    dot.Size = UDim2.fromOffset(8, 8)
+    dot.Position = UDim2.new(0.5, -4, 0.5, -4)
+    dot.BackgroundColor3 = COL_SAFE
+    dot.BorderSizePixel = 0
+    dot.ZIndex = 4
+    dot.Parent = halo
+    local dC = Instance.new("UICorner"); dC.CornerRadius = UDim.new(1, 0); dC.Parent = dot
+
+    local stateLbl = Instance.new("TextLabel")
+    stateLbl.Size = UDim2.fromOffset(72, 18)
+    stateLbl.Position = UDim2.fromOffset(33, 8)
+    stateLbl.BackgroundTransparency = 1
+    stateLbl.Font = Enum.Font.GothamBlack
+    stateLbl.TextSize = 11
+    stateLbl.TextXAlignment = Enum.TextXAlignment.Left
+    stateLbl.TextColor3 = COL_SAFE
+    stateLbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+    stateLbl.TextStrokeTransparency = 0.8
+    stateLbl.Text = "SAFE"
+    stateLbl.ZIndex = 3
+    stateLbl.Parent = leftGlass
+
+    local distLbl = Instance.new("TextLabel")
+    distLbl.Size = UDim2.fromOffset(48, 18)
+    distLbl.Position = UDim2.new(1, -86, 0, 8)
+    distLbl.BackgroundTransparency = 1
+    distLbl.Font = Enum.Font.GothamBlack
+    distLbl.TextSize = 12
+    distLbl.TextXAlignment = Enum.TextXAlignment.Right
+    distLbl.TextColor3 = COL_SAFE
+    distLbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+    distLbl.TextStrokeTransparency = 0.8
+    distLbl.Text = "--"
+    distLbl.ZIndex = 3
+    distLbl.Parent = leftGlass
+
+    local miniBtn = Instance.new("TextButton")
+    miniBtn.Size = UDim2.fromOffset(22, 18)
+    miniBtn.Position = UDim2.new(1, -32, 0, 8)
+    miniBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    miniBtn.BackgroundTransparency = 0.88
+    miniBtn.BorderSizePixel = 0
+    miniBtn.AutoButtonColor = false
+    miniBtn.Font = Enum.Font.GothamBold
+    miniBtn.TextSize = 11
+    miniBtn.TextColor3 = Color3.fromRGB(226, 236, 255)
+    miniBtn.Text = S.hudCollapsed and "+" or "—"
+    miniBtn.ZIndex = 4
+    miniBtn.Parent = leftGlass
+    local mC = Instance.new("UICorner"); mC.CornerRadius = UDim.new(1, 0); mC.Parent = miniBtn
+
+    local roomLbl = Instance.new("TextLabel")
+    roomLbl.Size = UDim2.new(1, -96, 0, 16)
+    roomLbl.Position = UDim2.fromOffset(14, 29)
+    roomLbl.BackgroundTransparency = 1
+    roomLbl.Font = Enum.Font.GothamSemibold
+    roomLbl.TextSize = 11
+    roomLbl.TextXAlignment = Enum.TextXAlignment.Left
+    roomLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    roomLbl.TextColor3 = Color3.fromRGB(232, 240, 255)
+    roomLbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+    roomLbl.TextStrokeTransparency = 0.82
+    roomLbl.Text = "Waiting for Job Site..."
+    roomLbl.ZIndex = 3
+    roomLbl.Parent = leftGlass
+
+    local tempLbl = Instance.new("TextLabel")
+    tempLbl.Size = UDim2.fromOffset(52, 16)
+    tempLbl.Position = UDim2.new(1, -78, 0, 29)
+    tempLbl.BackgroundTransparency = 1
+    tempLbl.Font = Enum.Font.GothamBold
+    tempLbl.TextSize = 10
+    tempLbl.TextXAlignment = Enum.TextXAlignment.Right
+    tempLbl.TextColor3 = Color3.fromRGB(186, 204, 232)
+    tempLbl.Text = "--"
+    tempLbl.ZIndex = 3
+    tempLbl.Parent = leftGlass
+
+    local fuseDot = Instance.new("Frame")
+    fuseDot.Size = UDim2.fromOffset(7, 7)
+    fuseDot.Position = UDim2.new(1, -20, 0, 34)
+    fuseDot.BackgroundColor3 = COL_HUNT
+    fuseDot.BorderSizePixel = 0
+    fuseDot.ZIndex = 3
+    fuseDot.Parent = leftGlass
+    local fC = Instance.new("UICorner"); fC.CornerRadius = UDim.new(1, 0); fC.Parent = fuseDot
+
+    local proxTrack = Instance.new("Frame")
+    proxTrack.Size = UDim2.new(0.78, 0, 0, 2)
+    proxTrack.Position = UDim2.new(0.11, 0, 1, -4)
+    proxTrack.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    proxTrack.BackgroundTransparency = 0.88
+    proxTrack.BorderSizePixel = 0
+    proxTrack.ZIndex = 3
+    proxTrack.Parent = leftGlass
+    local ptC = Instance.new("UICorner"); ptC.CornerRadius = UDim.new(1, 0); ptC.Parent = proxTrack
+
+    local proxFill = Instance.new("Frame")
+    proxFill.Size = UDim2.new(0.08, 0, 1, 0)
+    proxFill.BackgroundColor3 = COL_SAFE
+    proxFill.BorderSizePixel = 0
+    proxFill.ZIndex = 4
+    proxFill.Parent = proxTrack
+    local pfC = Instance.new("UICorner"); pfC.CornerRadius = UDim.new(1, 0); pfC.Parent = proxFill
+
+    -- ── Right Capsule: Evidence Pills & Ghost Verdict Glass ──
+    local rightWrap, rightGlass = makeGlassCapsule(root, "EvidenceIsland", RIGHT_W, H, 22)
+    rightWrap.Visible = not S.hudCollapsed
+
+    local evRow = Instance.new("Frame")
+    evRow.Size = UDim2.new(1, -20, 0, 20)
+    evRow.Position = UDim2.fromOffset(10, 7)
+    evRow.BackgroundTransparency = 1
+    evRow.ZIndex = 3
+    evRow.Parent = rightGlass
+    local evLayout = Instance.new("UIListLayout")
+    evLayout.FillDirection = Enum.FillDirection.Horizontal
+    evLayout.Padding = UDim.new(0, 3)
+    evLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    evLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    evLayout.Parent = evRow
+
+    local evChips = {}
+    for id = 1, 8 do
+        local chip = Instance.new("TextButton")
+        chip.Size = UDim2.fromOffset(36, 18)
+        chip.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+        chip.BackgroundTransparency = 0.91
+        chip.BorderSizePixel = 0
+        chip.AutoButtonColor = false
+        chip.Font = Enum.Font.GothamBold
+        chip.TextSize = 8
+        chip.TextColor3 = Color3.fromRGB(162, 178, 206)
+        chip.Text = EV_SHORT[id]
+        chip.ZIndex = 4
+        chip.Parent = evRow
+        local chC = Instance.new("UICorner"); chC.CornerRadius = UDim.new(1, 0); chC.Parent = chip
+        local chS = Instance.new("UIStroke")
+        chS.Thickness = 1
+        chS.Color = Color3.fromRGB(255, 255, 255)
+        chS.Transparency = 0.86
+        chS.Parent = chip
+        chip.MouseButton1Click:Connect(function()
+            S.manualEv[id] = not S.manualEv[id]
+            computeMatchingGhosts()
+        end)
+        evChips[id] = { btn = chip, stroke = chS }
+    end
+
+    local vTag = Instance.new("TextLabel")
+    vTag.Size = UDim2.fromOffset(44, 16)
+    vTag.Position = UDim2.fromOffset(14, 30)
+    vTag.BackgroundTransparency = 1
+    vTag.Font = Enum.Font.GothamBlack
+    vTag.TextSize = 9
+    vTag.TextXAlignment = Enum.TextXAlignment.Left
+    vTag.TextColor3 = Color3.fromRGB(148, 168, 204)
+    vTag.Text = "GHOST"
+    vTag.ZIndex = 3
+    vTag.Parent = rightGlass
+
+    local verdictLbl = Instance.new("TextLabel")
+    verdictLbl.Size = UDim2.new(1, -152, 0, 16)
+    verdictLbl.Position = UDim2.fromOffset(58, 30)
+    verdictLbl.BackgroundTransparency = 1
+    verdictLbl.Font = Enum.Font.GothamBold
+    verdictLbl.TextSize = 11
+    verdictLbl.TextXAlignment = Enum.TextXAlignment.Left
+    verdictLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    verdictLbl.TextColor3 = Color3.fromRGB(234, 242, 255)
+    verdictLbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+    verdictLbl.TextStrokeTransparency = 0.82
+    verdictLbl.Text = "Scanning..."
+    verdictLbl.ZIndex = 3
+    verdictLbl.Parent = rightGlass
+
+    local vitalsLbl = Instance.new("TextLabel")
+    vitalsLbl.Size = UDim2.fromOffset(82, 16)
+    vitalsLbl.Position = UDim2.new(1, -94, 0, 30)
+    vitalsLbl.BackgroundTransparency = 1
+    vitalsLbl.Font = Enum.Font.GothamMedium
+    vitalsLbl.TextSize = 9
+    vitalsLbl.TextXAlignment = Enum.TextXAlignment.Right
+    vitalsLbl.TextColor3 = Color3.fromRGB(168, 186, 214)
+    vitalsLbl.Text = "E:100 S:100"
+    vitalsLbl.ZIndex = 3
+    vitalsLbl.Parent = rightGlass
+
+    -- Collapse Duo -> Single Dynamic Island pill
+    miniBtn.MouseButton1Click:Connect(function()
+        S.hudCollapsed = not S.hudCollapsed
+        rightWrap.Visible = not S.hudCollapsed
+        root.Size = UDim2.fromOffset(S.hudCollapsed and LEFT_W or (LEFT_W + 8 + RIGHT_W), H)
+        miniBtn.Text = S.hudCollapsed and "+" or "—"
+    end)
+
+    -- Drag either capsule to reposition the Duo anywhere
+    local dragging, dragStart, startPos = false, nil, nil
+    local function beginDrag(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            dragStart = inp.Position
+            startPos = root.Position
+        end
+    end
+    leftGlass.InputBegan:Connect(beginDrag)
+    rightGlass.InputBegan:Connect(beginDrag)
+    conn(UserInputService.InputChanged:Connect(function(inp)
+        if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement and dragStart and startPos then
+            local delta = inp.Position - dragStart
+            root.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end))
+    conn(UserInputService.InputEnded:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+    end))
+
+    return {
+        card = root,
+        halo = halo,
+        dot = dot,
+        stateLbl = stateLbl,
+        roomLbl = roomLbl,
+        distLbl = distLbl,
+        tempLbl = tempLbl,
+        fuseDot = fuseDot,
+        proxFill = proxFill,
+        chips = evChips,
+        vTag = vTag,
+        verdictLbl = verdictLbl,
+        vitalsLbl = vitalsLbl,
+    }
 end
 
 local function espEnsureGui()
@@ -457,88 +864,8 @@ local function espEnsureGui()
         sg.IgnoreGuiInset = true
         sg.DisplayOrder = 55
         sg.Parent = pg
-
-        -- Sleek Top-Center Ghost Detector Card (below Roblox topbar)
-        local card = Instance.new("Frame")
-        card.Name = "GhostDetectorHUD"
-        card.AnchorPoint = Vector2.new(0.5, 0)
-        card.Position = UDim2.new(0.5, 0, 0, 12)
-        card.Size = UDim2.fromOffset(470, 68)
-        card.BackgroundColor3 = Color3.fromRGB(14, 16, 22)
-        card.BackgroundTransparency = 0.16
-        card.BorderSizePixel = 0
-        card.Visible = false
-        card.Parent = sg
-        local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(0, 10); cc.Parent = card
-        local stroke = Instance.new("UIStroke")
-        stroke.Thickness = 1.4
-        stroke.Color = COL_SAFE
-        stroke.Transparency = 0.25
-        stroke.Parent = card
-
-        local pad = Instance.new("UIPadding")
-        pad.PaddingLeft = UDim.new(0, 12)
-        pad.PaddingRight = UDim.new(0, 12)
-        pad.PaddingTop = UDim.new(0, 7)
-        pad.PaddingBottom = UDim.new(0, 7)
-        pad.Parent = card
-
-        local badge = Instance.new("TextLabel")
-        badge.Name = "Badge"
-        badge.Size = UDim2.fromOffset(92, 18)
-        badge.Position = UDim2.fromOffset(0, 0)
-        badge.BackgroundColor3 = Color3.fromRGB(22, 46, 34)
-        badge.BorderSizePixel = 0
-        badge.Font = Enum.Font.GothamBlack
-        badge.TextSize = 11
-        badge.TextColor3 = COL_SAFE
-        badge.Text = "SAFE"
-        badge.Parent = card
-        local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 5); bc.Parent = badge
-
-        local title = Instance.new("TextLabel")
-        title.Name = "Title"
-        title.Size = UDim2.new(1, -100, 0, 18)
-        title.Position = UDim2.fromOffset(100, 0)
-        title.BackgroundTransparency = 1
-        title.Font = Enum.Font.GothamBold
-        title.TextSize = 13
-        title.TextXAlignment = Enum.TextXAlignment.Left
-        title.TextColor3 = Color3.fromRGB(240, 244, 252)
-        title.Text = "Ghost Detector"
-        title.Parent = card
-
-        local meta = Instance.new("TextLabel")
-        meta.Name = "Meta"
-        meta.Size = UDim2.new(1, 0, 0, 16)
-        meta.Position = UDim2.fromOffset(0, 21)
-        meta.BackgroundTransparency = 1
-        meta.Font = Enum.Font.GothamMedium
-        meta.TextSize = 12
-        meta.TextXAlignment = Enum.TextXAlignment.Left
-        meta.TextColor3 = Color3.fromRGB(185, 198, 218)
-        meta.Text = ""
-        meta.Parent = card
-
-        local ev = Instance.new("TextLabel")
-        ev.Name = "Evidence"
-        ev.Size = UDim2.new(1, 0, 0, 16)
-        ev.Position = UDim2.fromOffset(0, 39)
-        ev.BackgroundTransparency = 1
-        ev.Font = Enum.Font.GothamSemibold
-        ev.TextSize = 12
-        ev.TextXAlignment = Enum.TextXAlignment.Left
-        ev.TextColor3 = Color3.fromRGB(125, 225, 255)
-        ev.Text = ""
-        ev.Parent = card
-
         S.espGui = sg
-        S.hudCard = card
-        S.hudBadge = badge
-        S.hudTitle = title
-        S.hudMeta = meta
-        S.hudEv = ev
-        S.hudStroke = stroke
+        S.hud = buildTacticalHud(sg)
     end
     if not (S.espHlFolder and S.espHlFolder.Parent == workspace) then
         if S.espHlFolder then pcall(function() S.espHlFolder:Destroy() end) end
@@ -745,58 +1072,100 @@ local function stepEspAndHud()
         if not keep[k] or not k.Parent then espDropEntry(k) end
     end
 
-    -- Update Sleek Top Ghost Detector Card
-    if S.hudCard then
+    -- Update iOS Liquid Glass Duo HUD
+    local H = S.hud
+    if H and H.card then
         if cfg.hudOn then
-            local stateCol, badgeTxt, badgeBg
+            local stateCol, stateTxt
             if gVis then
-                stateCol, badgeTxt, badgeBg = COL_HUNT, "HUNTING", Color3.fromRGB(68, 16, 20)
+                stateCol, stateTxt = COL_HUNT, "HUNTING"
             elseif gDist < 22 then
-                stateCol, badgeTxt, badgeBg = COL_WARN, "NEARBY", Color3.fromRGB(62, 46, 14)
+                stateCol, stateTxt = COL_WARN, "NEARBY"
             else
-                stateCol, badgeTxt, badgeBg = COL_SAFE, "SAFE", Color3.fromRGB(18, 46, 32)
+                stateCol, stateTxt = COL_SAFE, "SAFE"
             end
-            S.hudStroke.Color = stateCol
-            S.hudBadge.Text = badgeTxt
-            S.hudBadge.TextColor3 = stateCol
-            S.hudBadge.BackgroundColor3 = badgeBg
+            H.halo.BackgroundColor3 = stateCol
+            H.dot.BackgroundColor3 = stateCol
+            H.stateLbl.Text = stateTxt
+            H.stateLbl.TextColor3 = stateCol
 
-            local model = g and tostring(g:GetAttribute("VisualModel") or "?") or "None"
-            local gender = g and tostring(g:GetAttribute("Gender") or "?") or "-"
-            local age = g and tostring(g:GetAttribute("Age") or "?") or "-"
-            local distStr = gDist < 9000 and (tostring(math.floor(gDist + 0.5)) .. "m") or "-"
-            S.hudTitle.Text = g
-                and string.format("%s (%s, %s)   ·   %s   ·   %.1f s/s", model, gender, age, distStr, S.ghostSpeed)
-                or "Waiting for Job Site..."
+            if g then
+                local rmTxt = (curRoom ~= "-" and curRoom ~= favRoom) and (favRoom .. " -> " .. curRoom) or favRoom
+                H.roomLbl.Text = rmTxt
+            else
+                H.roomLbl.Text = "Waiting for Job Site..."
+            end
+
+            H.distLbl.Text = gDist < 9000 and (tostring(math.floor(gDist + 0.5)) .. "m") or "--"
+            H.distLbl.TextColor3 = stateCol
+
+            local prox = gDist < 9000 and math.clamp(1 - (gDist / 45), 0.06, 1) or 0.06
+            H.proxFill.Size = UDim2.new(prox, 0, 1, 0)
+            H.proxFill.BackgroundColor3 = stateCol
+
+            if S.lowestTemp < 90 then
+                H.tempLbl.Text = string.format("%.1f°C", S.lowestTemp)
+                H.tempLbl.TextColor3 = S.lowestTemp < 0 and Color3.fromRGB(125, 240, 255) or Color3.fromRGB(196, 212, 238)
+            else
+                H.tempLbl.Text = "--"
+                H.tempLbl.TextColor3 = Color3.fromRGB(148, 166, 196)
+            end
+            H.fuseDot.BackgroundColor3 = fbOn and COL_SAFE or COL_HUNT
 
             local energy = math.floor(tonumber(LP:GetAttribute("Energy")) or 0)
             local stam = math.floor(tonumber(LP:GetAttribute("Stamina")) or 0)
-            local tempStr = S.lowestTemp < 90 and string.format("%.1f°C", S.lowestTemp) or "-"
-            S.hudMeta.Text = string.format(
-                "Room: %s  ·  Now: %s  ·  Low: %s  ·  Fuse: %s  ·  E:%d%% S:%d%%",
-                favRoom, curRoom, tempStr, fbOn and "ON" or "OFF", energy, stam
-            )
+            H.vitalsLbl.Text = string.format("E:%d%% · S:%d%%", energy, stam)
 
-            local evTags = {}
             for id = 1, 8 do
-                if S.autoEv[id] or S.manualEv[id] then evTags[#evTags + 1] = S.evNameById[id] end
+                local ch = H.chips[id]
+                local isAuto = S.autoEv[id] == true
+                local isMan = S.manualEv[id] == true
+                if isAuto then
+                    ch.btn.BackgroundColor3 = Color3.fromRGB(56, 189, 248)
+                    ch.btn.BackgroundTransparency = 0.66
+                    ch.btn.TextColor3 = Color3.fromRGB(224, 247, 255)
+                    ch.stroke.Color = Color3.fromRGB(125, 211, 252)
+                    ch.stroke.Transparency = 0.35
+                elseif isMan then
+                    ch.btn.BackgroundColor3 = Color3.fromRGB(245, 158, 11)
+                    ch.btn.BackgroundTransparency = 0.66
+                    ch.btn.TextColor3 = Color3.fromRGB(254, 243, 199)
+                    ch.stroke.Color = Color3.fromRGB(252, 211, 77)
+                    ch.stroke.Transparency = 0.35
+                else
+                    ch.btn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+                    ch.btn.BackgroundTransparency = 0.91
+                    ch.btn.TextColor3 = Color3.fromRGB(162, 178, 206)
+                    ch.stroke.Color = Color3.fromRGB(255, 255, 255)
+                    ch.stroke.Transparency = 0.86
+                end
             end
+
             local matches = S.lastMatches
-            local mStr
             if #matches == 1 then
-                mStr = ">> " .. matches[1]:upper() .. " <<"
+                H.vTag.Text = "MATCH"
+                H.vTag.TextColor3 = Color3.fromRGB(252, 211, 77)
+                H.verdictLbl.Text = string.upper(matches[1])
+                H.verdictLbl.TextColor3 = Color3.fromRGB(254, 240, 138)
             elseif #matches > 1 and #matches <= 4 then
-                mStr = table.concat(matches, ", ")
+                H.vTag.Text = string.format("TOP %d", #matches)
+                H.vTag.TextColor3 = Color3.fromRGB(148, 168, 204)
+                H.verdictLbl.Text = table.concat(matches, " · ")
+                H.verdictLbl.TextColor3 = Color3.fromRGB(234, 242, 255)
             elseif #matches > 4 then
-                mStr = string.format("%d possible", #matches)
+                H.vTag.Text = "GHOST"
+                H.vTag.TextColor3 = Color3.fromRGB(148, 168, 204)
+                H.verdictLbl.Text = string.format("%d possible", #matches)
+                H.verdictLbl.TextColor3 = Color3.fromRGB(196, 212, 238)
             else
-                mStr = "no match"
+                H.vTag.Text = "GHOST"
+                H.vTag.TextColor3 = COL_HUNT
+                H.verdictLbl.Text = "No match"
+                H.verdictLbl.TextColor3 = COL_HUNT
             end
-            local evPrefix = #evTags > 0 and table.concat(evTags, " + ") or "No evidence yet"
-            S.hudEv.Text = evPrefix .. "   |   " .. mStr
-            S.hudCard.Visible = true
+            H.card.Visible = true
         else
-            S.hudCard.Visible = false
+            H.card.Visible = false
         end
     end
 end
@@ -984,7 +1353,7 @@ if type(UI) ~= "table" then
 end
 
 local Window = nil
-local setIntel1, setIntel2, setEvAuto, setEvMatches, setLogLbl
+local setIntel1, setIntel2, setEvAuto, setEvMatches, setLogLbl, setWikiLive
 
 if type(ImGui) == "table" and type(UI) == "table" then
     G.ImGui = ImGui
@@ -1006,6 +1375,7 @@ if type(ImGui) == "table" and type(UI) == "table" then
 
     local T = {
         Intel   = Window:CreateTab({ Name = "Ghost Intel" }),
+        Wiki    = Window:CreateTab({ Name = "Wiki" }),
         Esp     = Window:CreateTab({ Name = "ESP & HUD" }),
         Visuals = Window:CreateTab({ Name = "Visuals" }),
         Move    = Window:CreateTab({ Name = "Move & TP" }),
@@ -1173,6 +1543,10 @@ if type(ImGui) == "table" and type(UI) == "table" then
         local _, setUStatus = lbl(tab, "ready")
 
         local s1 = sec(tab, "Quick Investigation Actions", true)
+        chk(s1, "autoSpiritBox", { Label = "Auto Ask Spirit Box (every 2.15s while holding, auto-stops on reply)", Value = S.cfg.autoSpiritBox, Callback = function(v)
+            S.cfg.autoSpiritBox = v
+            setUStatus(v and "Auto Spirit Box ON (hold Spirit Box)" or "Auto Spirit Box OFF")
+        end })
         local row1 = s1:Row()
         btn(row1, { Text = "Toggle FuseBox", Callback = function()
             local ev = ReplicatedStorage:FindFirstChild("Events")
@@ -1193,7 +1567,57 @@ if type(ImGui) == "table" and type(UI) == "table" then
         btn(cRow, { Text = "Unload Hub", Callback = function() if S.unload then S.unload() end end })
     end
 
+    local function formatGhostEntry(gName)
+        local evs = {}
+        for _, g in ipairs(S.ghostDb) do
+            if g.name == gName then
+                for _, eid in ipairs(g.evidence) do
+                    evs[#evs + 1] = S.evNameById[eid] or tostring(eid)
+                end
+                break
+            end
+        end
+        local evStr = #evs > 0 and table.concat(evs, " · ") or "?"
+        local tip = GHOST_WIKI[gName] or "No notes."
+        return string.format("[%s] (%s)\n  %s", gName, evStr, tip)
+    end
+
+    -- Tab: Wiki (Live Candidates + Searchable 27-Ghost Compendium)
+    local function buildWikiTab()
+        local tab = T.Wiki
+        tab:Separator({ Text = "NSMW  |  Demonology Ghost Wiki (27 Ghosts · Hard/Nightmare Guide)" })
+
+        local s1 = sec(tab, "Active Candidates (Auto-Filtered by Evidence)", true)
+        _, setWikiLive = lbl(s1, "Gather 1-2 evidences to narrow down candidate traits...")
+
+        local s2 = sec(tab, "Search Wiki (Name or Trait: salt, light, speed, photo, candle...)", true)
+        local _, setSearchRes = lbl(s2, "Type a ghost name or trait keyword (e.g. salt, light, speed, photo)...")
+        local function runSearch(q)
+            q = tostring(q or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+            local lines = {}
+            for _, g in ipairs(S.ghostDb) do
+                local entry = formatGhostEntry(g.name)
+                if q == "" or entry:lower():find(q, 1, true) then
+                    lines[#lines + 1] = entry
+                    if #lines >= 8 then break end
+                end
+            end
+            if #lines == 0 then
+                setSearchRes("No ghosts matching: " .. q)
+            else
+                setSearchRes(table.concat(lines, "\n\n"))
+            end
+        end
+        s2:InputText({ Label = "Search", PlaceHolder = "demon / salt / light / speed / photo...", Value = "", Callback = function(_, v) runSearch(v) end })
+        local qRow = s2:Row()
+        for _, kw in ipairs({ "salt", "light", "speed", "photo", "candle" }) do
+            btn(qRow, { Text = kw, Callback = function() runSearch(kw) end })
+        end
+        runSearch("")
+    end
+
     buildIntelTab()
+    buildWikiTab()
     buildEspTab()
     buildVisualsTab()
     buildMoveTab()
@@ -1217,6 +1641,7 @@ if type(ImGui) == "table" and type(UI) == "table" then
 
     UI.tabs(Window, {
         { name = "Ghost Intel", tab = T.Intel },
+        { name = "Wiki",        tab = T.Wiki },
         { name = "ESP & HUD",   tab = T.Esp },
         { name = "Visuals",     tab = T.Visuals },
         { name = "Move & TP",   tab = T.Move },
@@ -1262,9 +1687,38 @@ loop(function()
     end
 end)
 
+local SPIRIT_CATS = { "Location", "Aggression", "Age" }
+
+local function stepAutoSpiritBox()
+    if not S.cfg.autoSpiritBox or S.autoEv[2] then return end
+    local now = os.clock()
+    if (now - S.lastSpiritAskAt) < 2.15 then return end
+    local char = LP.Character
+    if not char then return end
+    local sb = nil
+    for _, m in ipairs(char:GetChildren()) do
+        if m:GetAttribute("ItemName") == "Spirit Box" then sb = m; break end
+    end
+    if not sb then return end
+    local evs = ReplicatedStorage:FindFirstChild("Events")
+    if not evs then return end
+    if sb:GetAttribute("Enabled") ~= true then
+        local tog = evs:FindFirstChild("ToggleItemState")
+        if tog then pcall(function() tog:FireServer(sb) end) end
+    end
+    local ask = evs:FindFirstChild("AskSpiritBoxFromUI")
+    if ask then
+        S.lastSpiritAskAt = now
+        S.spiritAskIdx = (S.spiritAskIdx % #SPIRIT_CATS) + 1
+        local cat = SPIRIT_CATS[S.spiritAskIdx]
+        pcall(function() ask:FireServer(cat, 1) end)
+    end
+end
+
 loop(function()
     while alive() do
         pcall(scanEvidence)
+        if S.cfg.autoSpiritBox then pcall(stepAutoSpiritBox) end
         local matches = computeMatchingGhosts()
         local g = getGhost()
         if setIntel1 then
@@ -1305,6 +1759,31 @@ loop(function()
             else
                 setEvMatches(string.format("Possible ghosts (%d): %s, +%d more",
                     #matches, table.concat({ matches[1], matches[2], matches[3], matches[4], matches[5] }, ", "), #matches - 5))
+            end
+        end
+        if setWikiLive then
+            if #matches == 0 then
+                local hint = (S.autoEv[5] or S.manualEv[5])
+                    and "0 matches! NOTE: Doppelganger can fake Ghost Orb — try unchecking Orb!"
+                    or "0 matches — double-check your manual evidence."
+                setWikiLive(hint)
+            elseif #matches <= 6 then
+                local blocks = {}
+                for _, gName in ipairs(matches) do
+                    local evs = {}
+                    for _, gObj in ipairs(S.ghostDb) do
+                        if gObj.name == gName then
+                            for _, eid in ipairs(gObj.evidence) do
+                                evs[#evs + 1] = S.evNameById[eid] or tostring(eid)
+                            end
+                            break
+                        end
+                    end
+                    blocks[#blocks + 1] = string.format("[%s] (%s)\n  %s", gName, table.concat(evs, " · "), GHOST_WIKI[gName] or "-")
+                end
+                setWikiLive(table.concat(blocks, "\n\n"))
+            else
+                setWikiLive(string.format("%d candidates remaining — gather 1-2 more evidences (or search below).", #matches))
             end
         end
         if setLogLbl then
@@ -1359,5 +1838,5 @@ S.api = {
 }
 
 pcall(loadConfig)
-say("hub ready v2.0 (" .. tostring(#S.ghostDb) .. " ghosts, generation " .. tostring(MYGEN) .. ")")
+say("hub ready v2.2 (" .. tostring(#S.ghostDb) .. " ghosts, generation " .. tostring(MYGEN) .. ")")
 return { version = S.version, unload = S.unload }
