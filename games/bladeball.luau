@@ -235,6 +235,7 @@ end
 pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
 
 local pressing, pressAt, lockUntil, readyAt, nextPressAt, deflectBypassUntil, lastDeflectAt = false, 0, 0, 0, 0, 0, 0
+local clashState = { flipAt = 0, flips = 0, activeUntil = 0 }
 local pending = nil
 local hist = {}
 local bstate = {}
@@ -474,7 +475,7 @@ local function pressRemote()
     return false, "no remote"
 end
 
-local function press()
+local function press(fastClash)
     if pressing then return false end
     pressing = true
     local path = C.inputPath
@@ -485,10 +486,11 @@ local function press()
             if not ok then
                 -- Fallback to real F keypress if DirectSwing hits a transient error
                 lastPressPath = "Keypress(fallback:" .. tostring(how) .. ")"
+                local holdSec = fastClash and 0.010 or math.max(0.015, C.holdMs / 1000)
                 task.defer(function()
                     pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
                     pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game) end)
-                    task.delay(C.holdMs / 1000, function()
+                    task.delay(holdSec, function()
                         pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
                         pressing = false
                     end)
@@ -519,7 +521,8 @@ local function press()
             end)
         end)
     end
-    task.delay(math.max(0.015, C.holdMs / 1000), function()
+    local holdSec = fastClash and 0.010 or math.max(0.015, C.holdMs / 1000)
+    task.delay(holdSec, function()
         pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
         pressing = false
     end)
@@ -820,12 +823,16 @@ track(UIS.InputEnded:Connect(function(input)
     end
 end))
 
-local function settlePending(now, nextBall)
+local function settlePending(now, nextBall, reason)
     if not pending then return true end
 
-    if pending.ball == nextBall and now - pending.t <= C.shield then return false end
+    local isClashMode = (reason == "clash" or reason == "panic" or reason == "autospam")
+    if pending.ball == nextBall then
+        local minGap = isClashMode and 0.016 or C.shield
+        if now - pending.t <= minGap then return false end
+    end
     local reached = pending.minD <= pending.range + C.contactMargin
-    if reached then
+    if reached or isClashMode or not pending.strict then
         bump(pending.reason, "ok")
         L(string.format("SUPERSEDED ok min=%.0f after %.0fms", pending.minD, (now - pending.t) * 1000))
     else
@@ -843,8 +850,12 @@ end
 local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     if not C.enabled then return false end
 
+    local isFastReason = (reason == "clash" or reason == "panic")
+    local isSpamReason = (reason == "manual" or reason == "autospam")
+    local isCloseClash = isFastReason and (((d0 or 999) <= 16) or now <= clashState.activeUntil)
+
     local slotReady, slotKnown = parrySlotReady()
-    if C.cooldownGuard and now > deflectBypassUntil
+    if C.cooldownGuard and now > deflectBypassUntil and not isCloseClash
         and (reason == "Predictive" or reason == "Reactive" or reason == "clash" or reason == "autospam") then
         if slotKnown and not slotReady then
             ST.blocked = (ST.blocked or 0) + 1
@@ -854,21 +865,23 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     end
 
     if reason ~= "manual" and reason ~= "panic" then
-        -- If the game's own parry slot is confirmed ready, only enforce a 40ms anti-double-tap floor
-        local localBlocked = (now <= lockUntil) or (not (slotKnown and slotReady) and (now <= readyAt or now <= nextPressAt))
-        if pressing or localBlocked or (now - pressAt < 0.04) then return false end
+        local minTap = isCloseClash and 0.016 or (isFastReason and 0.028 or 0.04)
+        local localBlocked = (now <= lockUntil) or (not (slotKnown and slotReady) and not isCloseClash and (now <= readyAt or now <= nextPressAt))
+        if isCloseClash then
+            localBlocked = (now <= readyAt) or (now <= nextPressAt)
+        end
+        if pressing or localBlocked or (now - pressAt < minTap) then return false end
     end
     if reason == "manual" and (pressing or now <= nextPressAt) then return false end
     if pressing then return false end
-    if not settlePending(now, b) then return false end
-    if not press() then return false end
+    if not settlePending(now, b, reason) then return false end
+    if not press(isFastReason or isSpamReason) then return false end
     ST.press = ST.press + 1
     pressAt = now
-    local isFastReason = (reason == "clash" or reason == "panic")
-    local isSpamReason = (reason == "manual" or reason == "autospam")
-    local spamSec = math.max(0.04, (C.spamIntervalMs or 75) / 1000)
-    readyAt = now + (isFastReason and 0.045 or (isSpamReason and spamSec or C.shield))
-    local cd = isFastReason and 0.045
+    local spamSec = math.max(0.025, (C.spamIntervalMs or 75) / 1000)
+    local fastCd = isCloseClash and math.clamp(interval or 0.018, 0.016, 0.036) or 0.032
+    readyAt = now + (isFastReason and fastCd or (isSpamReason and spamSec or C.shield))
+    local cd = isFastReason and fastCd
         or (isSpamReason and spamSec or math.max(C.shield, interval or (C.cooldownMs / 1000)))
     if C.cooldownJitterPct > 0 and not isFastReason and not isSpamReason then
         cd = cd * (1 + (math.random() * 2 - 1) * C.cooldownJitterPct / 100)
@@ -910,8 +923,21 @@ local function hookBallTarget(b)
         local isTgt = b:GetAttribute("target") == lp.Name
         local st = stateOf(b, now)
         if not isTgt then
-            if st.wasTgt and pending and pending.ball == b and now - pending.t <= C.shield + 0.15 then
-                onDeflectConfirmed(now, b, " sig-retarget")
+            if st.wasTgt then
+                if pending and pending.ball == b and now - pending.t <= C.shield + 0.15 then
+                    onDeflectConfirmed(now, b, " sig-retarget")
+                else
+                    readyAt = now
+                    nextPressAt = now
+                    lockUntil = 0
+                    deflectBypassUntil = now + 1.5
+                    lastDeflectAt = now
+                end
+                clashState.flips = (now - clashState.flipAt <= 0.65) and (clashState.flips + 1) or 1
+                clashState.flipAt = now
+                if clashState.flips >= 2 then
+                    clashState.activeUntil = math.max(clashState.activeUntil, now + 0.65)
+                end
             end
             st.wasTgt = false
             st.handled = false
@@ -920,12 +946,16 @@ local function hookBallTarget(b)
         -- Ball just targeted us! React at 0.0ms if already inside lethal range
         st.wasTgt = true
         st.tgtSince = now
+        clashState.flips = (now - clashState.flipAt <= 0.65) and (clashState.flips + 1) or 1
+        clashState.flipAt = now
+        if clashState.flips >= 2 or (now - lastDeflectAt <= 0.65) then
+            clashState.activeUntil = math.max(clashState.activeUntil, now + 0.65)
+        end
         hist[b] = nil
         st.dir = nil
         st.dirSince = now
         st.prevInst = nil
         st.accel = 0
-        if b:GetAttribute("from") == lp.Name then return end
         local r, h = root()
         if not r or not h then return end
         if charAttr("Stunned") == true or charAttr("DoNotParry") == true then return end
@@ -936,6 +966,7 @@ local function hookBallTarget(b)
         local pos = b.Position
         local ballRad = math.min(b.Size.X, b.Size.Z) * 0.5
         local d = math.min(math.max(0, ballDist(pos, me) - ballRad), math.max(0, ballDist(pos, myPred) - ballRad))
+        if b:GetAttribute("from") == lp.Name and d > 12 then return end
         local v = b.AssemblyLinearVelocity
         if v.Magnitude < 6 and d > 3.5 then return end
         local relV3 = v - myVel
@@ -943,14 +974,14 @@ local function hookBallTarget(b)
         local approachV = vec3.Magnitude > 0.5 and -(vec3.Unit):Dot(relV3) or 0
         local extraLat = math.max(0, latency - BASE_LAT)
         local panicRange = range + C.contactMargin + extraLat * math.min(math.max(0, approachV), 320)
-        if not st.handled and (approachV > 0 or d <= range * 0.85) and d <= panicRange then
-            if tryPress(now, b, r, h, "panic", d, st, 0.045, 0) then
+        if (not st.handled or d <= 14) and (approachV > 0 or d <= range * 0.95) and d <= panicRange then
+            if tryPress(now, b, r, h, "panic", d, st, 0.018, 0) then
                 ST.panic = ST.panic + 1
             end
         elseif C.clashSpam and d <= (C.clashDist + extraLat * 100) then
             local tc = approachV > C.minClosing and (d - range) / approachV or math.huge
-            if (approachV > C.minClosing and tc <= 0.20 + extraLat) or d <= range + 3 then
-                if tryPress(now, b, r, h, "clash", d, st, 0.045, tc) then
+            if (approachV > C.minClosing and tc <= 0.22 + extraLat) or d <= range + 5 then
+                if tryPress(now, b, r, h, "clash", d, st, 0.018, tc) then
                     ST.clash = ST.clash + 1
                 end
             end
@@ -1024,11 +1055,12 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
     local cand, candT, candNet, candSt = nil, math.huge, nil, nil
     local nFast, nTgt, nLate, nBlocked = 0, 0, 0, 0
     local clashBall, clashSt, clashD = nil, nil, math.huge
+    local kissBall, kissSt, kissD = nil, nil, math.huge
     local spamBall, spamSt, spamD = nil, nil, math.huge
     local panicBall, panicSt, panicD = nil, nil, math.huge
     local abilityBall, abilityD = nil, math.huge
     local followBall, followD = nil, math.huge
-    local enemyNear = math.huge
+    local enemyNear, enemyNearPos = math.huge, nil
 
     if balls and r then
         local me = r.Position
@@ -1041,7 +1073,10 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                         local dyE = math.abs(oRoot.Position.Y - me.Y)
                         if dyE < 20 then
                             local ed = Vector3.new(oRoot.Position.X - me.X, 0, oRoot.Position.Z - me.Z).Magnitude
-                            if ed < enemyNear then enemyNear = ed end
+                            if ed < enemyNear then
+                                enemyNear = ed
+                                enemyNearPos = oRoot.Position
+                            end
                         end
                     end
                 end
@@ -1090,6 +1125,9 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                     and not (pending and pending.ball == b) then
                     st.handled = false
                 end
+                if st.handled and d <= 15 and enemyNear <= 15 and st.handledAt and now - st.handledAt > 0.05 then
+                    st.handled = false
+                end
 
                 if d < 60 then
                     lastNear[#lastNear + 1] = { d, isTgt, v.Magnitude }
@@ -1112,10 +1150,23 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                 local extraLat = math.max(0, latency - BASE_LAT)
                 local clashDistEff = C.clashDist + extraLat * 100
                 local fromMe = b:GetAttribute("from") == lp.Name
-                if isTgt and not fromMe and ballMoving and d <= clashDistEff
-                    and (approachV > C.minClosing * 0.35 or d <= range + 3) then
+                local fromOk = (not fromMe) or (d <= 12)
+                if isTgt and fromOk and ballMoving and d <= clashDistEff
+                    and (approachV > C.minClosing * 0.35 or d <= range + 5) then
                     if d < clashD then
                         clashBall, clashSt, clashD = b, st, d
+                    end
+                end
+
+                -- Point-blank ("mepet") clash continuation: when face-to-face with an enemy and actively
+                -- clashing, don't wait 60-150ms for target replication while the ball bounces in 15-30ms.
+                local kissEnemyCap = math.min(12, math.max(8, C.clashEnemyDist))
+                local kissBallCap = math.min(14, math.max(10, C.clashDist))
+                if C.clashSpam and enemyNear <= kissEnemyCap and enemyNearPos and d <= kissBallCap
+                    and v.Magnitude >= 15 and (now <= clashState.activeUntil or now - lastDeflectAt <= 0.55 or isTgt) then
+                    local bToEnemy = (pos - enemyNearPos).Magnitude
+                    if bToEnemy <= kissBallCap + 4 and d < kissD then
+                        kissBall, kissSt, kissD = b, st, d
                     end
                 end
 
@@ -1320,12 +1371,23 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         local toMe = clashBall.Position - r.Position
         local closingV = toMe.Magnitude > 0.5 and -(toMe.Unit):Dot(hv) or 0
         local tc = closingV > C.minClosing and (clashD - range) / closingV or math.huge
-        local maxTc = 0.20 + math.max(0, latency - BASE_LAT)
-        if (closingV > C.minClosing and tc <= maxTc) or clashD <= range + 3 then
-            if tryPress(now, clashBall, r, h, "clash", clashD, clashSt, 0.045, tc) then
+        local maxTc = 0.22 + math.max(0, latency - BASE_LAT)
+        local clashIv = (clashD <= 14 or enemyNear <= 12)
+            and math.clamp(math.min(clashD, enemyNear) / math.max(clashBall.AssemblyLinearVelocity.Magnitude, 90), 0.016, 0.032)
+            or 0.036
+        if (closingV > C.minClosing and tc <= maxTc) or clashD <= range + 5 then
+            if tryPress(now, clashBall, r, h, "clash", clashD, clashSt, clashIv, tc) then
                 ST.clash = ST.clash + 1
                 fired = true
             end
+        end
+    end
+
+    if not fired and C.clashSpam and kissBall and not blocked then
+        local kissIv = math.clamp(enemyNear / math.max(kissBall.AssemblyLinearVelocity.Magnitude, 90), 0.016, 0.034)
+        if tryPress(now, kissBall, r, h, "clash", kissD, kissSt, kissIv, 0) then
+            ST.clash = ST.clash + 1
+            fired = true
         end
     end
 
@@ -1613,6 +1675,7 @@ local COSM = {
     stopped = false,
     wings = nil :: Model?, fury = nil :: BasePart?,
     swordMod = nil, swordNames = nil, realSwordName = nil,
+    swordConns = {}, swordApplying = false, swordPending = false,
     swordFxMod = nil, expMod = nil, expNames = nil,
     emoteList = nil, emoteByLabel = nil, activeEmoteTrack = nil,
 }
@@ -1895,31 +1958,153 @@ local function searchSwords(query, limit)
     return out
 end
 
+local function unhookVisualSword()
+    for _, c in ipairs(COSM.swordConns) do
+        pcall(function() c:Disconnect() end)
+    end
+    table.clear(COSM.swordConns)
+    COSM.swordPending = false
+end
+
+local function cleanForeignSwords(ch, keepName)
+    if not ch then return 0 end
+    local removed = 0
+    for _, inst in ipairs(ch:GetChildren()) do
+        if inst:GetAttribute("_equippedSword") == true then
+            if not keepName or inst.Name ~= keepName then
+                pcall(function() inst:Destroy() end)
+                removed = removed + 1
+            end
+        elseif inst:GetAttribute("_swordAccessory") == true then
+            if not keepName or inst.Name ~= keepName then
+                pcall(function() inst:Destroy() end)
+                removed = removed + 1
+            end
+        end
+    end
+    return removed
+end
+
+local function hasOnlySword(ch, wantName)
+    if not ch or not wantName or wantName == "" then return false end
+    local found = 0
+    for _, inst in ipairs(ch:GetChildren()) do
+        if inst:GetAttribute("_equippedSword") == true then
+            if inst.Name ~= wantName then return false end
+            found = found + 1
+        end
+    end
+    return found == 1 and ch:GetAttribute("CurrentlyEquippedSword") == wantName
+end
+
+local hookVisualSword
+
 local function applyVisualSword(ch, swordName)
-    if COSM.stopped or not ch then return false, "no character" end
+    if COSM.stopped or not ch or not ch.Parent then return false, "no character" end
     local name = tostring(swordName or C.visualSwordName or "")
     if name == "" then return false, "no sword selected" end
     local m = getSwordMod()
     if not m or type(m.ForceEquipSwordTo) ~= "function" then return false, "Swords module unavailable" end
+    if COSM.swordApplying then return true, "equipping" end
     if not COSM.realSwordName then
-        local cur = lp:GetAttribute("CurrentlyEquippedSword")
-        if type(cur) == "string" and cur ~= "" then COSM.realSwordName = cur end
+        local cur = ch:GetAttribute("CurrentlyEquippedSword") or lp:GetAttribute("CurrentlyEquippedSword")
+        if type(cur) == "string" and cur ~= "" and cur ~= name then
+            COSM.realSwordName = cur
+        end
     end
+    COSM.swordApplying = true
+    cleanForeignSwords(ch, nil)
     local ok, res = pcall(function() return m:ForceEquipSwordTo(ch, name) end)
     if ok and res ~= nil then
+        -- Strip any duplicate/server-replicated sword that raced during ForceEquipSwordTo
+        cleanForeignSwords(ch, name)
+        pcall(function() ch:SetAttribute("CurrentlyEquippedSword", name) end)
         pcall(function() lp:SetAttribute("CurrentlyEquippedSword", name) end)
+    end
+    COSM.swordApplying = false
+    if ok and res ~= nil then
+        if C.visualSword and hookVisualSword then hookVisualSword(ch) end
         return true, "equipped " .. name
     end
     return false, tostring(res)
 end
 
+hookVisualSword = function(ch)
+    unhookVisualSword()
+    if COSM.stopped or not ch or not ch.Parent or not C.visualSword or C.visualSwordName == "" then return end
+
+    local function scheduleReapply(delaySec)
+        if COSM.stopped or COSM.swordApplying or COSM.swordPending then return end
+        if not C.visualSword or C.visualSwordName == "" then return end
+        if lp.Character ~= ch or not ch.Parent then return end
+        COSM.swordPending = true
+        task.delay(delaySec or 0.05, function()
+            COSM.swordPending = false
+            if COSM.stopped or COSM.swordApplying then return end
+            if not C.visualSword or C.visualSwordName == "" then return end
+            if lp.Character ~= ch or not ch.Parent then return end
+            if not hasOnlySword(ch, C.visualSwordName) then
+                applyVisualSword(ch, C.visualSwordName)
+            end
+        end)
+    end
+
+    COSM.swordConns[#COSM.swordConns + 1] = ch.ChildAdded:Connect(function(child)
+        if COSM.swordApplying or not C.visualSword or C.visualSwordName == "" then return end
+        if child:GetAttribute("_equippedSword") == true and child.Name ~= C.visualSwordName then
+            if not COSM.realSwordName then COSM.realSwordName = child.Name end
+            scheduleReapply(0.03)
+        elseif child:IsA("Model") and child.Name ~= C.visualSwordName then
+            task.defer(function()
+                if child.Parent == ch and child:GetAttribute("_equippedSword") == true then
+                    if not COSM.realSwordName then COSM.realSwordName = child.Name end
+                    scheduleReapply(0.03)
+                end
+            end)
+        end
+    end)
+
+    COSM.swordConns[#COSM.swordConns + 1] = ch:GetAttributeChangedSignal("CurrentlyEquippedSword"):Connect(function()
+        if COSM.swordApplying or not C.visualSword or C.visualSwordName == "" then return end
+        local cur = ch:GetAttribute("CurrentlyEquippedSword")
+        if type(cur) == "string" and cur ~= "" and cur ~= C.visualSwordName then
+            COSM.realSwordName = cur
+            scheduleReapply(0.05)
+        end
+    end)
+
+    COSM.swordConns[#COSM.swordConns + 1] = lp:GetAttributeChangedSignal("CurrentlyEquippedSword"):Connect(function()
+        if COSM.swordApplying or not C.visualSword or C.visualSwordName == "" then return end
+        local cur = lp:GetAttribute("CurrentlyEquippedSword")
+        if type(cur) == "string" and cur ~= "" and cur ~= C.visualSwordName then
+            COSM.realSwordName = cur
+            scheduleReapply(0.08)
+        end
+    end)
+
+    COSM.swordConns[#COSM.swordConns + 1] = ch:GetPropertyChangedSignal("Parent"):Connect(function()
+        if COSM.swordApplying or not C.visualSword or C.visualSwordName == "" then return end
+        if ch.Parent then
+            scheduleReapply(0.18)
+        end
+    end)
+end
+
 local function restoreRealSword(ch)
-    local realName = COSM.realSwordName or lp:GetAttribute("CurrentlyEquippedSword")
+    unhookVisualSword()
+    local targetCh = ch or lp.Character
+    local realName = COSM.realSwordName or (targetCh and targetCh:GetAttribute("CurrentlyEquippedSword")) or lp:GetAttribute("CurrentlyEquippedSword")
     if type(realName) ~= "string" or realName == "" then return false, "no real sword attr" end
     local m = getSwordMod()
     if not m or type(m.ForceEquipSwordTo) ~= "function" then return false, "Swords module unavailable" end
-    local ok, res = pcall(function() return m:ForceEquipSwordTo(ch or lp.Character, realName) end)
-    if ok then pcall(function() lp:SetAttribute("CurrentlyEquippedSword", realName) end) end
+    COSM.swordApplying = true
+    cleanForeignSwords(targetCh, nil)
+    local ok, res = pcall(function() return m:ForceEquipSwordTo(targetCh, realName) end)
+    if ok and targetCh then
+        pcall(function() targetCh:SetAttribute("CurrentlyEquippedSword", realName) end)
+        pcall(function() lp:SetAttribute("CurrentlyEquippedSword", realName) end)
+    end
+    COSM.swordApplying = false
     return ok and res ~= nil, ok and ("restored " .. realName) or tostring(res)
 end
 
@@ -2166,6 +2351,8 @@ local function applyCosmetics(ch)
     if C.fakeStreak then hookStreak(ch) end
     if C.visualSword and C.visualSwordName ~= "" then
         task.spawn(function() applyVisualSword(ch, C.visualSwordName) end)
+    else
+        unhookVisualSword()
     end
     setWings(ch)
     applyFov()
@@ -2178,6 +2365,8 @@ local function refreshCosmetics()
     if C.fakeStreak then hookStreak(ch) else unhookStreak() end
     if C.visualSword and C.visualSwordName ~= "" then
         task.spawn(function() applyVisualSword(ch, C.visualSwordName) end)
+    else
+        unhookVisualSword()
     end
     setWings(ch)
     applyFov()
@@ -2187,7 +2376,10 @@ track(lp.CharacterAdded:Connect(function(ch)
     task.wait(0.35)
     applyCosmetics(ch)
 end))
-track(lp.CharacterRemoving:Connect(clearWings))
+track(lp.CharacterRemoving:Connect(function()
+    unhookVisualSword()
+    clearWings()
+end))
 if lp.Character then task.spawn(function() task.wait(0.2) applyCosmetics(lp.Character) end) end
 
 local function findNetRemote(name)
@@ -2338,6 +2530,7 @@ function api.unload()
     end
     pcall(espStop)
     pcall(unhookStreak)
+    pcall(unhookVisualSword)
     for _, c in ipairs(CONNS) do pcall(function() c:Disconnect() end) end
     table.clear(CONNS)
     pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
