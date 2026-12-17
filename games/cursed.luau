@@ -1029,54 +1029,6 @@ local function taskIds()
     return "count=" .. tostring(tl.count)
 end
 
-local ImGuiURL = "https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua"
-local ImGuiURLFallback = "https://github.com/RiseBlox/Depthso-Roblox-ImGui/raw/main/ImGui.lua"
-
-local FETCH_TIMEOUT = 12
-
-local function loadImGuiSource(body)
-    if type(body) ~= "string" or #body < 2000 then return nil, "short body" end
-    local chunk, err = loadstring(body)
-    if not chunk then return nil, "loadstring: " .. tostring(err) end
-    local ok, lib = pcall(chunk)
-    if ok and type(lib) == "table" then return lib end
-    return nil, "chunk failed: " .. tostring(lib)
-end
-
-local function fetchImGui()
-    local lastErr = "no attempt"
-    for _, url in ipairs({ ImGuiURL, ImGuiURLFallback }) do
-        local done, body = false, nil
-        task.spawn(function()
-            local ok, res = pcall(function() return game:HttpGet(url) end)
-            body = ok and res or nil
-            done = true
-        end)
-        local deadline = os.clock() + FETCH_TIMEOUT
-        while not done and os.clock() < deadline do
-            task.wait(0.1)
-        end
-        if not done then
-            lastErr = "HttpGet timed out after " .. FETCH_TIMEOUT .. "s"
-        else
-            local lib, err = loadImGuiSource(body)
-            if lib then return lib end
-            lastErr = tostring(err)
-        end
-    end
-    return nil, lastErr
-end
-
-local ImGui, imguiErr = G.ImGui, nil
-if type(ImGui) ~= "table" then
-    ImGui, imguiErr = fetchImGui()
-end
-if type(ImGui) ~= "table" then
-    warn("[nsmw] could not load ImGui — " .. tostring(imguiErr))
-    return "NSMW CURSED: ImGui unavailable (see console)"
-end
-G.ImGui = ImGui
-
 local UI = G.NSMW_UI
 if type(UI) ~= "table" then
     local okBody, uiBody = pcall(function()
@@ -1096,17 +1048,10 @@ end
 G.NSMW_UI = UI
 
 if G.Window and G.Window ~= S.mainWindow then pcall(function() G.Window:Remove() end) end
-for k in pairs(ImGui.Windows or {}) do ImGui.Windows[k] = nil end
-pcall(function()
-    local p = getLP()
-    local pg = p and p:FindFirstChild("PlayerGui")
-    local old = pg and pg:FindFirstChild("DepsoImGui")
-    if old and old ~= ImGui.ScreenGui then old:Destroy() end
-end)
 
 local BUILDING = true
 
-local Window, Layout = UI.window(ImGui, {
+local Window, Layout = UI.window(nil, {
     game = "Cursed Blade",
     width = 680,
     height = 560,

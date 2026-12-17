@@ -2349,31 +2349,6 @@ G.BBAP = api
 
 if HEADLESS then return api end
 
-local IURL = "https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua"
-local IURL2 = "https://github.com/RiseBlox/Depthso-Roblox-ImGui/raw/main/ImGui.lua"
-
-local function fetchImGui()
-    for _, url in ipairs({ IURL, IURL2 }) do
-        local ok, body = pcall(function() return game:HttpGet(url) end)
-        if ok and type(body) == "string" and #body > 2000 then
-            local chunk = loadstring(body)
-            if chunk then
-                local ok2, lib = pcall(chunk)
-                if ok2 and type(lib) == "table" then return lib end
-            end
-        end
-    end
-    return nil
-end
-
-local ImGui = G.ImGui
-if type(ImGui) ~= "table" then ImGui = fetchImGui() end
-if type(ImGui) ~= "table" then
-    warn("[nsmw] could not load the ImGui library - autoparry keeps running headless.")
-    return api
-end
-G.ImGui = ImGui
-
 local UI = G.NSMW_UI
 if type(UI) ~= "table" then
     local okB, body = pcall(function()
@@ -2394,16 +2369,8 @@ end
 G.NSMW_UI = UI
 
 if G.BBAP_WINDOW then pcall(function() G.BBAP_WINDOW:Remove() end) end
-for k in pairs(ImGui.Windows or {}) do ImGui.Windows[k] = nil end
 
-pcall(function()
-    local pg = lp:FindFirstChild("PlayerGui")
-    local old = pg and pg:FindFirstChild("DepsoImGui")
-    if old and old ~= ImGui.ScreenGui then old:Destroy() end
-    if pg and ImGui.ScreenGui.Parent ~= pg then ImGui.ScreenGui.Parent = pg end
-end)
-
-local Window, Layout = UI.window(ImGui, {
+local Window, Layout = UI.window(nil, {
     game = "Blade Ball",
     width = 660,
     height = 560,

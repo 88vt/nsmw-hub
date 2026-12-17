@@ -1790,52 +1790,6 @@ function restoreCarrySlot()
     return true, "slot restored" .. (back and " + carry restored" or "")
 end
 
-local ImGuiURL = "https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua"
-local ImGuiURLFallback = "https://github.com/RiseBlox/Depthso-Roblox-ImGui/raw/main/ImGui.lua"
-local FETCH_TIMEOUT = 12
-
-local function loadImGuiSource(body)
-    if type(body) ~= "string" or #body < 2000 then return nil, "short body" end
-    local chunk, err = loadstring(body)
-    if not chunk then return nil, "loadstring: " .. tostring(err) end
-    local ok, lib = pcall(chunk)
-    if ok and type(lib) == "table" then return lib end
-    return nil, "chunk failed: " .. tostring(lib)
-end
-
-local function fetchImGui()
-    local lastErr = "no attempt"
-    for _, url in ipairs({ ImGuiURL, ImGuiURLFallback }) do
-        local done, body = false, nil
-        task.spawn(function()
-            local ok, res = pcall(function() return game:HttpGet(url) end)
-            body = ok and res or nil
-            done = true
-        end)
-        local deadline = os.clock() + FETCH_TIMEOUT
-        while not done and os.clock() < deadline do
-            task.wait(0.1)
-        end
-        if not done then
-            lastErr = "HttpGet timed out after " .. FETCH_TIMEOUT .. "s"
-        else
-            local lib, err = loadImGuiSource(body)
-            if lib then return lib end
-            lastErr = tostring(err)
-        end
-    end
-    return nil, lastErr
-end
-
-local ImGui = G.ImGui
-if type(ImGui) ~= "table" then
-    ImGui = fetchImGui()
-end
-if type(ImGui) ~= "table" then
-    return "NSMW EVADE: ImGui unavailable (see console)"
-end
-G.ImGui = ImGui
-
 local Shell = G.NSMW_UI
 if type(Shell) ~= "table" then
     local okBody, uiBody = pcall(function()
@@ -1854,33 +1808,11 @@ if type(Shell) ~= "table" then
 end
 G.NSMW_UI = Shell
 
-local function parkUI()
-    if not LP then return end
-    local pg = LP:FindFirstChildOfClass("PlayerGui") or LP:WaitForChild("PlayerGui", 10)
-    local sg = ImGui.ScreenGui
-    if not pg or not sg then return end
-    if sg.Parent ~= pg then pcall(function() sg.Parent = pg end) end
-    pcall(function() sg.Name = "NSMW_EvadeUI" end)
-    pcall(function() sg.DisplayOrder = 9999 end)
-    pcall(function() sg.ResetOnSpawn = false end)
-end
-parkUI()
-
-for k in pairs(ImGui.Windows or {}) do ImGui.Windows[k] = nil end
-
-pcall(function()
-    local sg = ImGui.ScreenGui
-    if sg then
-        for _, ch in ipairs(sg:GetChildren()) do
-            pcall(function() ch:Destroy() end)
-        end
-    end
-end)
 pcall(function()
     local pg = LP:FindFirstChildOfClass("PlayerGui")
     if not pg then return end
     for _, ch in ipairs(pg:GetChildren()) do
-        if ch:IsA("ScreenGui") and ch ~= ImGui.ScreenGui then
+        if ch:IsA("ScreenGui") then
             local ours = ch.Name == "NSMW_EvadeUI" or ch.Name == "NSMW_EvadeESP"
                 or ch.Name == "NSMW_ESP_Tag" or ch.Name == "DepsoImGui"
             if ours then pcall(function() ch:Destroy() end) end
@@ -1894,7 +1826,7 @@ end)
 
 local BUILDING = true
 
-local Window, Layout = Shell.window(ImGui, {
+local Window, Layout = Shell.window(nil, {
     game = "Evade",
     width = 680,
     height = 560,
@@ -1949,10 +1881,17 @@ local function mkWidget(container, frame, method, cfg)
     if typeof(frame) == "Instance" then
         widgetOrder[frame] = (widgetOrder[frame] or 0) + 1
         local ord = cfg.LayoutOrder or widgetOrder[frame]
+        local isHBox = (frame.Name == "HBox")
+        local function attachFlex(obj)
+            if not isHBox then return end
+            local fl = Instance.new("UIFlexItem")
+            fl.FlexMode = Enum.UIFlexMode.Fill
+            fl.Parent = obj
+        end
         if method == "Button" then
             local b = Instance.new("TextButton")
             b.Name = "Btn"
-            b.Size = cfg.Size or UDim2.fromOffset(96, 26)
+            b.Size = isHBox and UDim2.new(0, 0, 0, 26) or (cfg.Size or UDim2.fromOffset(96, 26))
             b.BackgroundColor3 = Color3.fromRGB(28, 34, 48)
             b.BorderSizePixel = 0
             b.AutoButtonColor = false
@@ -1963,6 +1902,7 @@ local function mkWidget(container, frame, method, cfg)
             b.Text = tostring(cfg.Text or "Button")
             b.LayoutOrder = ord
             b.Parent = frame
+            attachFlex(b)
             local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 6); c.Parent = b
             local s = Instance.new("UIStroke"); s.Color = Color3.fromRGB(46, 56, 78); s.Thickness = 1; s.Parent = b
             b.Activated:Connect(function()
@@ -1972,7 +1912,7 @@ local function mkWidget(container, frame, method, cfg)
         elseif method == "InputText" then
             local tb = Instance.new("TextBox")
             tb.Name = "Input"
-            tb.Size = cfg.Size or UDim2.new(1, 0, 0, 26)
+            tb.Size = isHBox and UDim2.new(0, 0, 0, 26) or (cfg.Size or UDim2.new(1, 0, 0, 26))
             tb.BackgroundColor3 = Color3.fromRGB(16, 20, 30)
             tb.BorderSizePixel = 0
             tb.ClearTextOnFocus = false
@@ -1985,6 +1925,7 @@ local function mkWidget(container, frame, method, cfg)
             tb.Text = tostring(cfg.Value or "")
             tb.LayoutOrder = ord
             tb.Parent = frame
+            attachFlex(tb)
             local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 6); c.Parent = tb
             local p = Instance.new("UIPadding"); p.PaddingLeft = UDim.new(0, 8); p.PaddingRight = UDim.new(0, 8); p.Parent = tb
             local s = Instance.new("UIStroke"); s.Color = Color3.fromRGB(46, 56, 78); s.Thickness = 1; s.Parent = tb
@@ -1995,16 +1936,17 @@ local function mkWidget(container, frame, method, cfg)
         elseif method == "Label" then
             local l = Instance.new("TextLabel")
             l.Name = "Lbl"
-            l.Size = cfg.Size or UDim2.new(1, 0, 0, 22)
+            l.Size = isHBox and UDim2.new(0, 0, 0, 22) or (cfg.Size or UDim2.new(1, 0, 0, 22))
             l.BackgroundTransparency = 1
             l.Font = Enum.Font.GothamMedium
             l.TextSize = 12
-            l.TextXAlignment = Enum.TextXAlignment.Left
+            l.TextXAlignment = isHBox and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
             l.TextTruncate = Enum.TextTruncate.AtEnd
             l.TextColor3 = Color3.fromRGB(190, 204, 224)
             l.Text = tostring(cfg.Text or "")
             l.LayoutOrder = ord
             l.Parent = frame
+            attachFlex(l)
             return l, l
         end
     end
@@ -2070,6 +2012,7 @@ local function hbox(parent, height, gap, ord)
     local f = Instance.new("Frame")
     f.Name = "HBox"
     f.BackgroundTransparency = 1
+    f.ClipsDescendants = true
     f.Size = UDim2.new(1, 0, 0, height or 28)
     f.LayoutOrder = ord or widgetOrder[box]
     f.Parent = box
@@ -2243,7 +2186,7 @@ host.AutomaticSize = Enum.AutomaticSize.Y
 host.Parent = rawContainer(gridSection)
 
 local grid = Instance.new("UIGridLayout")
-grid.CellSize = UDim2.fromOffset(150, 26)
+grid.CellSize = UDim2.new(0.5, -4, 0, 26)
 grid.CellPadding = UDim2.fromOffset(6, 6)
 grid.SortOrder = Enum.SortOrder.LayoutOrder
 grid.Parent = host
@@ -2463,7 +2406,7 @@ carryHost.AutomaticSize = Enum.AutomaticSize.Y
 carryHost.Parent = rawContainer(carryGridSection)
 
 local carryGrid = Instance.new("UIGridLayout")
-carryGrid.CellSize = UDim2.fromOffset(150, 26)
+carryGrid.CellSize = UDim2.new(0.5, -4, 0, 26)
 carryGrid.CellPadding = UDim2.fromOffset(6, 6)
 carryGrid.SortOrder = Enum.SortOrder.LayoutOrder
 carryGrid.Parent = carryHost
@@ -2710,7 +2653,7 @@ cosHost.AutomaticSize = Enum.AutomaticSize.Y
 cosHost.Parent = rawContainer(cosGridSection)
 
 local cosGrid = Instance.new("UIGridLayout")
-cosGrid.CellSize = UDim2.fromOffset(150, 26)
+cosGrid.CellSize = UDim2.new(0.5, -4, 0, 26)
 cosGrid.CellPadding = UDim2.fromOffset(6, 6)
 cosGrid.SortOrder = Enum.SortOrder.LayoutOrder
 cosGrid.Parent = cosHost

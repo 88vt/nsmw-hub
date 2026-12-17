@@ -266,6 +266,76 @@ local function createFloatingToggle(mobile, logoId, onToggle)
     }
 end
 
+local function cleanupLegacyImGui()
+    local roots = {}
+    local pg = LP and LP:FindFirstChildOfClass("PlayerGui")
+    if pg then roots[#roots + 1] = pg end
+    pcall(function()
+        if type(gethui) == "function" then roots[#roots + 1] = gethui() end
+    end)
+    pcall(function() roots[#roots + 1] = game:GetService("CoreGui") end)
+    local legacyNames = { DepsoImGui = true, NSMW_EvadeUI = true, NSMW_AnimeUI = true }
+    for _, root in ipairs(roots) do
+        if root then
+            for _, ch in ipairs(root:GetChildren()) do
+                if ch:IsA("ScreenGui") and legacyNames[ch.Name] then
+                    pcall(function() ch:Destroy() end)
+                end
+            end
+        end
+    end
+    if G and type(G.ImGui) == "table" and not G.ImGui._nsmwShim then
+        pcall(function()
+            if typeof(G.ImGui.ScreenGui) == "Instance" then
+                G.ImGui.ScreenGui:Destroy()
+            end
+        end)
+        G.ImGui = nil
+    end
+end
+
+local function makeImGuiShim()
+    local shim = {
+        _nsmwShim = true,
+        Windows = {},
+        ScreenGui = nil,
+    }
+    function shim:CreateWindow(cfg)
+        cfg = cfg or {}
+        local hud = UI.hud({
+            name = "NSMW_HUD_" .. tostring(cfg.Title or "HUD"):gsub("%W+", ""),
+            title = tostring(cfg.Title or "HUD"),
+            visible = cfg.Visible ~= false,
+        })
+        local win = { Visible = cfg.Visible ~= false, _hud = hud }
+        function win:SetVisible(v)
+            self.Visible = v and true or false
+            if hud then hud:SetVisible(self.Visible) end
+            return self
+        end
+        function win:Label(lcfg)
+            lcfg = lcfg or {}
+            local txt = tostring(lcfg.Text or "")
+            if hud then hud:SetFooter(txt) end
+            return setmetatable({}, {
+                __index = function(_, k) if k == "Text" then return txt end end,
+                __newindex = function(_, k, v)
+                    if k == "Text" then
+                        txt = tostring(v or "")
+                        if hud then hud:SetFooter(txt) end
+                    end
+                end,
+            })
+        end
+        function win:Separator() return nil end
+        function win:Remove()
+            if hud then hud:Destroy() end
+        end
+        return win
+    end
+    return shim
+end
+
 local function findStarlightGui()
     local pg = LP and LP:FindFirstChildOfClass("PlayerGui")
     local roots = { pg }
@@ -597,6 +667,8 @@ function UI.window(_ImGui, spec)
     local vp = viewport()
 
     local G = type(getgenv) == "function" and getgenv() or nil
+    cleanupLegacyImGui()
+
     if G and G._NSMW_STARLIGHT and type(G._NSMW_STARLIGHT.Destroy) == "function" then
         pcall(function() G._NSMW_STARLIGHT:Destroy() end)
         G._NSMW_STARLIGHT = nil
@@ -623,7 +695,7 @@ function UI.window(_ImGui, spec)
     local logoId = tonumber(G and G.NSMW_LOGO) or tonumber(PREFS.logo) or tonumber(spec.logo) or tonumber(UI.LOGO_ID)
 
     local SWin = Starlight:CreateWindow({
-        Name = "NatsumiWorld",
+        Name = "discord.gg/nsmw",
         Subtitle = tostring(spec.game or "Hub"),
         Icon = logoId or 130602425201313,
         LoadingEnabled = false,
@@ -647,6 +719,12 @@ function UI.window(_ImGui, spec)
             if mt and mt:IsA("GuiObject") then mt.Visible = false end
         end)
         pcall(applyWindowLogo, sg, logoId)
+    end
+    if G then
+        if type(G.ImGui) ~= "table" or not G.ImGui._nsmwShim then
+            G.ImGui = makeImGuiShim()
+        end
+        G.ImGui.ScreenGui = sg
     end
 
     -- Apply saved theme (lightweight, no 3,500-instance colorpicker bloat) and strip heavy 3D camera blur
@@ -1360,9 +1438,15 @@ function UI.hud(spec)
     return hud
 end
 
+cleanupLegacyImGui()
 if type(getgenv) == "function" then
     local g = getgenv()
-    if type(g) == "table" then g.NSMW_UI = UI end
+    if type(g) == "table" then
+        g.NSMW_UI = UI
+        if type(g.ImGui) ~= "table" or not g.ImGui._nsmwShim then
+            g.ImGui = makeImGuiShim()
+        end
+    end
 end
 
 return UI

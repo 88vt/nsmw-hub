@@ -1019,17 +1019,6 @@ end
 
 -- ── UI Bootstrap ──────────────────────────────────────────────────────────────
 
-local ImGui = G.ImGui
-if type(ImGui) ~= "table" then
-    local okI, body = pcall(function()
-        return game:HttpGet("https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua")
-    end)
-    if okI and type(body) == "string" then
-        local fn = loadstring(body, "=imgui")
-        if fn then local okM, mod = pcall(fn); if okM and type(mod) == "table" then ImGui = mod end end
-    end
-end
-
 local UI = G.NSMW_UI
 if type(UI) ~= "table" then
     local okU, body = pcall(function()
@@ -1044,25 +1033,22 @@ end
 local Window = nil
 local setSnipeLive, setUpLive
 
-if type(ImGui) == "table" and type(UI) == "table" then
-    G.ImGui = ImGui; G.NSMW_UI = UI
+if type(UI) == "table" then
+    G.NSMW_UI = UI
+
+    local Layout
+    Window, Layout = UI.window(nil, { game = "Snipe For Animals", width = 650, height = 545 })
     pcall(function()
-        local pg = LP:FindFirstChildOfClass("PlayerGui")
-        if pg and ImGui.ScreenGui then
-            if ImGui.ScreenGui.Parent ~= pg then ImGui.ScreenGui.Parent = pg end
-            ImGui.ScreenGui:SetAttribute("UiWith", "Scope ShotCutscene GunGame SleighRun SleighEnding SleighIntro")
-            ImGui.ScreenGui.DisplayOrder = 100
-            ImGui.ScreenGui.Enabled = true
-            conn(ImGui.ScreenGui:GetPropertyChangedSignal("Enabled"):Connect(function()
-                if alive() and S.windowVisible and not ImGui.ScreenGui.Enabled then
-                    ImGui.ScreenGui.Enabled = true
+        local sg = Window and Window.ScreenGui
+        if sg then
+            sg:SetAttribute("UiWith", "Scope ShotCutscene GunGame SleighRun SleighEnding SleighIntro")
+            conn(sg:GetPropertyChangedSignal("Enabled"):Connect(function()
+                if alive() and Window.Open and not sg.Enabled then
+                    sg.Enabled = true
                 end
             end))
         end
     end)
-
-    local Layout
-    Window, Layout = UI.window(ImGui, { game = "Snipe For Animals", width = 650, height = 545 })
     S.window = Window
 
     local T = {
