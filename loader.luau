@@ -12,8 +12,9 @@ local PLACES = {
 
 -- Matches all sub-places of a multi-place experience (e.g. Evade Big Team, Pro, VC, Social Space; Demonology Lobby & Job Sites).
 local UNIVERSES = {
-    [3647333358] = { slug = "evade",      name = "Evade" },
-    [6170143659] = { slug = "demonology", name = "Demonology" },
+    [3647333358]  = { slug = "evade",        name = "Evade" },
+    [6170143659]  = { slug = "demonology",   name = "Demonology" },
+    [10776692342] = { slug = "snipeanimals", name = "Snipe For Animals" },
 }
 
 local Players = game:GetService("Players")
