@@ -63,6 +63,10 @@ local DEFAULTS = {
     clashDist        = 24,
     clashEnemyDist   = 16,
     clashSpacing     = false,
+    clashCurve       = true,
+    clashCurveDir    = "Up",
+    clashAbility     = true,
+    dualBindSpam     = true,
 
     manualSpamKey    = Enum.KeyCode.X,
     autoSpam         = false,
@@ -235,7 +239,7 @@ end
 pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
 
 local pressing, pressAt, lockUntil, readyAt, nextPressAt, deflectBypassUntil, lastDeflectAt = false, 0, 0, 0, 0, 0, 0
-local clashState = { flipAt = 0, flips = 0, activeUntil = 0 }
+local clashState = { flipAt = 0, flips = 0, activeUntil = 0, dualToggle = false, strafeSign = 1, strafeAt = 0, lastJumpAt = 0 }
 local pending = nil
 local hist = {}
 local bstate = {}
@@ -385,14 +389,22 @@ end
 
 local directSwingReady = swingFn ~= nil and timingMod ~= nil
 
-local function pickCurveCFrame(cam)
-    local mode = C.curveDir or "Camera"
+local function pickCurveCFrame(cam, overrideMode)
+    local mode = overrideMode or C.curveDir or "Camera"
+    if mode == "Random" then
+        local dirs = { "Up", "Backwards", "Left", "Right" }
+        mode = dirs[math.random(1, 4)]
+    end
     if mode == "Camera" then return cam.CFrame end
     local pos = cam.CFrame.Position
     if mode == "Up" then
-        return CFrame.lookAt(pos, pos + cam.CFrame.LookVector * 0.25 + Vector3.new(0, 1, 0))
+        return CFrame.lookAt(pos, pos + cam.CFrame.LookVector * 0.20 + Vector3.new(0, 1, 0))
     elseif mode == "Backwards" then
         return CFrame.lookAt(pos, pos - cam.CFrame.LookVector)
+    elseif mode == "Left" then
+        return CFrame.lookAt(pos, pos - cam.CFrame.RightVector + Vector3.new(0, 0.25, 0))
+    elseif mode == "Right" then
+        return CFrame.lookAt(pos, pos + cam.CFrame.RightVector + Vector3.new(0, 0.25, 0))
     end
     local alive = workspace:FindFirstChild("Alive")
     local myRoot = root()
@@ -475,7 +487,7 @@ local function pressRemote()
     return false, "no remote"
 end
 
-local function press(fastClash)
+local function press(fastClash, curveOverride)
     if pressing then return false end
     pressing = true
     local path = C.inputPath
@@ -504,33 +516,50 @@ local function press(fastClash)
         pressing = false
         return ok
     end
-    lastPressPath = "Keypress"
     local cam = workspace.CurrentCamera
     local origCF = nil
-    if cam and C.curveDir and C.curveDir ~= "Camera" then
+    local effCurve = curveOverride or C.curveDir
+    if cam and effCurve and effCurve ~= "Camera" then
         origCF = cam.CFrame
-        pcall(function() cam.CFrame = pickCurveCFrame(cam) end)
+        pcall(function() cam.CFrame = pickCurveCFrame(cam, effCurve) end)
     end
-    pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
-    pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game) end)
+    local useClick = false
+    if fastClash and C.dualBindSpam and cam and not UIS:GetFocusedTextBox() then
+        clashState.dualToggle = not clashState.dualToggle
+        useClick = clashState.dualToggle
+    end
+    if useClick then
+        lastPressPath = "Keypress(Click)"
+        local vp = cam.ViewportSize
+        local cx, cy = math.floor(vp.X * 0.5), math.floor(vp.Y * 0.5)
+        pcall(function() VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1) end)
+        task.defer(function()
+            pcall(function() VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 1) end)
+            pressing = false
+        end)
+    else
+        lastPressPath = "Keypress"
+        pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
+        pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game) end)
+        if fastClash then
+            -- Fast-release on next scheduler tick: 100% genuine InputBegan telemetry, zero holdMs bottleneck
+            task.defer(function()
+                pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
+                pressing = false
+            end)
+        else
+            task.delay(math.max(0.015, C.holdMs / 1000), function()
+                pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
+                pressing = false
+            end)
+        end
+    end
     if origCF and cam then
         -- Hold aimed camera for 1 render frame so Blade Ball's InputBegan reads it, then restore
         task.delay(0.016, function()
             pcall(function()
                 if workspace.CurrentCamera == cam then cam.CFrame = origCF end
             end)
-        end)
-    end
-    if fastClash then
-        -- Fast-release on next scheduler tick: 100% genuine InputBegan telemetry, zero holdMs bottleneck
-        task.defer(function()
-            pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
-            pressing = false
-        end)
-    else
-        task.delay(math.max(0.015, C.holdMs / 1000), function()
-            pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
-            pressing = false
         end)
     end
     return true
@@ -867,7 +896,8 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     if reason == "manual" then
         if pressing or (now - pressAt < spamSec) then return false end
         pending = nil
-        if not press(true) then return false end
+        local curveOv = (C.clashCurve and (d0 or 999) <= 14) and C.clashCurveDir or nil
+        if not press(true, curveOv) then return false end
         ST.press = ST.press + 1
         pressAt = now
         readyAt = now + spamSec
@@ -899,7 +929,8 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     end
     if pressing then return false end
     if not settlePending(now, b, reason) then return false end
-    if not press(isFastReason or isSpamReason) then return false end
+    local curveOv = (C.clashCurve and isCloseClash and (d0 or 999) <= 13) and C.clashCurveDir or nil
+    if not press(isFastReason or isSpamReason, curveOv) then return false end
     ST.press = ST.press + 1
     pressAt = now
     local fastCd = isCloseClash and math.clamp(interval or 0.018, 0.016, 0.036) or 0.032
@@ -1430,11 +1461,40 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         end
     end
 
-    if C.clashSpacing and enemyNear <= 8 and enemyNearPos and r and h then
+    -- Lethal-RTT Auto Ability Breaker: when face-to-face clash crosses physical RTT wall (d / v <= ping * 1.35)
+    local lethalBall = panicBall or clashBall or abilityBall
+    local lethalD = (lethalBall == panicBall and panicD) or (lethalBall == clashBall and clashD) or abilityD
+    if C.clashAbility and lethalBall and not blocked and enemyNear <= 12 and lethalD <= 14
+        and now - lastAbilityAt > 1.0 and abilityReady() then
+        local lv = lethalBall.AssemblyLinearVelocity.Magnitude
+        if lv >= 90 and (lethalD / lv) <= math.max(0.055, latency * 1.35) then
+            lastAbilityAt = now
+            local key = abilityKey()
+            pcall(function() VIM:SendKeyEvent(true, key, false, game) end)
+            task.delay(0.03, function()
+                pcall(function() VIM:SendKeyEvent(false, key, false, game) end)
+            end)
+            ST.ability = ST.ability + 1
+            L(string.format("CLASH-ABILITY d=%.0f v=%.0f rtt=%.0fms", lethalD, lv, latency * 1000))
+        end
+    end
+
+    if C.clashSpacing and enemyNear <= 10 and enemyNearPos and r and h then
         local me = r.Position
         local away = Vector3.new(me.X - enemyNearPos.X, 0, me.Z - enemyNearPos.Z)
         if away.Magnitude > 0.2 then
-            h:MoveTo(me + away.Unit * 6)
+            if now - clashState.strafeAt > 0.45 then
+                clashState.strafeAt = now
+                clashState.strafeSign = -clashState.strafeSign
+            end
+            local dir = away.Unit
+            local perp = Vector3.new(-dir.Z, 0, dir.X) * clashState.strafeSign
+            local moveDir = (dir * 0.85 + perp * 0.52).Unit
+            h:MoveTo(me + moveDir * math.max(5, 13 - enemyNear))
+            if enemyNear <= 6 and now - clashState.lastJumpAt > 0.75 then
+                clashState.lastJumpAt = now
+                pcall(function() h.Jump = true end)
+            end
         end
     elseif C.autoFollow and followBall and r and h then
         local bp = followBall.Position
@@ -2872,6 +2932,7 @@ task.spawn(function()
     end
 end)
 
+do
 local c1 = section(T.Clash, "Clash", true)
 textLabel(T.Clash, "Clash is not a special mechanic. The wiki defines it as two\nplayers very close spamming parry, and the live client confirms\nit: Standoff is only a SHOWDOWN banner, there is no clash mode.\nSo the counter is honest close-range spam.")
 
@@ -2882,9 +2943,36 @@ chk(c1, "clashSpam", {
 })
 
 chk(c1, "clashSpacing", {
-    Label = "Clash Micro-Spacing (keep 6+ studs from face-hug)",
+    Label = "Smart Micro-Kite & Strafe (keep 10-13 studs)",
     Value = C.clashSpacing,
     Callback = function(_, v) C.clashSpacing = v end,
+})
+
+chk(c1, "clashCurve", {
+    Label = "Auto Clash Curve Flick (break enemy spam rhythm)",
+    Value = C.clashCurve,
+    Callback = function(_, v) C.clashCurve = v end,
+})
+
+cmb(c1, "clashCurveDir", {
+    Label = "Clash Curve Direction",
+    Items = { "Up", "Random", "Backwards", "Left", "Right" },
+    Selected = C.clashCurveDir,
+    Callback = function(_, v)
+        if type(v) == "string" and v ~= "" then C.clashCurveDir = v end
+    end,
+})
+
+chk(c1, "clashAbility", {
+    Label = "Lethal-RTT Auto Ability (auto Q when d/v <= ping)",
+    Value = C.clashAbility,
+    Callback = function(_, v) C.clashAbility = v end,
+})
+
+chk(c1, "dualBindSpam", {
+    Label = "Dual-Bind Keypress (alternate F + Click on clash/spam)",
+    Value = C.dualBindSpam,
+    Callback = function(_, v) C.dualBindSpam = v end,
 })
 
 sld(c1, "clashDist", {
@@ -2932,6 +3020,7 @@ sld(c2, "spamIntervalMs", {
 })
 
 textLabel(c2, "Hold the spam key (default X) for rapid clash presses at the chosen interval.\nAuto Spam only fires when the ball targets you (not from you) in clash range\nand respects Cooldown Protection so it won't burn your parry on slow balls.")
+end
 
 local c3 = section(T.Clash, "Movement", false)
 chk(c3, "autoFollow", {
