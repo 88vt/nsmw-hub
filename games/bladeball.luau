@@ -902,7 +902,14 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
             strict = (reason == "Predictive" or reason == "Reactive"),
 
             life = math.clamp(d0 / math.max(40, b.AssemblyLinearVelocity.Magnitude) + 0.30, 0.45, 1.5) }
-        if st then st.handled = true; st.handledAt = now end
+        if st then
+            local bv = b.AssemblyLinearVelocity
+            st.handled = true
+            st.handledAt = now
+            st.handledSpeed = bv.Magnitude
+            st.handledVel = bv
+            st.handledFrom = b:GetAttribute("from")
+        end
         lastPressInfo = string.format("%s d0=%.0f v=%.0f", reason, d0, b.AssemblyLinearVelocity.Magnitude)
         L(string.format("PRESS[%s] d=%.0f ttr=%.2f |v|=%.0f from=%s", reason, d0, ttr or 0, b.AssemblyLinearVelocity.Magnitude, tostring(b:GetAttribute("from"))))
     else
@@ -966,7 +973,6 @@ local function hookBallTarget(b)
         local pos = b.Position
         local ballRad = math.min(b.Size.X, b.Size.Z) * 0.5
         local d = math.min(math.max(0, ballDist(pos, me) - ballRad), math.max(0, ballDist(pos, myPred) - ballRad))
-        if b:GetAttribute("from") == lp.Name and d > 12 then return end
         local v = b.AssemblyLinearVelocity
         if v.Magnitude < 6 and d > 3.5 then return end
         local relV3 = v - myVel
@@ -974,11 +980,11 @@ local function hookBallTarget(b)
         local approachV = vec3.Magnitude > 0.5 and -(vec3.Unit):Dot(relV3) or 0
         local extraLat = math.max(0, latency - BASE_LAT)
         local panicRange = range + C.contactMargin + extraLat * math.min(math.max(0, approachV), 320)
-        if (not st.handled or d <= 14) and (approachV > 0 or d <= range * 0.95) and d <= panicRange then
+        if not st.handled and (approachV > 0 or d <= range * 0.95) and d <= panicRange then
             if tryPress(now, b, r, h, "panic", d, st, 0.018, 0) then
                 ST.panic = ST.panic + 1
             end
-        elseif C.clashSpam and d <= (C.clashDist + extraLat * 100) then
+        elseif not st.handled and C.clashSpam and d <= (C.clashDist + extraLat * 100) then
             local tc = approachV > C.minClosing and (d - range) / approachV or math.huge
             if (approachV > C.minClosing and tc <= 0.22 + extraLat) or d <= range + 5 then
                 if tryPress(now, b, r, h, "clash", d, st, 0.018, tc) then
@@ -1055,7 +1061,6 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
     local cand, candT, candNet, candSt = nil, math.huge, nil, nil
     local nFast, nTgt, nLate, nBlocked = 0, 0, 0, 0
     local clashBall, clashSt, clashD = nil, nil, math.huge
-    local kissBall, kissSt, kissD = nil, nil, math.huge
     local spamBall, spamSt, spamD = nil, nil, math.huge
     local panicBall, panicSt, panicD = nil, nil, math.huge
     local abilityBall, abilityD = nil, math.huge
@@ -1125,8 +1130,26 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                     and not (pending and pending.ball == b) then
                     st.handled = false
                 end
-                if st.handled and d <= 15 and enemyNear <= 15 and st.handledAt and now - st.handledAt > 0.05 then
-                    st.handled = false
+                -- Sub-tick bounce detection: if target went me -> enemy -> me within a single server snapshot,
+                -- speed jumps or velocity flips sharply; ONLY then clear handled (never double-tap in-flight packets!).
+                if isTgt and st.handled and st.handledAt then
+                    local dtH = now - st.handledAt
+                    if dtH >= 0.024 and d <= 14 and enemyNear <= 14 then
+                        local vMag = v.Magnitude
+                        local speedJump = st.handledSpeed and (vMag >= st.handledSpeed + 4)
+                        local dirFlip = st.handledVel and st.handledVel.Magnitude > 5 and vMag > 5
+                            and (st.handledVel.Unit:Dot(v.Unit) < 0.25)
+                        if speedJump or dirFlip then
+                            st.handled = false
+                            readyAt = now
+                            nextPressAt = now
+                            deflectBypassUntil = now + 1.5
+                        end
+                    end
+                    -- Fallback retry only after >1 full RTT if ball is STILL targeting us at lethal range
+                    if st.handled and dtH >= math.max(0.16, latency * 1.5 + 0.07) and d <= range + C.contactMargin then
+                        st.handled = false
+                    end
                 end
 
                 if d < 60 then
@@ -1150,23 +1173,11 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                 local extraLat = math.max(0, latency - BASE_LAT)
                 local clashDistEff = C.clashDist + extraLat * 100
                 local fromMe = b:GetAttribute("from") == lp.Name
-                local fromOk = (not fromMe) or (d <= 12)
-                if isTgt and fromOk and ballMoving and d <= clashDistEff
+                local fromOk = (not fromMe) or (d <= 14)
+                if isTgt and not st.handled and fromOk and ballMoving and d <= clashDistEff
                     and (approachV > C.minClosing * 0.35 or d <= range + 5) then
                     if d < clashD then
                         clashBall, clashSt, clashD = b, st, d
-                    end
-                end
-
-                -- Point-blank ("mepet") clash continuation: when face-to-face with an enemy and actively
-                -- clashing, don't wait 60-150ms for target replication while the ball bounces in 15-30ms.
-                local kissEnemyCap = math.min(12, math.max(8, C.clashEnemyDist))
-                local kissBallCap = math.min(14, math.max(10, C.clashDist))
-                if C.clashSpam and enemyNear <= kissEnemyCap and enemyNearPos and d <= kissBallCap
-                    and v.Magnitude >= 15 and (now <= clashState.activeUntil or now - lastDeflectAt <= 0.55 or isTgt) then
-                    local bToEnemy = (pos - enemyNearPos).Magnitude
-                    if bToEnemy <= kissBallCap + 4 and d < kissD then
-                        kissBall, kissSt, kissD = b, st, d
                     end
                 end
 
@@ -1383,14 +1394,6 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         end
     end
 
-    if not fired and C.clashSpam and kissBall and not blocked then
-        local kissIv = math.clamp(enemyNear / math.max(kissBall.AssemblyLinearVelocity.Magnitude, 90), 0.016, 0.034)
-        if tryPress(now, kissBall, r, h, "clash", kissD, kissSt, kissIv, 0) then
-            ST.clash = ST.clash + 1
-            fired = true
-        end
-    end
-
     if spamHeld and not blocked then
         tryPress(now, spamBall, r, h, "manual", spamD, spamSt, C.spamIntervalMs / 1000)
     end
@@ -1422,12 +1425,11 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         end
     end
 
-    if C.clashSpacing and enemyNear <= 7 and followBall and r and h then
-        local bp = followBall.Position
+    if C.clashSpacing and enemyNear <= 8 and enemyNearPos and r and h then
         local me = r.Position
-        local away = Vector3.new(me.X - bp.X, 0, me.Z - bp.Z)
+        local away = Vector3.new(me.X - enemyNearPos.X, 0, me.Z - enemyNearPos.Z)
         if away.Magnitude > 0.2 then
-            h:MoveTo(me + away.Unit * 5)
+            h:MoveTo(me + away.Unit * 6)
         end
     elseif C.autoFollow and followBall and r and h then
         local bp = followBall.Position
