@@ -22,7 +22,7 @@ if S.dropConn then pcall(function() S.dropConn:Disconnect() end) end
 if S.taskConn then pcall(function() S.taskConn:Disconnect() end) end
 if S.autoConn then pcall(function() S.autoConn:Disconnect() end) end
 if S.mainWindow then pcall(function() S.mainWindow:Remove() end) end
-if S.hudWindow then pcall(function() S.hudWindow:Remove() end) end
+if S.hudWindow then pcall(function() if S.hudWindow.Destroy then S.hudWindow:Destroy() elseif S.hudWindow.Remove then S.hudWindow:Remove() end end) end
 
 S.farmOn       = S.farmOn ~= false
 S.targetMode   = S.targetMode or "Nearest"
@@ -1906,54 +1906,38 @@ UI.about(T.About, {
     controls = "Ctrl+U  window    Ctrl+H  HUD    Ctrl+J  reset layout",
 })
 
-S.hudWindow = ImGui:CreateWindow({
-    Title = "NSMW HUD",
-    AutoSize = "Y",
-    NoTitleBar = true,
-    NoClose = true,
-    NoCollapse = true,
-    NoResize = true,
-    TabsBar = false,
-})
-S.hudWindow.Window.Name = "NsmmHudWindow"
-
-local hudTab = S.hudWindow:CreateTab({ Name = "hud", Visible = true })
-local hudTitle = hudTab:Label({})
-local hudBody = hudTab:Label({})
-
-S.hudWindow:SetSize(UDim2.fromOffset(360, 145))
-S.hudWindow:SetPosition(UDim2.fromOffset(16, 96))
-
-S.hudWindow.SetOpen = function(self, open)
-    if open then
-        S.hudWindow:SetSize(UDim2.fromOffset(360, 145))
-        pcall(function() S.hudWindow.Window.Content.Body.Visible = true end)
-    end
-    self.Open = true
-    return self
-end
-
-local function setHudTitle(text) pcall(function() hudTitle.Text = tostring(text) end) end
-local function setHudBody(text) pcall(function() hudBody.Text = tostring(text) end) end
-setHudTitle("NSMW")
-
 local HUD_COLORS = {
-    Idle    = Color3.fromRGB(120, 220, 255),
-    success = Color3.fromRGB(120, 240, 170),
-    warning = Color3.fromRGB(255, 200, 110),
-    error   = Color3.fromRGB(255, 120, 120),
-    info    = Color3.fromRGB(150, 170, 255),
+    Idle    = Color3.fromRGB(96, 165, 250),
+    success = Color3.fromRGB(75, 225, 145),
+    warning = Color3.fromRGB(255, 195, 70),
+    error   = Color3.fromRGB(255, 85, 95),
+    info    = Color3.fromRGB(147, 197, 253),
 }
+
+S.hudWindow = (type(UI.hud) == "function") and UI.hud({
+    name = "NSMW_CursedHUD",
+    title = "Target: -",
+    status = "IDLE",
+    footerTag = "WORLD",
+    width = 416,
+    visible = S.hudVisible,
+}) or nil
+
+local function syncHudCheckbox(v)
+    if not (S.ui and S.ui.hud) then return end
+    S.syncingHud = true
+    pcall(function()
+        if S.ui.hud.SetValue then S.ui.hud:SetValue(v)
+        elseif S.ui.hud.SetTicked then S.ui.hud:SetTicked(v) end
+    end)
+    S.syncingHud = false
+end
 
 function S.setHudVisible(v)
     if S.syncingHud then return S.hudVisible end
     S.hudVisible = v and true or false
     if S.hudWindow then pcall(function() S.hudWindow:SetVisible(S.hudVisible) end) end
-    if S.ui and S.ui.hud then
-        S.syncingHud = true
-        pcall(function() S.ui.hud:SetTicked(S.hudVisible) end)
-        S.syncingHud = false
-    end
+    syncHudCheckbox(S.hudVisible)
     return S.hudVisible
 end
 function S.toggleHud() return S.setHudVisible(not S.hudVisible) end
@@ -1975,14 +1959,6 @@ function S.resetLayout()
     local win = S.mainWindow
     if win then
         pcall(function()
-            win:SetSize(UDim2.fromOffset(680, 560))
-            local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize
-                or Vector2.new(1920, 1080)
-            local w = math.min(680, vp.X - 40)
-            local h = math.min(585, vp.Y - 40)
-            local x = math.max(20, math.floor((vp.X - w) / 2))
-            local y = math.max(20, math.floor((vp.Y - h) / 2))
-            win:SetPosition(UDim2.fromOffset(x, y))
             win:SetOpen(true)
             win:SetVisible(true)
         end)
@@ -1990,27 +1966,31 @@ function S.resetLayout()
     S.windowVisible = true
     if S.hudWindow then
         pcall(function()
-            S.hudWindow:SetSize(UDim2.fromOffset(360, 145))
-            S.hudWindow:SetPosition(UDim2.fromOffset(16, 96))
+            if S.hudWindow.ResetPosition then S.hudWindow:ResetPosition() end
             S.hudWindow:SetVisible(true)
         end)
     end
     S.hudVisible = true
-    if S.ui and S.ui.hud then pcall(function() S.ui.hud:SetTicked(true) end) end
+    syncHudCheckbox(true)
     return true
 end
 
 S.flashToken = 0
+S.flashText = nil
+S.flashColor = nil
 S.flashHud = function(kind)
     local color = HUD_COLORS[kind] or HUD_COLORS.Idle
     S.flashToken = (S.flashToken or 0) + 1
     local token = S.flashToken
-    setHudTitle("NSMW  ·  " .. tostring(kind or "info"))
-    pcall(function() hudTitle.TextColor3 = color end)
-    task.delay(1.1, function()
+    S.flashText = tostring(kind or "info"):upper()
+    S.flashColor = color
+    if S.hudWindow then
+        pcall(function() S.hudWindow:SetFooter("EVENT", S.flashText, color) end)
+    end
+    task.delay(1.4, function()
         if S.flashToken ~= token then return end
-        setHudTitle("NSMW")
-        pcall(function() hudTitle.TextColor3 = HUD_COLORS.Idle end)
+        S.flashText = nil
+        S.flashColor = nil
     end)
 end
 
@@ -2018,7 +1998,7 @@ S.hudLast = nil
 local rateClock = 0
 local hudClock = 0
 S.hudConn = RunService.Heartbeat:Connect(function()
-    if S.gen ~= MYGEN or not S.hudVisible then return end
+    if S.gen ~= MYGEN or not S.hudVisible or not S.hudWindow then return end
     local now = os.clock()
     if now - hudClock < 0.25 then return end
     hudClock = now
@@ -2047,22 +2027,38 @@ S.hudConn = RunService.Heartbeat:Connect(function()
             eta = string.format("%.1fd", mins / 1440)
         end
     end
-    local lines = {
-        (S.farmOn and "FARM ON" or "FARM off") .. (S.panic and "   PANIC" or ""),
-        "target " .. (t and t.model.Name or "-")
-            .. (t and string.format("  %.0f/%.0f", t.hum.Health, t.hum.MaxHealth) or ""),
-        "dps " .. fmt0(S.meter.dps) .. "   hits " .. tostring(S.meter.hits),
-        "hp " .. (hum and string.format("%.0f/%.0f", hum.Health, hum.MaxHealth) or "-")
-            .. "   world " .. tostring(base("world")),
-        string.format("lv %d   exp/min %s", lv, fmt(perMin)),
-        string.format("next %s (%s)   pts %d",
-            fmt(need), eta,
-            math.max(0, attrBudget() - attrSpent())),
-    }
-    local text = table.concat(lines, "\n")
-    if text ~= S.hudLast then
-        S.hudLast = text
-        setHudBody(text)
+
+    local stTxt = S.panic and "PANIC" or (S.farmOn and "FARMING" or "IDLE")
+    local stCol = S.panic and HUD_COLORS.error or (S.farmOn and HUD_COLORS.success or HUD_COLORS.Idle)
+    S.hudWindow:SetStatus(stTxt, stCol)
+
+    if t and t.model and t.hum then
+        S.hudWindow:SetTitle(string.format("%s · %s/%s", t.model.Name, fmt(t.hum.Health), fmt(t.hum.MaxHealth)))
+        local hpPct = (t.hum.MaxHealth and t.hum.MaxHealth > 0) and (t.hum.Health / t.hum.MaxHealth) or 0
+        S.hudWindow:SetProgress(hpPct, stCol)
+    else
+        S.hudWindow:SetTitle("No active target")
+        local pPct = (hum and hum.MaxHealth and hum.MaxHealth > 0) and (hum.Health / hum.MaxHealth) or 0.1
+        S.hudWindow:SetProgress(pPct, stCol)
+    end
+
+    S.hudWindow:SetMetric(fmt0(S.meter.dps) .. " DPS", stCol)
+
+    local hpStr = hum and string.format("%s/%s", fmt(hum.Health), fmt(hum.MaxHealth)) or "--"
+    local pts = math.max(0, attrBudget() - attrSpent())
+    S.hudWindow:SetStats({
+        { label = "HP",      value = hpStr },
+        { label = "LEVEL",   value = "Lv." .. tostring(lv) },
+        { label = "EXP/MIN", value = fmt(perMin) },
+        { label = "NEXT",    value = string.format("%s (%s)", fmt(need), eta), color = pts > 0 and HUD_COLORS.warning or nil },
+    })
+
+    if not S.flashText then
+        S.hudWindow:SetFooter(
+            "WORLD",
+            string.format("W%s  ·  Hits: %d  ·  Free Pts: %d", tostring(base("world") or "?"), tonumber(S.meter.hits) or 0, pts),
+            HUD_COLORS.info
+        )
     end
 end)
 

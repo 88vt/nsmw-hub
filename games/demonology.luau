@@ -499,359 +499,18 @@ end
 local function espClearAll()
     clearTracer()
     for k in pairs(S.espEntries) do espDropEntry(k) end
+    if S.hud then
+        pcall(function() S.hud:Destroy() end)
+        S.hud = nil
+    end
     if S.espGui then
         pcall(function() S.espGui:Destroy() end)
         S.espGui = nil
-        S.hud = nil
     end
     if S.espHlFolder then pcall(function() S.espHlFolder:Destroy() end); S.espHlFolder = nil end
 end
 
 local EV_SHORT = { "EMF", "BOX", "BOOK", "FREEZ", "ORB", "PRINT", "LASER", "WITHR" }
-
-local function makeGlassCapsule(parent, name, w, h, radius)
-    local wrap = Instance.new("Frame")
-    wrap.Name = name
-    wrap.Size = UDim2.fromOffset(w, h)
-    wrap.BackgroundTransparency = 1
-    wrap.Parent = parent
-
-    local shadow = Instance.new("Frame")
-    shadow.Size = UDim2.new(1, 4, 1, 5)
-    shadow.Position = UDim2.fromOffset(-2, 1)
-    shadow.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-    shadow.BackgroundTransparency = 0.72
-    shadow.BorderSizePixel = 0
-    shadow.ZIndex = 1
-    shadow.Parent = wrap
-    local shC = Instance.new("UICorner"); shC.CornerRadius = UDim.new(0, radius + 2); shC.Parent = shadow
-
-    local glass = Instance.new("Frame")
-    glass.Name = "Glass"
-    glass.Size = UDim2.fromScale(1, 1)
-    glass.BackgroundColor3 = Color3.fromRGB(24, 31, 46)
-    glass.BackgroundTransparency = 0.28
-    glass.BorderSizePixel = 0
-    glass.ClipsDescendants = true
-    glass.ZIndex = 2
-    glass.Parent = wrap
-    local gC = Instance.new("UICorner"); gC.CornerRadius = UDim.new(0, radius); gC.Parent = glass
-
-    local gGrad = Instance.new("UIGradient")
-    gGrad.Rotation = 135
-    gGrad.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, Color3.fromRGB(58, 72, 102)),
-        ColorSequenceKeypoint.new(0.45, Color3.fromRGB(20, 26, 38)),
-        ColorSequenceKeypoint.new(1, Color3.fromRGB(34, 44, 64)),
-    })
-    gGrad.Transparency = NumberSequence.new({
-        NumberSequenceKeypoint.new(0, 0.20),
-        NumberSequenceKeypoint.new(0.5, 0.36),
-        NumberSequenceKeypoint.new(1, 0.24),
-    })
-    gGrad.Parent = glass
-
-    local rim = Instance.new("UIStroke")
-    rim.Thickness = 1.25
-    rim.Color = Color3.fromRGB(255, 255, 255)
-    rim.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-    rim.Parent = glass
-    local rimGrad = Instance.new("UIGradient")
-    rimGrad.Rotation = 35
-    rimGrad.Transparency = NumberSequence.new({
-        NumberSequenceKeypoint.new(0, 0.38),
-        NumberSequenceKeypoint.new(0.32, 0.86),
-        NumberSequenceKeypoint.new(0.68, 0.88),
-        NumberSequenceKeypoint.new(1, 0.48),
-    })
-    rimGrad.Parent = rim
-
-    -- Top curved specular lens shimmer (signature iOS Liquid Glass highlight)
-    local sheen = Instance.new("Frame")
-    sheen.Name = "Sheen"
-    sheen.Size = UDim2.new(0.76, 0, 0, 1)
-    sheen.Position = UDim2.new(0.12, 0, 0, 1)
-    sheen.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-    sheen.BorderSizePixel = 0
-    sheen.ZIndex = 4
-    sheen.Parent = glass
-    local sGrad = Instance.new("UIGradient")
-    sGrad.Transparency = NumberSequence.new({
-        NumberSequenceKeypoint.new(0, 1),
-        NumberSequenceKeypoint.new(0.3, 0.32),
-        NumberSequenceKeypoint.new(0.7, 0.42),
-        NumberSequenceKeypoint.new(1, 1),
-    })
-    sGrad.Parent = sheen
-
-    return wrap, glass, rim
-end
-
-local function buildTacticalHud(sg)
-    local LEFT_W, RIGHT_W, H = 228, 336, 54
-    local root = Instance.new("Frame")
-    root.Name = "GhostDetectorHUD"
-    root.AnchorPoint = Vector2.new(0.5, 0)
-    root.Position = UDim2.new(0.5, 0, 0, 10)
-    root.Size = UDim2.fromOffset(S.hudCollapsed and LEFT_W or (LEFT_W + 8 + RIGHT_W), H)
-    root.BackgroundTransparency = 1
-    root.Visible = false
-    root.Parent = sg
-
-    local duoLayout = Instance.new("UIListLayout")
-    duoLayout.FillDirection = Enum.FillDirection.Horizontal
-    duoLayout.Padding = UDim.new(0, 8)
-    duoLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-    duoLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-    duoLayout.Parent = root
-
-    -- ── Left Capsule: Dynamic Ghost Status Island ──
-    local leftWrap, leftGlass = makeGlassCapsule(root, "StatusIsland", LEFT_W, H, 22)
-
-    local halo = Instance.new("Frame")
-    halo.Size = UDim2.fromOffset(16, 16)
-    halo.Position = UDim2.fromOffset(12, 9)
-    halo.BackgroundColor3 = COL_SAFE
-    halo.BackgroundTransparency = 0.76
-    halo.BorderSizePixel = 0
-    halo.ZIndex = 3
-    halo.Parent = leftGlass
-    local hC = Instance.new("UICorner"); hC.CornerRadius = UDim.new(1, 0); hC.Parent = halo
-
-    local dot = Instance.new("Frame")
-    dot.Size = UDim2.fromOffset(8, 8)
-    dot.Position = UDim2.new(0.5, -4, 0.5, -4)
-    dot.BackgroundColor3 = COL_SAFE
-    dot.BorderSizePixel = 0
-    dot.ZIndex = 4
-    dot.Parent = halo
-    local dC = Instance.new("UICorner"); dC.CornerRadius = UDim.new(1, 0); dC.Parent = dot
-
-    local stateLbl = Instance.new("TextLabel")
-    stateLbl.Size = UDim2.fromOffset(72, 18)
-    stateLbl.Position = UDim2.fromOffset(33, 8)
-    stateLbl.BackgroundTransparency = 1
-    stateLbl.Font = Enum.Font.GothamBlack
-    stateLbl.TextSize = 11
-    stateLbl.TextXAlignment = Enum.TextXAlignment.Left
-    stateLbl.TextColor3 = COL_SAFE
-    stateLbl.TextStrokeColor3 = Color3.new(0, 0, 0)
-    stateLbl.TextStrokeTransparency = 0.8
-    stateLbl.Text = "SAFE"
-    stateLbl.ZIndex = 3
-    stateLbl.Parent = leftGlass
-
-    local distLbl = Instance.new("TextLabel")
-    distLbl.Size = UDim2.fromOffset(48, 18)
-    distLbl.Position = UDim2.new(1, -86, 0, 8)
-    distLbl.BackgroundTransparency = 1
-    distLbl.Font = Enum.Font.GothamBlack
-    distLbl.TextSize = 12
-    distLbl.TextXAlignment = Enum.TextXAlignment.Right
-    distLbl.TextColor3 = COL_SAFE
-    distLbl.TextStrokeColor3 = Color3.new(0, 0, 0)
-    distLbl.TextStrokeTransparency = 0.8
-    distLbl.Text = "--"
-    distLbl.ZIndex = 3
-    distLbl.Parent = leftGlass
-
-    local miniBtn = Instance.new("TextButton")
-    miniBtn.Size = UDim2.fromOffset(22, 18)
-    miniBtn.Position = UDim2.new(1, -32, 0, 8)
-    miniBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-    miniBtn.BackgroundTransparency = 0.88
-    miniBtn.BorderSizePixel = 0
-    miniBtn.AutoButtonColor = false
-    miniBtn.Font = Enum.Font.GothamBold
-    miniBtn.TextSize = 11
-    miniBtn.TextColor3 = Color3.fromRGB(226, 236, 255)
-    miniBtn.Text = S.hudCollapsed and "+" or "—"
-    miniBtn.ZIndex = 4
-    miniBtn.Parent = leftGlass
-    local mC = Instance.new("UICorner"); mC.CornerRadius = UDim.new(1, 0); mC.Parent = miniBtn
-
-    local roomLbl = Instance.new("TextLabel")
-    roomLbl.Size = UDim2.new(1, -96, 0, 16)
-    roomLbl.Position = UDim2.fromOffset(14, 29)
-    roomLbl.BackgroundTransparency = 1
-    roomLbl.Font = Enum.Font.GothamSemibold
-    roomLbl.TextSize = 11
-    roomLbl.TextXAlignment = Enum.TextXAlignment.Left
-    roomLbl.TextTruncate = Enum.TextTruncate.AtEnd
-    roomLbl.TextColor3 = Color3.fromRGB(232, 240, 255)
-    roomLbl.TextStrokeColor3 = Color3.new(0, 0, 0)
-    roomLbl.TextStrokeTransparency = 0.82
-    roomLbl.Text = "Waiting for Job Site..."
-    roomLbl.ZIndex = 3
-    roomLbl.Parent = leftGlass
-
-    local tempLbl = Instance.new("TextLabel")
-    tempLbl.Size = UDim2.fromOffset(52, 16)
-    tempLbl.Position = UDim2.new(1, -78, 0, 29)
-    tempLbl.BackgroundTransparency = 1
-    tempLbl.Font = Enum.Font.GothamBold
-    tempLbl.TextSize = 10
-    tempLbl.TextXAlignment = Enum.TextXAlignment.Right
-    tempLbl.TextColor3 = Color3.fromRGB(186, 204, 232)
-    tempLbl.Text = "--"
-    tempLbl.ZIndex = 3
-    tempLbl.Parent = leftGlass
-
-    local fuseDot = Instance.new("Frame")
-    fuseDot.Size = UDim2.fromOffset(7, 7)
-    fuseDot.Position = UDim2.new(1, -20, 0, 34)
-    fuseDot.BackgroundColor3 = COL_HUNT
-    fuseDot.BorderSizePixel = 0
-    fuseDot.ZIndex = 3
-    fuseDot.Parent = leftGlass
-    local fC = Instance.new("UICorner"); fC.CornerRadius = UDim.new(1, 0); fC.Parent = fuseDot
-
-    local proxTrack = Instance.new("Frame")
-    proxTrack.Size = UDim2.new(0.78, 0, 0, 2)
-    proxTrack.Position = UDim2.new(0.11, 0, 1, -4)
-    proxTrack.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-    proxTrack.BackgroundTransparency = 0.88
-    proxTrack.BorderSizePixel = 0
-    proxTrack.ZIndex = 3
-    proxTrack.Parent = leftGlass
-    local ptC = Instance.new("UICorner"); ptC.CornerRadius = UDim.new(1, 0); ptC.Parent = proxTrack
-
-    local proxFill = Instance.new("Frame")
-    proxFill.Size = UDim2.new(0.08, 0, 1, 0)
-    proxFill.BackgroundColor3 = COL_SAFE
-    proxFill.BorderSizePixel = 0
-    proxFill.ZIndex = 4
-    proxFill.Parent = proxTrack
-    local pfC = Instance.new("UICorner"); pfC.CornerRadius = UDim.new(1, 0); pfC.Parent = proxFill
-
-    -- ── Right Capsule: Evidence Pills & Ghost Verdict Glass ──
-    local rightWrap, rightGlass = makeGlassCapsule(root, "EvidenceIsland", RIGHT_W, H, 22)
-    rightWrap.Visible = not S.hudCollapsed
-
-    local evRow = Instance.new("Frame")
-    evRow.Size = UDim2.new(1, -20, 0, 20)
-    evRow.Position = UDim2.fromOffset(10, 7)
-    evRow.BackgroundTransparency = 1
-    evRow.ZIndex = 3
-    evRow.Parent = rightGlass
-    local evLayout = Instance.new("UIListLayout")
-    evLayout.FillDirection = Enum.FillDirection.Horizontal
-    evLayout.Padding = UDim.new(0, 3)
-    evLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-    evLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-    evLayout.Parent = evRow
-
-    local evChips = {}
-    for id = 1, 8 do
-        local chip = Instance.new("TextButton")
-        chip.Size = UDim2.fromOffset(36, 18)
-        chip.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-        chip.BackgroundTransparency = 0.91
-        chip.BorderSizePixel = 0
-        chip.AutoButtonColor = false
-        chip.Font = Enum.Font.GothamBold
-        chip.TextSize = 8
-        chip.TextColor3 = Color3.fromRGB(162, 178, 206)
-        chip.Text = EV_SHORT[id]
-        chip.ZIndex = 4
-        chip.Parent = evRow
-        local chC = Instance.new("UICorner"); chC.CornerRadius = UDim.new(1, 0); chC.Parent = chip
-        local chS = Instance.new("UIStroke")
-        chS.Thickness = 1
-        chS.Color = Color3.fromRGB(255, 255, 255)
-        chS.Transparency = 0.86
-        chS.Parent = chip
-        chip.MouseButton1Click:Connect(function()
-            S.manualEv[id] = not S.manualEv[id]
-            computeMatchingGhosts()
-        end)
-        evChips[id] = { btn = chip, stroke = chS }
-    end
-
-    local vTag = Instance.new("TextLabel")
-    vTag.Size = UDim2.fromOffset(44, 16)
-    vTag.Position = UDim2.fromOffset(14, 30)
-    vTag.BackgroundTransparency = 1
-    vTag.Font = Enum.Font.GothamBlack
-    vTag.TextSize = 9
-    vTag.TextXAlignment = Enum.TextXAlignment.Left
-    vTag.TextColor3 = Color3.fromRGB(148, 168, 204)
-    vTag.Text = "GHOST"
-    vTag.ZIndex = 3
-    vTag.Parent = rightGlass
-
-    local verdictLbl = Instance.new("TextLabel")
-    verdictLbl.Size = UDim2.new(1, -152, 0, 16)
-    verdictLbl.Position = UDim2.fromOffset(58, 30)
-    verdictLbl.BackgroundTransparency = 1
-    verdictLbl.Font = Enum.Font.GothamBold
-    verdictLbl.TextSize = 11
-    verdictLbl.TextXAlignment = Enum.TextXAlignment.Left
-    verdictLbl.TextTruncate = Enum.TextTruncate.AtEnd
-    verdictLbl.TextColor3 = Color3.fromRGB(234, 242, 255)
-    verdictLbl.TextStrokeColor3 = Color3.new(0, 0, 0)
-    verdictLbl.TextStrokeTransparency = 0.82
-    verdictLbl.Text = "Scanning..."
-    verdictLbl.ZIndex = 3
-    verdictLbl.Parent = rightGlass
-
-    local vitalsLbl = Instance.new("TextLabel")
-    vitalsLbl.Size = UDim2.fromOffset(82, 16)
-    vitalsLbl.Position = UDim2.new(1, -94, 0, 30)
-    vitalsLbl.BackgroundTransparency = 1
-    vitalsLbl.Font = Enum.Font.GothamMedium
-    vitalsLbl.TextSize = 9
-    vitalsLbl.TextXAlignment = Enum.TextXAlignment.Right
-    vitalsLbl.TextColor3 = Color3.fromRGB(168, 186, 214)
-    vitalsLbl.Text = "E:100 S:100"
-    vitalsLbl.ZIndex = 3
-    vitalsLbl.Parent = rightGlass
-
-    -- Collapse Duo -> Single Dynamic Island pill
-    miniBtn.MouseButton1Click:Connect(function()
-        S.hudCollapsed = not S.hudCollapsed
-        rightWrap.Visible = not S.hudCollapsed
-        root.Size = UDim2.fromOffset(S.hudCollapsed and LEFT_W or (LEFT_W + 8 + RIGHT_W), H)
-        miniBtn.Text = S.hudCollapsed and "+" or "—"
-    end)
-
-    -- Drag either capsule to reposition the Duo anywhere
-    local dragging, dragStart, startPos = false, nil, nil
-    local function beginDrag(inp)
-        if inp.UserInputType == Enum.UserInputType.MouseButton1 then
-            dragging = true
-            dragStart = inp.Position
-            startPos = root.Position
-        end
-    end
-    leftGlass.InputBegan:Connect(beginDrag)
-    rightGlass.InputBegan:Connect(beginDrag)
-    conn(UserInputService.InputChanged:Connect(function(inp)
-        if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement and dragStart and startPos then
-            local delta = inp.Position - dragStart
-            root.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
-        end
-    end))
-    conn(UserInputService.InputEnded:Connect(function(inp)
-        if inp.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
-    end))
-
-    return {
-        card = root,
-        halo = halo,
-        dot = dot,
-        stateLbl = stateLbl,
-        roomLbl = roomLbl,
-        distLbl = distLbl,
-        tempLbl = tempLbl,
-        fuseDot = fuseDot,
-        proxFill = proxFill,
-        chips = evChips,
-        vTag = vTag,
-        verdictLbl = verdictLbl,
-        vitalsLbl = vitalsLbl,
-    }
-end
 
 local function espEnsureGui()
     local pg = LP:FindFirstChildOfClass("PlayerGui")
@@ -865,7 +524,24 @@ local function espEnsureGui()
         sg.DisplayOrder = 55
         sg.Parent = pg
         S.espGui = sg
-        S.hud = buildTacticalHud(sg)
+    end
+    if not (S.hud and S.hud.ScreenGui and S.hud.ScreenGui.Parent == pg) then
+        local ui = G.NSMW_UI
+        if type(ui) == "table" and type(ui.hud) == "function" then
+            S.hud = ui.hud({
+                name = "NSMW_DemonologyHUD",
+                title = "Waiting for Job Site...",
+                status = "SAFE",
+                footerTag = "GHOST",
+                width = 432,
+                visible = S.cfg.hudOn,
+                chips = EV_SHORT,
+                onChipClick = function(id)
+                    S.manualEv[id] = not S.manualEv[id]
+                    computeMatchingGhosts()
+                end,
+            })
+        end
     end
     if not (S.espHlFolder and S.espHlFolder.Parent == workspace) then
         if S.espHlFolder then pcall(function() S.espHlFolder:Destroy() end) end
@@ -1072,9 +748,10 @@ local function stepEspAndHud()
         if not keep[k] or not k.Parent then espDropEntry(k) end
     end
 
-    -- Update iOS Liquid Glass Duo HUD
+    -- Update Starlight-Matched Responsive HUD
     local H = S.hud
-    if H and H.card then
+    if H then
+        H:SetVisible(cfg.hudOn)
         if cfg.hudOn then
             local stateCol, stateTxt
             if gVis then
@@ -1084,88 +761,45 @@ local function stepEspAndHud()
             else
                 stateCol, stateTxt = COL_SAFE, "SAFE"
             end
-            H.halo.BackgroundColor3 = stateCol
-            H.dot.BackgroundColor3 = stateCol
-            H.stateLbl.Text = stateTxt
-            H.stateLbl.TextColor3 = stateCol
+            H:SetStatus(stateTxt, stateCol)
 
             if g then
                 local rmTxt = (curRoom ~= "-" and curRoom ~= favRoom) and (favRoom .. " -> " .. curRoom) or favRoom
-                H.roomLbl.Text = rmTxt
+                H:SetTitle(rmTxt)
             else
-                H.roomLbl.Text = "Waiting for Job Site..."
+                H:SetTitle("Waiting for Job Site...")
             end
 
-            H.distLbl.Text = gDist < 9000 and (tostring(math.floor(gDist + 0.5)) .. "m") or "--"
-            H.distLbl.TextColor3 = stateCol
+            H:SetMetric(gDist < 9000 and (tostring(math.floor(gDist + 0.5)) .. "m") or "--", stateCol)
+            H:SetProgress(gDist < 9000 and math.clamp(1 - (gDist / 45), 0.06, 1) or 0.06, stateCol)
 
-            local prox = gDist < 9000 and math.clamp(1 - (gDist / 45), 0.06, 1) or 0.06
-            H.proxFill.Size = UDim2.new(prox, 0, 1, 0)
-            H.proxFill.BackgroundColor3 = stateCol
-
-            if S.lowestTemp < 90 then
-                H.tempLbl.Text = string.format("%.1f°C", S.lowestTemp)
-                H.tempLbl.TextColor3 = S.lowestTemp < 0 and Color3.fromRGB(125, 240, 255) or Color3.fromRGB(196, 212, 238)
-            else
-                H.tempLbl.Text = "--"
-                H.tempLbl.TextColor3 = Color3.fromRGB(148, 166, 196)
-            end
-            H.fuseDot.BackgroundColor3 = fbOn and COL_SAFE or COL_HUNT
-
+            local tempStr = S.lowestTemp < 90 and string.format("%.1f°C", S.lowestTemp) or "--"
+            local tempCol = (S.lowestTemp < 0) and Color3.fromRGB(103, 232, 249) or nil
             local energy = math.floor(tonumber(LP:GetAttribute("Energy")) or 0)
             local stam = math.floor(tonumber(LP:GetAttribute("Stamina")) or 0)
-            H.vitalsLbl.Text = string.format("E:%d%% · S:%d%%", energy, stam)
+            H:SetStats({
+                { label = "TEMP",    value = tempStr,                   color = tempCol },
+                { label = "FUSE",    value = fbOn and "ON" or "OFF",    color = fbOn and COL_SAFE or COL_HUNT },
+                { label = "ENERGY",  value = tostring(energy) .. "%",   color = energy < 35 and COL_WARN or nil },
+                { label = "STAMINA", value = tostring(stam) .. "%",     color = stam < 25 and COL_WARN or nil },
+            })
 
+            local chipStates = {}
             for id = 1, 8 do
-                local ch = H.chips[id]
-                local isAuto = S.autoEv[id] == true
-                local isMan = S.manualEv[id] == true
-                if isAuto then
-                    ch.btn.BackgroundColor3 = Color3.fromRGB(56, 189, 248)
-                    ch.btn.BackgroundTransparency = 0.66
-                    ch.btn.TextColor3 = Color3.fromRGB(224, 247, 255)
-                    ch.stroke.Color = Color3.fromRGB(125, 211, 252)
-                    ch.stroke.Transparency = 0.35
-                elseif isMan then
-                    ch.btn.BackgroundColor3 = Color3.fromRGB(245, 158, 11)
-                    ch.btn.BackgroundTransparency = 0.66
-                    ch.btn.TextColor3 = Color3.fromRGB(254, 243, 199)
-                    ch.stroke.Color = Color3.fromRGB(252, 211, 77)
-                    ch.stroke.Transparency = 0.35
-                else
-                    ch.btn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-                    ch.btn.BackgroundTransparency = 0.91
-                    ch.btn.TextColor3 = Color3.fromRGB(162, 178, 206)
-                    ch.stroke.Color = Color3.fromRGB(255, 255, 255)
-                    ch.stroke.Transparency = 0.86
-                end
+                chipStates[id] = S.autoEv[id] and "auto" or (S.manualEv[id] and "manual" or nil)
             end
+            H:SetChips(chipStates)
 
             local matches = S.lastMatches
             if #matches == 1 then
-                H.vTag.Text = "MATCH"
-                H.vTag.TextColor3 = Color3.fromRGB(252, 211, 77)
-                H.verdictLbl.Text = string.upper(matches[1])
-                H.verdictLbl.TextColor3 = Color3.fromRGB(254, 240, 138)
+                H:SetFooter("MATCH", string.upper(matches[1]), Color3.fromRGB(252, 211, 77))
             elseif #matches > 1 and #matches <= 4 then
-                H.vTag.Text = string.format("TOP %d", #matches)
-                H.vTag.TextColor3 = Color3.fromRGB(148, 168, 204)
-                H.verdictLbl.Text = table.concat(matches, " · ")
-                H.verdictLbl.TextColor3 = Color3.fromRGB(234, 242, 255)
+                H:SetFooter("TOP " .. tostring(#matches), table.concat(matches, " · "), Color3.fromRGB(234, 242, 255))
             elseif #matches > 4 then
-                H.vTag.Text = "GHOST"
-                H.vTag.TextColor3 = Color3.fromRGB(148, 168, 204)
-                H.verdictLbl.Text = string.format("%d possible", #matches)
-                H.verdictLbl.TextColor3 = Color3.fromRGB(196, 212, 238)
+                H:SetFooter("GHOST", string.format("%d possible", #matches), Color3.fromRGB(162, 178, 206))
             else
-                H.vTag.Text = "GHOST"
-                H.vTag.TextColor3 = COL_HUNT
-                H.verdictLbl.Text = "No match"
-                H.verdictLbl.TextColor3 = COL_HUNT
+                H:SetFooter("GHOST", "No match", COL_HUNT)
             end
-            H.card.Visible = true
-        else
-            H.card.Visible = false
         end
     end
 end
