@@ -67,7 +67,7 @@ local DEFAULTS = {
     manualSpamKey    = Enum.KeyCode.X,
     autoSpam         = false,
     autoSpamDist     = 26,
-    spamIntervalMs   = 75,
+    spamIntervalMs   = 20,
 
     autoAbility      = false,
     abilityMode      = "Defensive",
@@ -486,7 +486,7 @@ local function press(fastClash)
             if not ok then
                 -- Fallback to real F keypress if DirectSwing hits a transient error
                 lastPressPath = "Keypress(fallback:" .. tostring(how) .. ")"
-                local holdSec = fastClash and 0.010 or math.max(0.015, C.holdMs / 1000)
+                local holdSec = fastClash and 0.008 or math.max(0.015, C.holdMs / 1000)
                 task.defer(function()
                     pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
                     pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game) end)
@@ -521,7 +521,7 @@ local function press(fastClash)
             end)
         end)
     end
-    local holdSec = fastClash and 0.010 or math.max(0.015, C.holdMs / 1000)
+    local holdSec = fastClash and 0.008 or math.max(0.015, C.holdMs / 1000)
     task.delay(holdSec, function()
         pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
         pressing = false
@@ -853,7 +853,24 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
 
     local isFastReason = (reason == "clash" or reason == "panic")
     local isSpamReason = (reason == "manual" or reason == "autospam")
+    local spamSec = math.max(0.015, (C.spamIntervalMs or 20) / 1000)
     local isCloseClash = isFastReason and (((d0 or 999) <= 16) or now <= clashState.activeUntil)
+
+    -- Manual spam (holding X): user explicitly overrides auto cooldowns/settlePending for max CPS clashes
+    if reason == "manual" then
+        if pressing or (now - pressAt < spamSec) then return false end
+        pending = nil
+        if not press(true) then return false end
+        ST.press = ST.press + 1
+        pressAt = now
+        readyAt = now + spamSec
+        nextPressAt = now + spamSec
+        bump("manual", "spam")
+        ST.spam = ST.spam + 1
+        lastPressInfo = string.format("manual d0=%.0f", d0 or 0)
+        L(string.format("PRESS[manual] d=%.0f (%.0fms)", d0 or 0, spamSec * 1000))
+        return true
+    end
 
     local slotReady, slotKnown = parrySlotReady()
     if C.cooldownGuard and now > deflectBypassUntil and not isCloseClash
@@ -865,7 +882,7 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
         end
     end
 
-    if reason ~= "manual" and reason ~= "panic" then
+    if reason ~= "panic" then
         local minTap = isCloseClash and 0.016 or (isFastReason and 0.028 or 0.04)
         local localBlocked = (now <= lockUntil) or (not (slotKnown and slotReady) and not isCloseClash and (now <= readyAt or now <= nextPressAt))
         if isCloseClash then
@@ -873,13 +890,11 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
         end
         if pressing or localBlocked or (now - pressAt < minTap) then return false end
     end
-    if reason == "manual" and (pressing or now <= nextPressAt) then return false end
     if pressing then return false end
     if not settlePending(now, b, reason) then return false end
     if not press(isFastReason or isSpamReason) then return false end
     ST.press = ST.press + 1
     pressAt = now
-    local spamSec = math.max(0.025, (C.spamIntervalMs or 75) / 1000)
     local fastCd = isCloseClash and math.clamp(interval or 0.018, 0.016, 0.036) or 0.032
     readyAt = now + (isFastReason and fastCd or (isSpamReason and spamSec or C.shield))
     local cd = isFastReason and fastCd
@@ -889,7 +904,7 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     end
     nextPressAt = now + cd
 
-    if reason == "manual" or reason == "autospam" then
+    if reason == "autospam" then
         bump(reason, "spam")
         ST.spam = ST.spam + 1
         lastPressInfo = string.format("%s d0=%.0f", reason, d0 or 0)
@@ -1385,7 +1400,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         local spv = (spamBall.AssemblyLinearVelocity - r.AssemblyLinearVelocity).Magnitude
         local spTc = spv > 1 and ((spamD - range) / spv) or math.huge
         if spTc <= (0.22 + math.max(0, latency - BASE_LAT)) or spamD <= range + 4 then
-            tryPress(now, spamBall, r, h, "autospam", spamD, spamSt, math.max(0.04, C.spamIntervalMs / 1000))
+            tryPress(now, spamBall, r, h, "autospam", spamD, spamSt, math.max(0.018, C.spamIntervalMs / 1000))
         end
     end
 
@@ -2903,10 +2918,10 @@ sld(c2, "autoSpamDist", {
 sld(c2, "spamIntervalMs", {
     Label = "Spam Interval (ms)",
     Value = C.spamIntervalMs,
-    MinValue = 40,
-    MaxValue = 600,
+    MinValue = 15,
+    MaxValue = 300,
     Format = "%.0f ms",
-    Callback = function(_, v) C.spamIntervalMs = math.max(40, v) end,
+    Callback = function(_, v) C.spamIntervalMs = math.max(15, v) end,
 })
 
 textLabel(c2, "Hold the spam key (default X) for rapid clash presses at the chosen interval.\nAuto Spam only fires when the ball targets you (not from you) in clash range\nand respects Cooldown Protection so it won't burn your parry on slow balls.")
