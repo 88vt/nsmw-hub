@@ -1,15 +1,6 @@
---[[
-    NSMW loader
-    Detects the game, loads games/<slug>.luau, keeps one instance per game.
-
-    Base URL points at the public repo. Add a game by adding its place id to
-    PLACES and dropping games/<slug>.luau next to this file.
-]]
-
+-- Shared loader: detects the game, fetches its hub, and replaces any previous session.
 local BASE = "https://raw.githubusercontent.com/88vt/nsmw-hub/main/"
 
--- Inline on purpose: a separate registry file would cost one more request for
--- the same table. Add games here.
 local PLACES = {
     [101348054552567] = { slug = "dance",  name = "Dance Now!" },
     [15234596844]     = { slug = "bladeball", name = "Blade Ball" },
@@ -17,11 +8,9 @@ local PLACES = {
     [9872472334]      = { slug = "evade",  name = "Evade" },
     [10324347967]     = { slug = "evade",  name = "Evade (Social Space)" },
     [76864623342260]  = { slug = "cursed", name = "Cursed Blade" },
+    [71000936793663]  = { slug = "deathball", name = "Death Ball" },
 }
 
--- Minimal splash: the first fetch yields, so without this the screen looks
--- frozen. PlayerGui rather than CoreGui, because the hub moves the ImGui
--- ScreenGui there for the same capability reason.
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local splashGui, splashBg
@@ -56,8 +45,7 @@ local function showSplash()
     bg.BackgroundTransparency = 1
     bg.BorderSizePixel = 0
     bg.Parent = gui
-    -- Text only, no panel: the game stays visible behind it. A dark stroke
-    -- keeps the words readable on a bright map.
+
     splashText(bg, "discord.gg/nsmw", 0.5, 26, Color3.fromRGB(255, 255, 255))
     splashText(bg, "loading ...", 0.56, 14, Color3.fromRGB(200, 200, 210))
     gui.Parent = pg
@@ -87,8 +75,6 @@ local function die(msg)
     return nil
 end
 
--- Only what the selected hub actually uses. The thin mobile executors that
--- miss filtergc still run the three hubs that do not touch it.
 local place = PLACES[game.PlaceId]
 if not place then
     pcall(function()
@@ -127,8 +113,6 @@ showSplash()
 local G = getgenv()
 G.__NSMW = G.__NSMW or {}
 
--- Reload replaces instead of stacking: the previous build is asked to take its
--- hooks and windows down first. Same idea as G.COLD inside the hub.
 local prev = G.__NSMW[place.slug]
 if prev and type(prev.unload) == "function" then pcall(prev.unload) end
 
@@ -147,8 +131,6 @@ end
 local src, err = fetch("games/" .. place.slug .. ".luau")
 if not src then return die("download failed: " .. tostring(err)) end
 
--- Shared window/About layout. Optional: a hub run directly still fetches this
--- itself, and a cached copy from the previous load is fine if this fails.
 do
     local uiSrc = fetch("ui/init.luau")
     if uiSrc then

@@ -31,6 +31,7 @@ The loader checks `game.PlaceId` first. Anywhere else it sends a notification an
 | [My Anime Mine](https://www.roblox.com/games/79389059854988) | `79389059854988` | none |
 | [Evade](https://www.roblox.com/games/9872472334) | `9872472334`<br>`10324347967` | `debug.getupvalue` |
 | [Cursed Blade](https://www.roblox.com/games/76864623342260) | `76864623342260` | none |
+| [Death Ball](https://www.roblox.com/games/71000936793663) | `71000936793663` | none |
 
 Every hub also needs `getgenv`, `loadstring` and `game:HttpGet`.
 
@@ -56,4 +57,6 @@ A game file can be run directly, but `loader.luau` is the supported entry.
 
 - Re-running the loader replaces the previous build for that game. Unload is best effort; hooks inside the game's own scripts can live until the client reconnects.
 - Desktop keeps the tab bar. Small screens get a `Sections:` dropdown and no close button.
+- My Anime Mine: Mine, Crew and Alerts share an ore/min meter that works with auto mine off. Collection shows the top 10 character stacks by game rank or sell value.
 - Hubs only read or call what the game already exposes. No trading, gifting, or other account changes.
+- Death Ball: auto parry fires the game's own Deflect input when the ball is predicted to reach you; timing uses the live ball part, the game's target highlight, and its deflect cooldown/block settings. Config saves to `nsmw_deathball.luau`.
