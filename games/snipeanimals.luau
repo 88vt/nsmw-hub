@@ -71,8 +71,8 @@ local S = {
         fullAutoFarm = false,
         cycleMode = true,
         autoAfkBoost = true,
-        rareInterrupt = true,
-        rareMinRank = 4, -- 3=Epic+, 4=Legendary+, 5=Mythic+
+        rareInterrupt = false,
+        rareMinRank = 8, -- 5=Leg, 6=Mythic, 7=Humanoid, 8=Secret, 9=Ancient, 10=Divine+
         snipeSecs = 25,
         trainSecs = 25,
         autoSnipe = false,
@@ -123,6 +123,7 @@ local S = {
     lastPassAt = 0,
     lastEventAt = 0,
     lastSleighAt = 0,
+    lastRareInterruptAt = 0,
     eventClaimedDone = false,
     petVisOrig = nil,
     lastScopeSyncAt = 0,
@@ -711,11 +712,11 @@ end
 
 local function tryRareInterrupt()
     if not (S.cfg.rareInterrupt and LP:GetAttribute("AfkTraining") == true) then return false end
-    if os.clock() < S.nextShotAt then return false end
+    local now = os.clock()
+    if now < S.nextShotAt or (now - S.lastRareInterruptAt) < 12 then return false end
     local hv = workspace:FindFirstChild("HerdView")
     if not hv then return false end
     local bestM, bestRank, bestHid = nil, -1, nil
-    local now = os.clock()
     local lockDur = (HerdMod and tonumber(HerdMod.KillLock)) or 4.0
     for _, m in ipairs(hv:GetChildren()) do
         local hid = m:GetAttribute("HerdId")
@@ -733,18 +734,19 @@ local function tryRareInterrupt()
     if not bestM then return false end
     local rem = Remotes and Remotes:FindFirstChild("HerdShoot")
     if not rem then return false end
+    S.lastRareInterruptAt = now
     say("rare interrupt: sniping " .. bestM.Name .. " (rank " .. tostring(bestRank) .. ")")
     tpShootingLine()
     if S.cfg.autoMaxScope then syncMaxScope() end
-    task.wait(0.18)
+    task.wait(0.20)
     S.shotSeq = S.shotSeq + 1
     S.shotLock[bestHid] = os.clock()
     pcall(function() rem:FireServer(bestHid, S.cfg.luckySnipe == true, S.shotSeq) end)
     S.shotsFired = S.shotsFired + 1
     S.rareSniped = S.rareSniped + 1
-    S.nextShotAt = math.max(S.nextShotAt, os.clock() + math.max(0.4, S.cfg.snipeInterval))
+    S.nextShotAt = math.max(S.nextShotAt, os.clock() + 4.5)
     task.wait(0.35)
-    tpAfkStation()
+    if not S.cfg.autoSnipe then tpAfkStation() end
     return true
 end
 
@@ -1117,7 +1119,6 @@ if type(ImGui) == "table" and type(UI) == "table" then
                     S.cfg.autoMaxScope = true
                     S.cfg.autoGoLine = true
                     S.cfg.autoAfkBoost = true
-                    S.cfg.rareInterrupt = true
                     S.cfg.autoFlyers = true
                     S.cfg.autoEquipBest = true
                     S.cfg.autoSellAll = true
@@ -1153,11 +1154,11 @@ if type(ImGui) == "table" and type(UI) == "table" then
             end,
         })
         chk(s0, "rareInterrupt", {
-            Label = "Rare+ Sniper Interrupt (pause AFK Train -> snipe Rare+ -> return)",
+            Label = "Rare+ Sniper Interrupt (opt-in, 12s cooldown while AFK Training)",
             Value = S.cfg.rareInterrupt,
             Callback = function(v) S.cfg.rareInterrupt = v end,
         })
-        sld(s0, { Label = "Interrupt Min Tier (3=Epic, 4=Leg, 5=Mythic)", Value = S.cfg.rareMinRank, MinValue = 3, MaxValue = 5, Format = "Tier %.0f+", Callback = function(v)
+        sld(s0, { Label = "Interrupt Min Tier (5=Leg, 6=Mythic, 8=Secret, 10=Divine)", Value = S.cfg.rareMinRank, MinValue = 5, MaxValue = 15, Format = "Rank %.0f+", Callback = function(v)
             S.cfg.rareMinRank = math.floor(v + 0.5)
         end })
         sld(s0, { Label = "Snipe phase (seconds)", Value = S.cfg.snipeSecs, MinValue = 10, MaxValue = 120, Format = "%.0fs", Callback = function(v)
