@@ -452,29 +452,104 @@ local function wrapGroupbox(getGb, ctx)
         return proxy
     end
 
+    function api:Paragraph(cfg)
+        cfg = cfg or {}
+        local gb = getGb()
+        local id = nextId("par")
+        local curTitle = tostring(cfg.Title or cfg.Name or "")
+        local curText = tostring(cfg.Text or cfg.Content or "")
+        local el = nil
+        if gb then
+            local ok, res = pcall(function()
+                return gb:CreateParagraph({ Name = curTitle, Content = curText }, id)
+            end)
+            if ok then
+                el = res
+                if curTitle == "" then
+                    task.spawn(function()
+                        local deadline = os.clock() + 1.5
+                        while el and not el.Instance and os.clock() < deadline do task.wait(0.02) end
+                        if el and el.Instance then
+                            local h = el.Instance:FindFirstChild("Header")
+                            if h and h:IsA("GuiObject") and h.Text == "" then h.Visible = false end
+                        end
+                    end)
+                end
+            end
+        end
+        local function apply()
+            if not el then return end
+            pcall(function()
+                if el.Instance then
+                    local c = el.Instance:FindFirstChild("Content")
+                    if c then c.Text = curText end
+                    local h = el.Instance:FindFirstChild("Header")
+                    if h then h.Text = curTitle; h.Visible = curTitle ~= "" end
+                elseif type(el.Set) == "function" then
+                    el:Set({ Name = curTitle, Content = curText }, id)
+                end
+            end)
+        end
+        return setmetatable({ Instance = el }, {
+            __index = function(_, k)
+                if k == "Text" then return curText end
+                if k == "Title" then return curTitle end
+                return el and el[k] or nil
+            end,
+            __newindex = function(_, k, v)
+                if k == "Text" then curText = tostring(v or ""); apply()
+                elseif k == "Title" then curTitle = tostring(v or ""); apply() end
+            end,
+        })
+    end
+
     function api:Button(cfg)
         cfg = cfg or {}
         local gb = getGb()
         local id = nextId("btn")
+        local curText = tostring(cfg.Text or "Button")
         local el = nil
         if gb then
             local ok, res = pcall(function()
-                return gb:CreateButton({
-                    Name = tostring(cfg.Text or "Button"),
-                    Style = 2,
+                local opts = {
+                    Name = curText,
+                    Style = cfg.Primary and 1 or (cfg.Style or 2),
                     Callback = function()
                         if type(cfg.Callback) == "function" then pcall(cfg.Callback) end
                     end,
-                }, id)
+                }
+                if cfg.Icon then opts.Icon = cfg.Icon end
+                if cfg.Tooltip then opts.Tooltip = tostring(cfg.Tooltip) end
+                if cfg.Center ~= nil then opts.CenterContent = cfg.Center end
+                return gb:CreateButton(opts, id)
             end)
             if ok then el = res end
         end
-        return {
+        local function setText(t)
+            curText = tostring(t or "")
+            if el then
+                pcall(function()
+                    if el.Instance then
+                        local lbl = el.Instance:FindFirstChild("Title", true) or el.Instance:FindFirstChild("Header", true)
+                        if lbl and lbl:IsA("TextLabel") then lbl.Text = curText; return end
+                    end
+                    if type(el.Set) == "function" then el:Set({ Name = curText }, id) end
+                end)
+            end
+        end
+        local handle = {
             Instance = el,
-            SetText = function(_, t)
-                if el and el.Set then pcall(function() el:Set({ Name = tostring(t) }, id) end) end
-            end,
+            SetText = function(_, t) setText(t) end,
         }
+        return setmetatable(handle, {
+            __index = function(_, k)
+                if k == "Text" then return curText end
+                return el and el[k] or nil
+            end,
+            __newindex = function(_, k, v)
+                if k == "Text" then setText(v) end
+            end,
+        })
     end
 
     function api:Checkbox(cfg)
@@ -568,9 +643,10 @@ local function wrapGroupbox(getGb, ctx)
         local handle = {}
         local el = nil
         if gb then
+            local lbl = (cfg.Label and cfg.Label ~= "") and tostring(cfg.Label) or "Search"
             local ok, res = pcall(function()
                 return gb:CreateInput({
-                    Name = tostring(cfg.Label or "Input"),
+                    Name = lbl,
                     CurrentValue = val,
                     PlaceholderText = tostring(cfg.PlaceHolder or cfg.Placeholder or ""),
                     RemoveTextAfterFocusLost = false,
@@ -721,6 +797,25 @@ local function wrapGroupbox(getGb, ctx)
     return api
 end
 
+function UI.themeColors(star)
+    local t = star and star.CurrentTheme
+    local bg = type(t) == "table" and t.Backgrounds or nil
+    local fg = type(t) == "table" and t.Foregrounds or nil
+    return {
+        dark        = (bg and bg.Dark) or Color3.fromRGB(23, 25, 29),
+        surface     = (bg and bg.Medium) or Color3.fromRGB(27, 29, 33),
+        card        = (bg and bg.Groupbox) or Color3.fromRGB(33, 36, 42),
+        hover       = Color3.fromRGB(43, 47, 56),
+        input       = (bg and bg.Highlight) or Color3.fromRGB(17, 19, 22),
+        border      = (fg and fg.Dark) or Color3.fromRGB(65, 69, 77),
+        borderHover = (fg and fg.DarkHover) or Color3.fromRGB(85, 89, 97),
+        text        = (fg and fg.Light) or Color3.fromRGB(245, 247, 250),
+        muted       = (fg and fg.Medium) or Color3.fromRGB(165, 165, 165),
+        accent      = Color3.fromRGB(96, 165, 250),
+        accentBg    = Color3.fromRGB(30, 52, 82),
+    }
+end
+
 -- ── Window Factory ───────────────────────────────────────────────────────────
 
 function UI.window(_ImGui, spec)
@@ -772,7 +867,15 @@ function UI.window(_ImGui, spec)
         },
     })
 
-    local tabSection = SWin:CreateTabSection(tostring(spec.game or "Modules"), true)
+    local tabSections = {}
+    local defaultSectionName = tostring(spec.game or "Modules")
+    local function getTabSection(secName)
+        local key = (secName and secName ~= "") and tostring(secName) or defaultSectionName
+        if not tabSections[key] then
+            tabSections[key] = SWin:CreateTabSection(key, true)
+        end
+        return tabSections[key]
+    end
     local sg = findStarlightGui()
     if sg then
         pcall(function()
@@ -841,10 +944,11 @@ function UI.window(_ImGui, spec)
         local name = tostring(tcfg.Name or ("Tab " .. tostring(tabCount)))
         local cols = (not mobile and w >= 860) and 2 or 1
 
-        local sTab = tabSection:CreateTab({
+        local sec = getTabSection(tcfg.Section)
+        local sTab = sec:CreateTab({
             Name = name,
             Columns = cols,
-            Icon = resolveIcon(name, 92401939426051),
+            Icon = tcfg.Icon or resolveIcon(name, 92401939426051),
         }, "nsmw_tab_" .. tostring(tabCount))
 
         local function attachZLift(body)
