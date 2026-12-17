@@ -1943,29 +1943,78 @@ local function mkWidget(container, frame, method, cfg)
             return cb(...)
         end
     end
-    local box = containerOf(container)
-    local before = {}
-    for _, c in ipairs(box:GetChildren()) do before[c] = true end
+
+    -- When placing compact widgets inside a custom HBox frame (slots, search bars, action rows),
+    -- build Starlight-matched native GuiObjects directly in `frame` so layout stays crisp.
+    if typeof(frame) == "Instance" then
+        widgetOrder[frame] = (widgetOrder[frame] or 0) + 1
+        local ord = cfg.LayoutOrder or widgetOrder[frame]
+        if method == "Button" then
+            local b = Instance.new("TextButton")
+            b.Name = "Btn"
+            b.Size = cfg.Size or UDim2.fromOffset(96, 26)
+            b.BackgroundColor3 = Color3.fromRGB(28, 34, 48)
+            b.BorderSizePixel = 0
+            b.AutoButtonColor = false
+            b.Font = Enum.Font.GothamSemibold
+            b.TextSize = 12
+            b.TextColor3 = Color3.fromRGB(236, 242, 252)
+            b.TextTruncate = Enum.TextTruncate.AtEnd
+            b.Text = tostring(cfg.Text or "Button")
+            b.LayoutOrder = ord
+            b.Parent = frame
+            local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 6); c.Parent = b
+            local s = Instance.new("UIStroke"); s.Color = Color3.fromRGB(46, 56, 78); s.Thickness = 1; s.Parent = b
+            b.Activated:Connect(function()
+                if cfg.Callback then pcall(cfg.Callback) end
+            end)
+            return b, b
+        elseif method == "InputText" then
+            local tb = Instance.new("TextBox")
+            tb.Name = "Input"
+            tb.Size = cfg.Size or UDim2.new(1, 0, 0, 26)
+            tb.BackgroundColor3 = Color3.fromRGB(16, 20, 30)
+            tb.BorderSizePixel = 0
+            tb.ClearTextOnFocus = false
+            tb.Font = Enum.Font.GothamMedium
+            tb.TextSize = 12
+            tb.TextXAlignment = Enum.TextXAlignment.Left
+            tb.TextColor3 = Color3.fromRGB(236, 242, 252)
+            tb.PlaceholderColor3 = Color3.fromRGB(110, 124, 150)
+            tb.PlaceholderText = tostring(cfg.PlaceHolder or cfg.Placeholder or "")
+            tb.Text = tostring(cfg.Value or "")
+            tb.LayoutOrder = ord
+            tb.Parent = frame
+            local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 6); c.Parent = tb
+            local p = Instance.new("UIPadding"); p.PaddingLeft = UDim.new(0, 8); p.PaddingRight = UDim.new(0, 8); p.Parent = tb
+            local s = Instance.new("UIStroke"); s.Color = Color3.fromRGB(46, 56, 78); s.Thickness = 1; s.Parent = tb
+            tb:GetPropertyChangedSignal("Text"):Connect(function()
+                if cfg.Callback then pcall(cfg.Callback, tb, tb.Text) end
+            end)
+            return tb, tb
+        elseif method == "Label" then
+            local l = Instance.new("TextLabel")
+            l.Name = "Lbl"
+            l.Size = cfg.Size or UDim2.new(1, 0, 0, 22)
+            l.BackgroundTransparency = 1
+            l.Font = Enum.Font.GothamMedium
+            l.TextSize = 12
+            l.TextXAlignment = Enum.TextXAlignment.Left
+            l.TextTruncate = Enum.TextTruncate.AtEnd
+            l.TextColor3 = Color3.fromRGB(190, 204, 224)
+            l.Text = tostring(cfg.Text or "")
+            l.LayoutOrder = ord
+            l.Parent = frame
+            return l, l
+        end
+    end
+
     local ok, proxy = pcall(function() return container[method](container, cfg) end)
     if not ok then
         say("widget " .. tostring(method) .. " failed: " .. tostring(proxy), "warn")
         return nil, nil
     end
-    local found = nil
-    for _, c in ipairs(box:GetChildren()) do
-        if not before[c] and c:IsA("GuiObject") then
-            found = c
-            break
-        end
-    end
-    if found and frame then pcall(function() found.Parent = frame end) end
-
-    if found then
-        local host = found.Parent or box
-        widgetOrder[host] = (widgetOrder[host] or 0) + 1
-        pcall(function() found.LayoutOrder = widgetOrder[host] end)
-    end
-    return found, proxy
+    return proxy, proxy
 end
 
 local function textLabel(parent, initial)

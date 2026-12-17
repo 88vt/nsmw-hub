@@ -441,6 +441,7 @@ local function wrapGroupbox(getGb, ctx)
                 suppress = false
             end
         end
+        handle.SetTicked = handle.SetValue
         return handle
     end
 
@@ -705,6 +706,13 @@ function UI.window(_ImGui, spec)
             Icon = resolveIcon(name, 92401939426051),
         }, "nsmw_tab_" .. tostring(tabCount))
 
+        local function waitGbBody(gb)
+            if not gb then return nil end
+            local dl = os.clock() + 1.0
+            while not gb.ParentingItem and os.clock() < dl do task.wait() end
+            return gb.ParentingItem
+        end
+
         local gbCount = 0
         local defaultGb = nil
         local function ensureDefaultGb()
@@ -716,6 +724,7 @@ function UI.window(_ImGui, spec)
                     Column = 1,
                     Style = 1,
                 }, "nsmw_gb_" .. tostring(tabCount) .. "_0")
+                waitGbBody(defaultGb)
             end
             return defaultGb
         end
@@ -725,7 +734,15 @@ function UI.window(_ImGui, spec)
         tabObj.StarlightTab = sTab
         tabObj.Starlight = Starlight
         tabObj.Columns = cols
-        tabObj.Content = sTab.Instances and sTab.Instances.Container or nil
+        setmetatable(tabObj, {
+            __index = function(_, k)
+                if k == "ChildContainer" or k == "Content" then
+                    local gb = ensureDefaultGb()
+                    return gb and gb.ParentingItem or nil
+                end
+                return nil
+            end,
+        })
 
         -- Skip redundant top "NSMW | ..." banners on tabs so groupboxes sit cleanly at the top
         local baseSep = tabObj.Separator
@@ -747,8 +764,11 @@ function UI.window(_ImGui, spec)
                 Column = col,
                 Style = 1,
             }, "nsmw_gb_" .. tostring(tabCount) .. "_" .. tostring(gbCount))
+            local body = waitGbBody(gb)
             local wrapped = wrapGroupbox(function() return gb end, ctx)
             wrapped.StarlightGroupbox = gb
+            wrapped.ChildContainer = body
+            wrapped.Content = body
             return wrapped
         end
 
