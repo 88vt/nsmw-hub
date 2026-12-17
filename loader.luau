@@ -8,7 +8,11 @@ local PLACES = {
     [9872472334]      = { slug = "evade",  name = "Evade" },
     [10324347967]     = { slug = "evade",  name = "Evade (Social Space)" },
     [76864623342260]  = { slug = "cursed", name = "Cursed Blade" },
-    [71000936793663]  = { slug = "deathball", name = "Death Ball" },
+}
+
+-- Matches all sub-places of a multi-place experience (e.g. Evade Big Team, Pro, VC, Social Space).
+local UNIVERSES = {
+    [3647333358] = { slug = "evade", name = "Evade" },
 }
 
 local Players = game:GetService("Players")
@@ -76,16 +80,8 @@ local function die(msg)
 end
 
 local place = PLACES[game.PlaceId]
-if not place then
-    pcall(function()
-        game:GetService("StarterGui"):SetCore("SendNotification", {
-            Title = "NSMW",
-            Text = "This game is not supported.",
-            Duration = 5,
-        })
-    end)
-    return die(("unsupported game %d (%s)"):format(game.PlaceId, tostring(game.Name)))
-end
+    or UNIVERSES[game.GameId]
+    or { slug = "universal", name = "Universal (LARP)" }
 
 do
     local missing = {}
