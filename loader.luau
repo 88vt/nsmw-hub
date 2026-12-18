@@ -4,6 +4,7 @@ local base = "https://raw.githubusercontent.com/88vt/nsmw-hub/main/"
 local places = {
     [101348054552567] = "dance",
     [15234596844] = "bladeball",
+    [13772394625] = "bladeball",
     [79389059854988] = "anime",
     [93978595733734] = "violencedistrict",
 }
@@ -14,6 +15,7 @@ local universes = {
     [6170143659] = "demonology",
     [9501409571] = "cursed",
     [10776692342] = "snipeanimals",
+    [4777817887] = "bladeball",
     [6739698191] = "violencedistrict",
 }
 
