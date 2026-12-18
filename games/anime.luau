@@ -1,26 +1,25 @@
 -- NSMW · My Anime Mine
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local UserInputService = game:GetService("UserInputService")
 
 local LP = Players.LocalPlayer
 local G = getgenv()
 
-local MYGEN = ((G.NSMW_ANIME and G.NSMW_ANIME.gen) or 0) + 1
+local myGen = ((G.NSMW_ANIME and G.NSMW_ANIME.gen) or 0) + 1
 if G.NSMW_ANIME and G.NSMW_ANIME.teardown then
     pcall(G.NSMW_ANIME.teardown)
 end
 
 local S: any = {}
-S.gen = MYGEN
+S.gen = myGen
 S.conns = {}
 S.loops = {}
 G.NSMW_ANIME = S
 local bus = { queue = {}, sent = 0, windowStart = os.clock(), dropped = 0 }
 
 local function say(msg, kind)
-    local tag = kind == "warn" and "[anime:warn] " or "[anime] "
-    print(tag .. tostring(msg))
+    local out = "[nsmw/anime] " .. tostring(msg)
+    if kind == "warn" then warn(out) else print(out) end
 end
 
 local function conn(c)
@@ -49,16 +48,16 @@ S.teardown = function()
     S.upgrading = false
     for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
     S.conns = {}
-    if S.window then pcall(function() S.window:Remove() end) end
+    if S.window and type(S.window.unload) == "function" then pcall(function() S.window:unload() end) end
 end
 
-local MOD_CACHE = {}
+local modCache = {}
 local function mod(name)
-    local cached = MOD_CACHE[name]
+    local cached = modCache[name]
     if cached ~= nil then return cached end
     local ok, m = pcall(function() return require(ReplicatedStorage.Modules[name]) end)
     if ok and type(m) == "table" then
-        MOD_CACHE[name] = m
+        modCache[name] = m
         return m
     end
     return nil
@@ -142,7 +141,7 @@ local function fireNow(name, ...)
 end
 
 loop(function()
-    while not S.dead and S.gen == MYGEN do
+    while not S.dead and S.gen == myGen do
         pcall(pump)
         task.wait(0.05)
     end
@@ -666,7 +665,7 @@ end
 S.mine = S.mine or { hits = 0, target = "-", cursor = 0 }
 
 loop(function()
-    while not S.dead and S.gen == MYGEN do
+    while not S.dead and S.gen == myGen do
         if not S.mineOn or S.selling then
             if S.selling then S.mine.target = "paused (selling)" end
             task.wait(0.4)
@@ -1165,7 +1164,7 @@ local function jsonEscape(s)
     return s
 end
 
-local EMBED_COLOUR = {
+local embedColor = {
     sale     = 0x3BA55D,
     rare     = 0xE0A030,
     crate    = 0x5865F2,
@@ -1193,7 +1192,7 @@ end
 
 local function buildEmbedBody(spec)
     local kind = tostring(spec.kind or "info")
-    local colour = EMBED_COLOUR[kind] or EMBED_COLOUR.info
+    local colour = embedColor[kind] or embedColor.info
 
     local parts = {}
     parts[#parts + 1] = '{"embeds":[{"color":' .. tostring(colour)
@@ -1245,7 +1244,7 @@ end
 S.cfgPath = "nSMW_anime_cfg.json"
 
 -- Destructive toggles and webhook credentials are session-only on purpose.
-local CFG_KEYS = {
+local cfgKeys = {
     "mineRate", "autoChest", "autoClaim", "autoEquip", "sellInterval",
     "sellTakeChest", "sellOreOnly", "sellMinWorth", "sellReturn",
     "crewAutoFocus", "crewNode",
@@ -1260,7 +1259,7 @@ local CFG_KEYS = {
 function S.saveConfig()
     local t = {}
     local n = 0
-    for _, k in ipairs(CFG_KEYS) do
+    for _, k in ipairs(cfgKeys) do
         local v = S[k]
         local tv = type(v)
         if tv == "number" or tv == "string" or tv == "boolean" then
@@ -1281,7 +1280,7 @@ function S.loadConfig()
     local okDec, t = pcall(function() return HttpService:JSONDecode(body) end)
     if not okDec or type(t) ~= "table" then return false, "bad json" end
     local n = 0
-    for _, k in ipairs(CFG_KEYS) do
+    for _, k in ipairs(cfgKeys) do
         local v = t[k]
         if v ~= nil and type(v) == type(S[k]) then
             S[k] = v
@@ -1382,7 +1381,7 @@ function S.sampleIncome()
     return S.income.perHour
 end
 
-local RARE_RANK = {
+local rareRank = {
     Common = 1, Uncommon = 2, Rare = 3, Epic = 4, Legendary = 5,
     Mythical = 6, Exotic = 7, Limited = 8, Exclusive = 9, Scaled = 10,
 }
@@ -1400,7 +1399,7 @@ function S.scanRares()
             if amt > 0 then
                 local ok, def = pcall(MineCfg.GetOreDef, key)
                 local rarity = ok and type(def) == "table" and tostring(def.Rarity or "") or ""
-                local rank = RARE_RANK[rarity] or 0
+                local rank = rareRank[rarity] or 0
                 if rank >= floor and not S.rareSeen[key] then
                     S.rareSeen[key] = true
                     found[#found + 1] = {
@@ -1457,42 +1456,42 @@ S.webhookUrl     = type(S.webhookUrl) == "string" and S.webhookUrl or ""
 S.webhookMinGain = tonumber(S.webhookMinGain) or 1000000
 
 loop(function()
-    while not S.dead and S.gen == MYGEN do
+    while not S.dead and S.gen == myGen do
         task.wait(45)
         if S.autoChest and not S.dead then pcall(S.takeChest) end
     end
 end)
 
 loop(function()
-    while not S.dead and S.gen == MYGEN do
+    while not S.dead and S.gen == myGen do
         task.wait(120)
         if S.autoClaim and not S.dead then pcall(S.claimSweep) end
     end
 end)
 
 loop(function()
-    while not S.dead and S.gen == MYGEN do
+    while not S.dead and S.gen == myGen do
         task.wait(60)
         if S.autoEquip and not S.dead then pcall(S.equipBest) end
     end
 end)
 
 loop(function()
-    while not S.dead and S.gen == MYGEN do
+    while not S.dead and S.gen == myGen do
         task.wait(math.max(30, tonumber(S.sellInterval) or 300))
         if S.autoSell and not S.dead then pcall(S.sellNow) end
     end
 end)
 
 loop(function()
-    while not S.dead and S.gen == MYGEN do
+    while not S.dead and S.gen == myGen do
         task.wait(45)
         if S.crewAutoFocus and not S.dead then pcall(S.crewFocus, S.crewNode) end
     end
 end)
 
 loop(function()
-    while not S.dead and S.gen == MYGEN do
+    while not S.dead and S.gen == myGen do
         task.wait(math.max(20, tonumber(S.upInterval) or 60))
         if S.autoUpgrade and not S.dead and not S.upgrading then
             S.upgrading = true
@@ -1505,21 +1504,21 @@ loop(function()
 end)
 
 loop(function()
-    while not S.dead and S.gen == MYGEN do
+    while not S.dead and S.gen == myGen do
         task.wait(90)
         if S.autoPickaxe and not S.dead then pcall(S.equipBestPickaxe) end
     end
 end)
 
 loop(function()
-    while not S.dead and S.gen == MYGEN do
+    while not S.dead and S.gen == myGen do
         task.wait(30)
         if S.autoPotions and not S.dead then pcall(S.usePotions) end
     end
 end)
 
 loop(function()
-    while not S.dead and S.gen == MYGEN do
+    while not S.dead and S.gen == myGen do
         task.wait(120)
         if S.autoCrates and not S.dead then
             local n = S.openCrates()
@@ -1538,14 +1537,14 @@ loop(function()
 end)
 
 loop(function()
-    while not S.dead and S.gen == MYGEN do
+    while not S.dead and S.gen == myGen do
         pcall(S.sampleIncome)
         task.wait(20)
     end
 end)
 
 loop(function()
-    while not S.dead and S.gen == MYGEN do
+    while not S.dead and S.gen == myGen do
         task.wait(60)
         if not S.dead then
             local found = S.scanRares()
@@ -1575,7 +1574,7 @@ loop(function()
 end)
 
 loop(function()
-    while not S.dead and S.gen == MYGEN do
+    while not S.dead and S.gen == myGen do
         task.wait(1)
         if not S.dead and S.webhookOn and #S.webhookQueue > 0 then
             local spec = table.remove(S.webhookQueue, 1)
@@ -1617,565 +1616,247 @@ loop(function()
     end
 end)
 
-local ImGuiURL = "https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua"
-local ImGuiURLFallback = "https://github.com/RiseBlox/Depthso-Roblox-ImGui/raw/main/ImGui.lua"
-local FETCH_TIMEOUT = 12
-
-local function loadImGuiSource(body)
-    if type(body) ~= "string" or #body < 2000 then return nil, "short body" end
-    local chunk, err = loadstring(body)
-    if not chunk then return nil, "loadstring: " .. tostring(err) end
-    local ok, lib = pcall(chunk)
-    if ok and type(lib) == "table" then return lib end
-    return nil, "chunk failed: " .. tostring(lib)
-end
-
-local function fetchImGui()
-    local lastErr = "no attempt"
-    for _, url in ipairs({ ImGuiURL, ImGuiURLFallback }) do
-        local done, body = false, nil
-        task.spawn(function()
-            local ok, res = pcall(function() return game:HttpGet(url) end)
-            body = ok and res or nil
-            done = true
-        end)
-        local deadline = os.clock() + FETCH_TIMEOUT
-        while not done and os.clock() < deadline do task.wait(0.1) end
-        if not done then
-            lastErr = "HttpGet timed out"
-        else
-            local lib, err = loadImGuiSource(body)
-            if lib then return lib end
-            lastErr = tostring(err)
-        end
-    end
-    return nil, lastErr
-end
-
-local ImGui = G.ImGui
-if type(ImGui) ~= "table" then
-    local lib, err = fetchImGui()
-    if type(lib) ~= "table" then
-        warn("[anime] ImGui unavailable: " .. tostring(err))
-        S.teardown()
-        return "NSMW ANIME: ImGui unavailable (stopped)"
-    end
-    ImGui = lib
-end
-G.ImGui = ImGui
-
-local UI = G.NSMW_UI
-if type(UI) ~= "table" then
-    local okBody, uiBody = pcall(function()
-        return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/init.luau")
-    end)
-    if okBody and type(uiBody) == "string" then
-        local uiChunk = loadstring(uiBody)
-        if uiChunk then
-            local okUI, ui = pcall(uiChunk)
-            if okUI and type(ui) == "table" then UI = ui end
+-- UI bootstrap (NSMW standalone GUI)
+local guiLib = G.NSMW_GUI
+if type(guiLib) ~= "table" then
+    local okB, body = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau") end)
+    if okB and type(body) == "string" then
+        local chunk = loadstring(body, "=nsmw-gui")
+        if chunk then
+            local okM, mod = pcall(chunk)
+            if okM and type(mod) == "table" then guiLib = mod end
         end
     end
 end
-if type(UI) ~= "table" then
+if type(guiLib) ~= "table" then
+    warn("[nsmw/anime] ui/lib.luau unavailable (stopped)")
     S.teardown()
-    return "NSMW ANIME: ui/init.luau unavailable (load through loader.luau)"
+    return "nsmw/anime: ui unavailable"
 end
-if S.dead then return "NSMW ANIME: stopped" end
-G.NSMW_UI = UI
+if S.dead then return "nsmw/anime: stopped" end
+G.NSMW_GUI = guiLib
 
-pcall(function()
-    local pg = LP:FindFirstChildOfClass("PlayerGui") or LP:WaitForChild("PlayerGui", 10)
-    if pg and ImGui.ScreenGui and ImGui.ScreenGui.Parent ~= pg then
-        ImGui.ScreenGui.Parent = pg
-    end
-
-    if ImGui.ScreenGui then
-        ImGui.ScreenGui.Name = "NSMW_AnimeUI"
-        ImGui.ScreenGui.DisplayOrder = 9999
-        ImGui.ScreenGui.ResetOnSpawn = false
-    end
-end)
-if S.dead or not ImGui.ScreenGui or not ImGui.ScreenGui.Parent then
-    S.teardown()
-    return "NSMW ANIME: screen unavailable (stopped)"
-end
-S.uiParent = ImGui.ScreenGui.Parent:GetFullName()
-
-local BUILDING = true
-
-local created, Window, Layout = pcall(UI.window, ImGui, {
-    game = "My Anime Mine",
-    width = 680,
-    height = 560,
+local created, ui = pcall(guiLib.new, {
+    title = "NSMW  ·  My Anime Mine",
+    on_panel_shortcut = function() if S.refreshAllSoon then S.refreshAllSoon() end end,
+    config_path = "NSMW_UI/anime_ui.json",
+    on_unload = function() S.teardown() end,
 })
-if not created or not Window then
+if not created or type(ui) ~= "table" then
     S.teardown()
-    error(created and "NSMW ANIME: missing window" or Window, 0)
+    error(created and "nsmw/anime: missing window" or ui, 0)
 end
-S.window = Window
+S.window = ui
+
+local function pickLabel(val, tiers, fallback)
+    for _, t in ipairs(tiers) do
+        if val >= t[1] then return t[2] end
+    end
+    return fallback
+end
 
 local function buildUI()
-    local T = {
-        Farm       = Window:CreateTab({ Name = "Mine" }),
-        Loot       = Window:CreateTab({ Name = "Loot" }),
-        Claim      = Window:CreateTab({ Name = "Claim" }),
-        Upgrade    = Window:CreateTab({ Name = "Upgrade" }),
-        Crew       = Window:CreateTab({ Name = "Crew" }),
-        Collection = Window:CreateTab({ Name = "Collection" }),
-        Codes      = Window:CreateTab({ Name = "Codes" }),
-        Presets    = Window:CreateTab({ Name = "Presets" }),
-        Alerts     = Window:CreateTab({ Name = "Alerts" }),
-        Info       = Window:CreateTab({ Name = "Info" }),
-        About      = Window:CreateTab({ Name = "About" }),
-    }
-    S.tabs = T
+    local mineTab = ui:create_tab("Mine", "file:target", "Farm")
+    local lootTab = ui:create_tab("Loot", "file:bag", "Farm")
+    local claimTab = ui:create_tab("Claim", "file:mail", "Farm")
+    local upgTab = ui:create_tab("Upgrade", "file:flame", "Farm")
+    local crewTab = ui:create_tab("Crew", "file:player", "Crew")
+    local collTab = ui:create_tab("Collection", "file:scroll", "Crew")
+    local presetTab = ui:create_tab("Presets", "file:key", "Misc")
+    local alertTab = ui:create_tab("Alerts", "file:info", "Misc")
+    local codesTab = ui:create_tab("Codes & Info", "file:key", "Misc")
 
-    local function section(tab, title, open)
-        return tab:CollapsingHeader({ Title = title, Open = open ~= false })
-    end
-
-    -- Label proxies are thread-bound; route updates through the actual TextLabel.
-    local function labelInstances()
-        local set = {}
-        pcall(function()
-            for _, ch in ipairs(ImGui.ScreenGui:GetDescendants()) do
-                if ch:IsA("TextLabel") then set[ch] = true end
-            end
-        end)
-        return set
-    end
-
-    local function textLabel(parent, initial)
-        local before = labelInstances()
-        local lbl = parent:Label({ Text = tostring(initial or "") })
-        local inst = nil
-        local after = labelInstances()
-        for ch in pairs(after) do
-            if not before[ch] then
-                inst = ch
-                break
-            end
-        end
-        local function set(text)
-            local str = tostring(text)
-            if inst then
-                if pcall(function() inst.Text = str end) then return end
-            end
-            pcall(function() lbl.Text = str end)
-        end
-        return lbl, set
-    end
-    S.muting = false
     S.uiSync = {}
     S.syncControls = function()
-        local prev = S.muting
-        S.muting = true
-        for _, fn in ipairs(S.uiSync) do
-            pcall(fn)
-        end
-        S.muting = prev
+        for _, fn in ipairs(S.uiSync) do pcall(fn) end
     end
 
-    local function chk(parent, cfg)
-        local cb = cfg.Callback
-        if cb then
-            cfg.Callback = function(w, v)
-                if BUILDING or S.dead or S.muting then return end
-                return cb(w, v)
-            end
+    local function toast(msg)
+        if ui and not ui._unloaded and msg and msg ~= "" and type(ui.notify) == "function" then
+            pcall(function() ui:notify({ title = "Anime Mine", text = tostring(msg), duration = 2.2 }) end)
         end
-        local w = parent:Checkbox(cfg)
-        if cfg.Key and w then
-            local key = cfg.Key
-            table.insert(S.uiSync, function()
-                if w.SetTicked then pcall(function() w:SetTicked(S[key] == true, true) end) end
-            end)
+    end
+    local function addToggle(group, key, title, cb, desc)
+        local w = group:create_toggle(key, { title = title, description = desc, default = S[key] == true,
+            restore = key ~= "autoSell" and key ~= "autoUpgrade", callback = function(v)
+            if S.dead then return end
+            if cb then cb(v) else S[key] = v end
+        end })
+        if key and w and w.set_value then
+            S.uiSync[#S.uiSync + 1] = function() w:set_value(S[key] == true, true) end
         end
         return w
     end
-    local function btn(parent, cfg)
-        local cb = cfg.Callback
-        cfg.Callback = function(...)
-            if BUILDING or S.dead then return end
-            return cb(...)
-        end
-        return parent:Button(cfg)
-    end
-    local function cmb(parent, cfg)
-        local cb = cfg.Callback
-        if cb then
-            cfg.Callback = function(w, v)
-                if BUILDING or S.dead or S.muting then return end
-                return cb(w, v)
-            end
-        end
-        local w = parent:Combo(cfg)
-        if cfg.FormatSelected and w then
-            local fmt = cfg.FormatSelected
-            table.insert(S.uiSync, function()
-                if w.SetValue then pcall(function() w:SetValue(fmt()) end) end
-            end)
+    local function addDrop(group, title, items, fmtCur, cb)
+        local w = group:create_dropdown(nil, { title = title, options = items, default = fmtCur(), callback = function(v)
+            if not S.dead and cb then cb(v) end
+        end })
+        if w and w.set_value then
+            S.uiSync[#S.uiSync + 1] = function() w:set_value(fmtCur(), true) end
         end
         return w
     end
+    local function addBtn(group, title, btnText, cb)
+        return group:create_button(nil, { title = title, button_text = btnText, callback = function()
+            if not S.dead then cb() end
+        end })
+    end
+    local function addLbl(group, title, initial)
+        local w = group:create_label(nil, { title = title, text = tostring(initial or "-") })
+        return w, function(t) if w and w.set_text then pcall(function() w:set_text(tostring(t)) end) end end
+    end
 
-    T.Farm:Separator({ Text = "NSMW  ·  My Anime Mine" })
-    textLabel(T.Farm, "Ctrl+U  window")
-
-    local f1 = section(T.Farm, "Mining")
-    chk(f1, {
-        Key = "mineOn",
-        Label = "Auto mine (hits live nodes)",
-        Value = S.mineOn,
-        Callback = function(_, v)
-            S.mineOn = v
-            say(v and "mining on" or "mining off", v and "success" or "info")
-        end,
-    })
-    cmb(f1, {
-        Label = "Hit rate",
-        Items = { "6 /s", "10 /s", "15 /s", "20 /s (measured max)" },
-        Selected = (S.mineRate >= 20 and "20 /s (measured max)")
-            or (S.mineRate >= 15 and "15 /s")
-            or (S.mineRate >= 10 and "10 /s")
-            or "6 /s",
-        FormatSelected = function()
-            return (S.mineRate >= 20 and "20 /s (measured max)")
-                or (S.mineRate >= 15 and "15 /s")
-                or (S.mineRate >= 10 and "10 /s")
-                or "6 /s"
-        end,
-        NoAnimation = true,
-        Callback = function(_, v)
-            S.mineRate = tonumber(tostring(v):match("^(%d+)")) or 20
-        end,
-    })
-    local _, setMine = textLabel(f1, "-")
+    -- Mine tab
+    local gMine = mineTab:create_group("Mining", "left")
+    addToggle(gMine, "mineOn", "Auto mine (hits live nodes)", function(v)
+        S.mineOn = v; say(v and "mining on" or "mining off", v and "success" or "info")
+    end)
+    local rateTiers = { { 20, "20 /s (measured max)" }, { 15, "15 /s" }, { 10, "10 /s" } }
+    addDrop(gMine, "Hit rate", { "6 /s", "10 /s", "15 /s", "20 /s (measured max)" },
+        function() return pickLabel(S.mineRate, rateTiers, "6 /s") end,
+        function(v) S.mineRate = tonumber(tostring(v):match("^(%d+)")) or 20 end)
+    local _, setMine = addLbl(gMine, "Status", "-")
     local function refreshMine()
         pcall(function()
-            setMine(string.format(
-                "target %s   hits %d\nore/min %s   live nodes %d",
-                S.mineOn and S.mine.target or "idle",
-                S.mine.hits,
-                fmtNum(S.income.orePerMin),
-                #liveNodes()))
+            setMine(string.format("target %s | hits %d\nore/min %s | live nodes %d",
+                S.mineOn and S.mine.target or "idle", S.mine.hits, fmtNum(S.income.orePerMin), #liveNodes()))
         end)
     end
-    btn(f1, { Text = "Refresh", Callback = refreshMine })
-    btn(f1, { Text = "Take chest now", Callback = function()
+    addBtn(gMine, "Refresh", "Refresh", refreshMine)
+    addBtn(gMine, "Take chest now", "Take", function()
         local ok = S.takeChest()
-        say(ok and "chest taken" or "chest empty", ok and "success" or "info")
-    end })
+        local msg = ok and "chest taken" or "chest empty"
+        say(msg, ok and "success" or "info"); toast(msg)
+    end)
 
-    local f2 = section(T.Farm, "Behaviour")
-    chk(f2, {
-        Key = "autoChest",
-        Label = "Auto take chest (every 45s)",
-        Value = S.autoChest,
-        Callback = function(_, v) S.autoChest = v end,
-    })
-    chk(f2, {
-        Key = "autoEquip",
-        Label = "Auto equip best (every 60s)",
-        Value = S.autoEquip,
-        Callback = function(_, v) S.autoEquip = v end,
-    })
+    local gBehav = mineTab:create_group("Behaviour", "right")
+    addToggle(gBehav, "autoChest", "Auto take chest (every 45s)")
+    addToggle(gBehav, "autoEquip", "Auto equip best (every 60s)")
 
-    local l1 = section(T.Loot, "Selling")
-    textLabel(T.Loot, "Selling only works at the sell stand — the hub walks there first.")
-    chk(l1, {
-        Key = "autoSell",
-        Label = "AUTO SELL (off every reload)",
-        Value = S.autoSell,
-        Callback = function(_, v)
-            S.autoSell = v
-            say(v and "auto sell on" or "auto sell off", v and "success" or "info")
-        end,
-    })
-    chk(l1, {
-        Key = "sellOreOnly",
-        Label = "Ore only (keep characters and crates)",
-        Value = S.sellOreOnly,
-        Callback = function(_, v) S.sellOreOnly = v end,
-    })
-    chk(l1, {
-        Key = "sellTakeChest",
-        Label = "Pull chest into bag before selling",
-        Value = S.sellTakeChest,
-        Callback = function(_, v) S.sellTakeChest = v end,
-    })
-    chk(l1, {
-        Key = "sellReturn",
-        Label = "Teleport back to plot after selling",
-        Value = S.sellReturn,
-        Callback = function(_, v) S.sellReturn = v end,
-    })
-    cmb(l1, {
-        Label = "Sell every",
-        Items = { "1 min", "5 min", "10 min", "20 min", "30 min" },
-        Selected = (S.sellInterval <= 60 and "1 min")
-            or (S.sellInterval <= 300 and "5 min")
-            or (S.sellInterval <= 600 and "10 min")
-            or (S.sellInterval <= 1200 and "20 min")
-            or "30 min",
-        FormatSelected = function()
-            return (S.sellInterval <= 60 and "1 min")
-                or (S.sellInterval <= 300 and "5 min")
-                or (S.sellInterval <= 600 and "10 min")
-                or (S.sellInterval <= 1200 and "20 min")
-                or "30 min"
-        end,
-        NoAnimation = true,
-        Callback = function(_, v)
-            local n = tonumber(tostring(v):match("^(%d+)")) or 5
-            S.sellInterval = n * 60
-        end,
-    })
-    cmb(l1, {
-        Label = "Min ore worth",
-        Items = { "0 (sell all)", "100", "1,000", "10,000", "100,000", "1,000,000" },
-        Selected = (S.sellMinWorth >= 1000000 and "1,000,000")
-            or (S.sellMinWorth >= 100000 and "100,000")
-            or (S.sellMinWorth >= 10000 and "10,000")
-            or (S.sellMinWorth >= 1000 and "1,000")
-            or (S.sellMinWorth >= 100 and "100")
-            or "0 (sell all)",
-        FormatSelected = function()
-            return (S.sellMinWorth >= 1000000 and "1,000,000")
-                or (S.sellMinWorth >= 100000 and "100,000")
-                or (S.sellMinWorth >= 10000 and "10,000")
-                or (S.sellMinWorth >= 1000 and "1,000")
-                or (S.sellMinWorth >= 100 and "100")
-                or "0 (sell all)"
-        end,
-        NoAnimation = true,
-        Callback = function(_, v)
-            local s = tostring(v):gsub(",", "")
-            S.sellMinWorth = tonumber(s:match("^(%d+)")) or 0
-        end,
-    })
-
-    local _, setSell = textLabel(l1, "-")
+    -- Loot tab
+    local gSell = lootTab:create_group("Selling", "left")
+    addToggle(gSell, "autoSell", "AUTO SELL (off every reload)", function(v)
+        S.autoSell = v; say(v and "auto sell on" or "auto sell off", v and "success" or "info")
+    end, "Walks to sell stand first")
+    addToggle(gSell, "sellOreOnly", "Ore only (keep characters/crates)")
+    addToggle(gSell, "sellTakeChest", "Pull chest before selling")
+    addToggle(gSell, "sellReturn", "Return to plot after selling")
+    local function fmtSellEvery()
+        return (S.sellInterval <= 60 and "1 min") or (S.sellInterval <= 300 and "5 min")
+            or (S.sellInterval <= 600 and "10 min") or (S.sellInterval <= 1200 and "20 min") or "30 min"
+    end
+    addDrop(gSell, "Sell every", { "1 min", "5 min", "10 min", "20 min", "30 min" }, fmtSellEvery, function(v)
+        S.sellInterval = (tonumber(tostring(v):match("^(%d+)")) or 5) * 60
+    end)
+    local worthTiers = { { 1e6, "1,000,000" }, { 1e5, "100,000" }, { 1e4, "10,000" }, { 100, "100" } }
+    addDrop(gSell, "Min ore worth", { "0 (sell all)", "100", "1,000", "10,000", "100,000", "1,000,000" },
+        function() return S.sellMinWorth >= 1000 and S.sellMinWorth < 10000 and "1,000" or pickLabel(S.sellMinWorth, worthTiers, "0 (sell all)") end,
+        function(v) S.sellMinWorth = tonumber((tostring(v):gsub(",", "")):match("^(%d+)")) or 0 end)
+    local _, setSell = addLbl(gSell, "Bag", "-")
     local function refreshSell()
         pcall(function()
-            local list = sellableList()
-            local lines = {}
+            local list, lines = sellableList(), {}
             for i = 1, math.min(#list, 8) do
                 local e = list[i]
-                lines[#lines + 1] = string.format("%s x%s  %s each%s",
-                    e.name, fmtNum(e.count), fmtNum(e.worth), keepKey(e.name) and "  [KEPT]" or "")
+                lines[#lines + 1] = string.format("%s x%s  %s each%s", e.name, fmtNum(e.count), fmtNum(e.worth), keepKey(e.name) and " [KEPT]" or "")
             end
-            setSell(string.format(
-                "%d stacks sellable\n%s\n\nlast: %s\nruns %d  items %s  coin %s\nat stand: %s",
-                #list,
-                #lines > 0 and table.concat(lines, "\n") or "(nothing in bag — take the chest)",
-                tostring(S.sellStats.last),
-                S.sellStats.runs, fmtNum(S.sellStats.items), fmtNum(S.sellStats.coin),
-                atStand() and "yes" or "no"))
+            setSell(string.format("%d stacks sellable\n%s\nlast: %s | runs %d | items %s | coin %s | stand: %s",
+                #list, #lines > 0 and table.concat(lines, "\n") or "(nothing in bag)", tostring(S.sellStats.last),
+                S.sellStats.runs, fmtNum(S.sellStats.items), fmtNum(S.sellStats.coin), atStand() and "yes" or "no"))
         end)
     end
-    btn(l1, { Text = "Refresh", Callback = refreshSell })
-    btn(l1, { Text = "Sell now (real)", Callback = function()
-        local gained, msg = S.sellNow()
-        refreshSell()
-        say(gained > 0 and ("sold for " .. fmtNum(gained)) or tostring(msg), gained > 0 and "success" or "warn")
-    end })
-    btn(l1, { Text = "Walk to stand", Callback = function()
+    addBtn(gSell, "Refresh", "Refresh", refreshSell)
+    addBtn(gSell, "Sell now (real)", "Sell", function()
+        local gained, msg = S.sellNow(); refreshSell()
+        local out = gained > 0 and ("sold for " .. fmtNum(gained)) or tostring(msg)
+        say(out, gained > 0 and "success" or "warn"); toast(out)
+    end)
+    addBtn(gSell, "Walk to stand", "Go", function()
         local ok, how = goStand()
-        say(ok and ("went to sell stand (" .. tostring(how) .. ")") or "sell stand not found",
-            ok and "success" or "warn")
-    end })
-    btn(l1, { Text = "Teleport to Plot", Callback = function()
-        teleport("Plot")
-        say("teleported to plot", "info")
-    end })
+        say(ok and ("went to sell stand (" .. tostring(how) .. ")") or "sell stand not found", ok and "success" or "warn")
+    end)
+    addBtn(gSell, "Teleport to Plot", "Plot", function() teleport("Plot"); say("teleported to plot", "info") end)
 
-    local l2 = section(T.Loot, "Keep list")
-    textLabel(l2, "Ore names listed here are never sold. Comma separated, saved for the session.")
-    local keepState = { value = table.concat((function()
-        local t = {}
-        for k in pairs(S.sellKeep) do t[#t + 1] = k end
-        table.sort(t)
-        return t
-    end)(), ", ") }
-    l2:InputText({
-        Value = keepState.value,
-        PlaceHolder = "Bullionite, Ironshard",
-        MultiLine = false,
-        Callback = function(_, v) keepState.value = tostring(v or "") end,
-    })
-    btn(l2, { Text = "Save keep list", Callback = function()
+    local gKeep = lootTab:create_group("Keep list", "right")
+    local keepList = {}
+    for k in pairs(S.sellKeep) do keepList[#keepList + 1] = k end
+    table.sort(keepList)
+    local keepVal = table.concat(keepList, ", ")
+    gKeep:create_textbox(nil, { title = "Protected ores", default = keepVal, placeholder = "Bullionite, Ironshard", callback = function(v) keepVal = tostring(v or "") end })
+    addBtn(gKeep, "Save keep list", "Save", function()
         S.sellKeep = {}
-        for name in string.gmatch(keepState.value, "[^,]+") do
+        for name in string.gmatch(keepVal, "[^,]+") do
             name = name:gsub("^%s+", ""):gsub("%s+$", "")
             if name ~= "" then S.sellKeep[name] = true end
         end
-        refreshSell()
-        say("keep list saved", "success")
-    end })
+        refreshSell(); say("keep list saved", "success"); toast("keep list saved")
+    end)
 
-    local c1 = section(T.Claim, "Claim sweep")
-    textLabel(T.Claim, "Only what the game's own modules report as claimable is fired.")
-    chk(c1, { Key = "autoClaim", Label = "Auto claim (every 2 min)", Value = S.autoClaim,
-        Callback = function(_, v) S.autoClaim = v end })
-    chk(c1, { Key = "claimChest", Label = "Chest", Value = S.claimChest,
-        Callback = function(_, v) S.claimChest = v end })
-    chk(c1, { Key = "claimQuests", Label = "Daily quests", Value = S.claimQuests,
-        Callback = function(_, v) S.claimQuests = v end })
-    chk(c1, { Key = "claimIndex", Label = "Index rewards (zone milestones)", Value = S.claimIndex,
-        Callback = function(_, v) S.claimIndex = v end })
-    chk(c1, { Key = "claimMail", Label = "Mailbox", Value = S.claimMail,
-        Callback = function(_, v) S.claimMail = v end })
-    chk(c1, { Key = "claimCrateDaily", Label = "Crate daily", Value = S.claimCrateDaily,
-        Callback = function(_, v) S.claimCrateDaily = v end })
-    chk(c1, { Key = "claimSpin", Label = "Daily spin", Value = S.claimSpin,
-        Callback = function(_, v) S.claimSpin = v end })
-    chk(c1, { Key = "claimRoll", Label = "Daily roll", Value = S.claimRoll,
-        Callback = function(_, v) S.claimRoll = v end })
-    chk(c1, { Key = "claimEvents", Label = "Server events", Value = S.claimEvents,
-        Callback = function(_, v) S.claimEvents = v end })
+    -- Claim tab
+    local gClaim = claimTab:create_group("Claim sweep", "left")
+    addToggle(gClaim, "autoClaim", "Auto claim (every 2 min)")
+    addToggle(gClaim, "claimChest", "Chest")
+    addToggle(gClaim, "claimQuests", "Daily quests")
+    addToggle(gClaim, "claimIndex", "Index rewards")
+    addToggle(gClaim, "claimMail", "Mailbox")
+    addToggle(gClaim, "claimCrateDaily", "Crate daily")
+    addToggle(gClaim, "claimSpin", "Daily spin")
+    addToggle(gClaim, "claimRoll", "Daily roll")
+    addToggle(gClaim, "claimEvents", "Server events")
 
-    local _, setClaim = textLabel(c1, "-")
+    local gClaimSt = claimTab:create_group("Claim status", "right")
+    local _, setClaim = addLbl(gClaimSt, "Summary", "-")
     local function refreshClaim()
         local st = S.claimStats
-        setClaim(string.format("runs %d\nlast: %s\ntotal +%s money, +%s gems",
-            st.runs, tostring(st.last), fmtNum(st.coin), fmtNum(st.gems)))
+        setClaim(string.format("runs %d\nlast: %s\ntotal +%s money, +%s gems", st.runs, tostring(st.last), fmtNum(st.coin), fmtNum(st.gems)))
     end
-    btn(c1, { Text = "Claim now", Callback = function()
-        local msg = S.claimSweep()
-        setClaim("last: " .. msg)
-        say(msg, "info")
-    end })
+    addBtn(gClaimSt, "Claim now", "Claim", function()
+        local msg = S.claimSweep(); setClaim("last: " .. msg); say(msg, "info"); toast(msg)
+    end)
 
-    T.Upgrade:Separator({ Text = "Progression" })
-    textLabel(T.Upgrade,
-        "Everything here spends money. Nothing runs unless you arm it, and\n"
-        .. "no buy is allowed to eat into the reserve below.")
-
-    local u0 = section(T.Upgrade, "Money")
-    local _, setWallet = textLabel(u0, "-")
+    -- Upgrade tab
+    local gWallet = upgTab:create_group("Money & Auto Upgrade", "left")
+    local _, setWallet = addLbl(gWallet, "Wallet", "-")
     local function refreshWallet()
         pcall(function()
             local m, d = mine()
-            if not m then setWallet("no player data") ; return end
+            if not m then setWallet("no player data"); return end
             local prog, total = 0, 0
             if MineConfig and MineConfig.GetZoneResearchProgress then
-                local ok, p, t = pcall(function()
-                    return MineConfig.GetZoneResearchProgress(m.Skills, tostring(m.CurrentZone and ("Z" .. tostring(m.CurrentZone)) or "Z1"))
-                end)
+                local ok, p, t = pcall(function() return MineConfig.GetZoneResearchProgress(m.Skills, tostring(m.CurrentZone and ("Z" .. tostring(m.CurrentZone)) or "Z1")) end)
                 if ok then prog, total = tonumber(p) or 0, tonumber(t) or 0 end
             end
             local zones = {}
-            for z, okZ in pairs(m.UnlockedZones or {}) do
-                if okZ then zones[#zones + 1] = tostring(z) end
-            end
+            for z, okZ in pairs(m.UnlockedZones or {}) do if okZ then zones[#zones + 1] = tostring(z) end end
             table.sort(zones)
-            setWallet(string.format(
-                "money %s   gems %s   tokens %s\nzone Z%s   unlocked [%s]   research %d/%d\npickaxe tier %s   tap %s/%s   miner slots %s/%s   chest level %s/%s\nspent by this hub: %s",
-                fmtNum(d.Money),
-                fmtNum(m.Gems), fmtNum(m.Tokens),
-                tostring(m.CurrentZone),
-                #zones > 0 and table.concat(zones, ", ") or "none",
-                prog, total, tostring(m.PickaxeTier),
+            setWallet(string.format("money %s | gems %s | tokens %s\nzone Z%s [%s] | research %d/%d\npick %s | tap %s/%s | slots %s/%s | chest %s/%s | spent %s",
+                fmtNum(d.Money), fmtNum(m.Gems), fmtNum(m.Tokens), tostring(m.CurrentZone),
+                #zones > 0 and table.concat(zones, ", ") or "none", prog, total, tostring(m.PickaxeTier),
                 tostring(m.TapLevel), tostring(MineConfig and MineConfig.TapMaxLevel or "?"),
                 tostring(m.MinerSlots), tostring(MineConfig and MineConfig.MaxMinerSlots or "?"),
-                tostring(m.ChestLevel), tostring(MineConfig and MineConfig.ChestMaxLevel or "?"),
-                fmtNum(S.upStats.spent)))
+                tostring(m.ChestLevel), tostring(MineConfig and MineConfig.ChestMaxLevel or "?"), fmtNum(S.upStats.spent)))
         end)
     end
-    btn(u0, { Text = "Refresh", Callback = refreshWallet })
-
-    local u1 = section(T.Upgrade, "Auto upgrade (spends money)")
-    textLabel(u1,
-        "Each buy is checked against the game's own cost function first.\n"
-        .. "The reserve is the floor: if a buy would cross it, it is skipped.")
-    chk(u1, {
-        Key = "autoUpgrade",
-        Label = "AUTO UPGRADE (off every reload)",
-        Value = S.autoUpgrade,
-        Callback = function(_, v)
-            S.autoUpgrade = v
-            say(v and "auto upgrade on" or "auto upgrade off", v and "success" or "info")
-        end,
-    })
-    cmb(u1, {
-        Label = "Keep in reserve",
-        Items = { "0", "10k", "100k", "1m", "10m" },
-        Selected = (S.upReserve >= 10000000 and "10m")
-            or (S.upReserve >= 1000000 and "1m")
-            or (S.upReserve >= 100000 and "100k")
-            or (S.upReserve >= 10000 and "10k")
-            or "0",
-        FormatSelected = function()
-            return (S.upReserve >= 10000000 and "10m")
-                or (S.upReserve >= 1000000 and "1m")
-                or (S.upReserve >= 100000 and "100k")
-                or (S.upReserve >= 10000 and "10k")
-                or "0"
-        end,
-        NoAnimation = true,
-        Callback = function(_, v)
-            local s = tostring(v)
-            S.upReserve = (s == "10m" and 10000000)
-                or (s == "1m" and 1000000)
-                or (s == "100k" and 100000)
-                or (s == "10k" and 10000)
-                or 0
-        end,
-    })
-    cmb(u1, {
-        Label = "Run every",
-        Items = { "30 s", "1 min", "2 min", "5 min" },
-        Selected = (S.upInterval <= 30 and "30 s")
-            or (S.upInterval <= 60 and "1 min")
-            or (S.upInterval <= 120 and "2 min")
-            or "5 min",
-        FormatSelected = function()
-            return (S.upInterval <= 30 and "30 s")
-                or (S.upInterval <= 60 and "1 min")
-                or (S.upInterval <= 120 and "2 min")
-                or "5 min"
-        end,
-        NoAnimation = true,
-        Callback = function(_, v)
-            local n = tonumber(tostring(v):match("^(%d+)")) or 1
-            S.upInterval = (tostring(v):find("s") and n) or n * 60
-        end,
-    })
-    cmb(u1, {
-        Label = "Character buys per stat",
-        Items = { "1", "3", "5", "10" },
-        Selected = tostring(S.upCharPerStat),
-        FormatSelected = function() return tostring(S.upCharPerStat) end,
-        NoAnimation = true,
-        Callback = function(_, v) S.upCharPerStat = tonumber(tostring(v)) or 3 end,
-    })
-    cmb(u1, {
-        Label = "Skill pips per run",
-        Items = { "5", "10", "20", "50" },
-        Selected = tostring(S.upSkillPerRun),
-        FormatSelected = function() return tostring(S.upSkillPerRun) end,
-        NoAnimation = true,
-        Callback = function(_, v) S.upSkillPerRun = tonumber(tostring(v)) or 10 end,
-    })
-    cmb(u1, {
-        Label = "Core nodes per run",
-        Items = { "1", "5", "10", "25" },
-        Selected = tostring(S.upCorePerRun),
-        FormatSelected = function() return tostring(S.upCorePerRun) end,
-        NoAnimation = true,
-        Callback = function(_, v) S.upCorePerRun = tonumber(tostring(v)) or 5 end,
-    })
-
-    local _, setUp = textLabel(u1, "-")
+    addToggle(gWallet, "autoUpgrade", "AUTO UPGRADE (off every reload)", function(v)
+        S.autoUpgrade = v; say(v and "auto upgrade on" or "auto upgrade off", v and "success" or "info")
+    end)
+    local resTiers = { { 1e7, "10m" }, { 1e6, "1m" }, { 1e5, "100k" }, { 1e4, "10k" } }
+    local resMap = { ["10m"] = 1e7, ["1m"] = 1e6, ["100k"] = 1e5, ["10k"] = 1e4, ["0"] = 0 }
+    addDrop(gWallet, "Keep in reserve", { "0", "10k", "100k", "1m", "10m" },
+        function() return pickLabel(S.upReserve, resTiers, "0") end,
+        function(v) S.upReserve = resMap[tostring(v)] or 0 end)
+    addDrop(gWallet, "Run every", { "30 s", "1 min", "2 min", "5 min" },
+        function() return (S.upInterval <= 30 and "30 s") or (S.upInterval <= 60 and "1 min") or (S.upInterval <= 120 and "2 min") or "5 min" end,
+        function(v) local n = tonumber(tostring(v):match("^(%d+)")) or 1; S.upInterval = tostring(v):find("s") and n or n * 60 end)
+    addDrop(gWallet, "Char buys / stat", { "1", "3", "5", "10" }, function() return tostring(S.upCharPerStat) end, function(v) S.upCharPerStat = tonumber(v) or 3 end)
+    addDrop(gWallet, "Skill pips / run", { "5", "10", "20", "50" }, function() return tostring(S.upSkillPerRun) end, function(v) S.upSkillPerRun = tonumber(v) or 10 end)
+    addDrop(gWallet, "Core nodes / run", { "1", "5", "10", "25" }, function() return tostring(S.upCorePerRun) end, function(v) S.upCorePerRun = tonumber(v) or 5 end)
+    local _, setUp = addLbl(gWallet, "Ready", "-")
     local function refreshUp()
         pcall(function()
             local m, d = mine()
-            if not m then setUp("no player data") ; return end
-            local budget = (tonumber(d.Money) or 0) - reserve()
-
-            local charN = 0
+            if not m then setUp("no player data"); return end
+            local budget, charN, skillN, skillCost, coreN = (tonumber(d.Money) or 0) - reserve(), 0, 0, 0, 0
             if MineHoldLevel and MineHoldLevel.LadderState then
                 for k in pairs(m.Holders or {}) do
                     for _, stat in ipairs({ "Level", "Speed", "Mining" }) do
@@ -2187,7 +1868,6 @@ local function buildUI()
                     end
                 end
             end
-            local skillN, skillCost = 0, 0
             if MineConfig and MineConfig.GetSkillNodes then
                 for zone in pairs(m.UnlockedZones or {}) do
                     local skills = (m.Skills or {})[zone] or {}
@@ -2195,85 +1875,54 @@ local function buildUI()
                     if okNodes and type(nodes) == "table" then
                         for _, n in ipairs(nodes) do
                             if type(n) == "table" and n.Family and n.Id then
-                                local okOpen, isOpen = pcall(function() return MineConfig.IsSkillNodeOpen(skills, n) end)
-                                local okMax, isMax = pcall(function() return MineConfig.IsSkillNodeMaxed(skills, n) end)
-                                if okOpen and isOpen and okMax and not isMax then
-                                    local lvl = tonumber(skills[n.Family]) or 0
-                                    local okCost, cost = pcall(function()
-                                        return MineConfig.GetSkillCost(zone, lvl, n.Family)
-                                    end)
-                                    if okCost and tonumber(cost) then
-                                        skillN += 1
-                                        skillCost += tonumber(cost)
-                                    end
+                                local okO, isOpen = pcall(function() return MineConfig.IsSkillNodeOpen(skills, n) end)
+                                local okM, isMax = pcall(function() return MineConfig.IsSkillNodeMaxed(skills, n) end)
+                                if okO and isOpen and okM and not isMax then
+                                    local okC, cost = pcall(function() return MineConfig.GetSkillCost(zone, tonumber(skills[n.Family]) or 0, n.Family) end)
+                                    if okC and tonumber(cost) then skillN += 1; skillCost += tonumber(cost) end
                                 end
                             end
                         end
                     end
                 end
             end
-            local coreN = 0
             if MineConfig and type(MineConfig.CoreUpgrades) == "table" then
                 for _, up in ipairs(MineConfig.CoreUpgrades) do
                     if type(up) == "table" and type(up.Cost) == "function" then
-                        local okLvl, lvl = pcall(function() return MineConfig.GetCoreLevel(m, up.Id) end)
-                        if okLvl then
-                            local okCost, cost = pcall(up.Cost, lvl)
-                            if okCost and type(cost) == "number" and cost <= budget then coreN += 1 end
+                        local okL, lvl = pcall(function() return MineConfig.GetCoreLevel(m, up.Id) end)
+                        if okL then
+                            local okC, cost = pcall(up.Cost, lvl)
+                            if okC and type(cost) == "number" and cost <= budget then coreN += 1 end
                         end
                     end
                 end
             end
-            setUp(string.format(
-                "character upgrades ready: %d\nskill pips ready: %d  (total %s)\ncore upgrades ready: %d\nreserve %s   last: %s",
+            setUp(string.format("char %d | skills %d (%s) | core %d\nreserve %s | last: %s",
                 charN, skillN, fmtNum(skillCost), coreN, fmtNum(reserve()), tostring(S.upStats.last)))
         end)
     end
-    btn(u1, { Text = "Refresh", Callback = refreshUp })
-    btn(u1, { Text = "Run once now", Callback = function()
-        if S.upgrading then
-            say("upgrade already in progress", "warn")
-            return
-        end
+    addBtn(gWallet, "Run upgrades once", "Run", function()
+        if S.upgrading then say("upgrade already in progress", "warn"); return end
         S.upgrading = true
-        local okU, a, b, c = pcall(function()
-            return S.upgradeCharacters(), S.buySkills(), S.buyCore()
-        end)
+        local okU, a, b, c = pcall(function() return S.upgradeCharacters(), S.buySkills(), S.buyCore() end)
         S.upgrading = false
-        refreshUp()
-        refreshWallet()
-        if okU then
-            say(string.format("char %d | skills %d | core %d", a, b, c), "info")
-        end
-    end })
+        refreshUp(); refreshWallet()
+        if okU then say(string.format("char %d | skills %d | core %d", a, b, c), "info") end
+    end)
 
-    local u2 = section(T.Upgrade, "Pickaxe (free to equip)")
-    chk(u2, {
-        Key = "autoPickaxe",
-        Label = "Auto equip best pickaxe (every 90s)",
-        Value = S.autoPickaxe,
-        Callback = function(_, v) S.autoPickaxe = v end,
-    })
-    btn(u2, { Text = "Equip best now", Callback = function()
+    local gPick = upgTab:create_group("Pickaxe & Mutation", "right")
+    addToggle(gPick, "autoPickaxe", "Auto equip best pickaxe (90s)")
+    addBtn(gPick, "Equip best pickaxe", "Equip", function()
         local n, best = S.equipBestPickaxe()
-        say(n > 0 and string.format("equipped %s on %d holder(s)", tostring(best), n)
-            or tostring(best), n > 0 and "success" or "info")
-    end })
-    local _, setPick = textLabel(u2, "-")
-    local refreshPick
-    refreshPick = function()
+        say(n > 0 and string.format("equipped %s on %d holder(s)", tostring(best), n) or tostring(best), n > 0 and "success" or "info")
+    end)
+    local _, setPick = addLbl(gPick, "Shop", "-")
+    local function refreshPick()
         pcall(function()
-            local m = mine()
-            if not m then setPick("no player data") ; return end
-            local list = pickaxeShop()
-            if not list then setPick("shop config missing") ; return end
-            local Stock = mod("MineStock")
-            local owned = {}
-            for name, count in pairs(m.Pickaxes or {}) do
-                local n = amount(count)
-                if n > 0 then owned[name] = true end
-            end
-            local lines = {}
+            local m, list = mine(), pickaxeShop()
+            if not m or not list then setPick(m and "shop config missing" or "no player data"); return end
+            local Stock, owned, lines = mod("MineStock"), {}, {}
+            for name, count in pairs(m.Pickaxes or {}) do if amount(count) > 0 then owned[name] = true end end
             for _, entry in ipairs(list) do
                 if not owned[entry.name] then
                     local stock = "?"
@@ -2281,234 +1930,104 @@ local function buildUI()
                         local ok, rem = pcall(function() return Stock.GetRemaining(m, entry.name) end)
                         if ok then stock = tostring(rem) end
                     end
-                    local cost = tonumber(entry.def.Cost) or 0
-                    local blocker = pickaxeBlocker(m, entry)
-                    lines[#lines + 1] = string.format("%s  %d  stock %s  %s",
-                        entry.name, math.floor(cost), stock, blocker or "BUYABLE")
+                    lines[#lines + 1] = string.format("%s %d (stock %s) %s", entry.name, math.floor(tonumber(entry.def.Cost) or 0), stock, pickaxeBlocker(m, entry) or "BUYABLE")
                     if #lines >= 6 then break end
                 end
             end
-            if #lines == 0 then lines[1] = "every shop pickaxe owned" end
-            setPick(table.concat(lines, "\n"))
+            setPick(#lines > 0 and table.concat(lines, "\n") or "every shop pickaxe owned")
         end)
     end
-    btn(u2, { Text = "Buy cheapest available pickaxe", Callback = function()
-        local spent, name = S.buyNextPickaxe()
-        refreshWallet()
-        refreshPick()
-        say(spent > 0 and string.format("bought %s for %d", tostring(name), spent)
-            or tostring(name), spent > 0 and "success" or "warn")
-    end })
-    btn(u2, { Text = "Refresh", Callback = refreshPick })
-    textLabel(u2,
-        "Prices come from MineConfig.Pickaxes, so the reserve applies before\n"
-        .. "the buy. A pickaxe is only bought when it is in stock, in an\n"
-        .. "unlocked zone, and affordable above the reserve.")
-
-    local u3 = section(T.Upgrade, "Mutation (gamble)")
-    textLabel(u3,
-        "A mutation roll rerolls a holder's variant. The price is known from\n"
-        .. "the config, the result is not. Manual only, by design.")
-    local mutTarget = { value = "M1" }
-    cmb(u3, {
-        Label = "Holder",
-        Items = { "M1", "M2", "M3", "M4", "M5" },
-        Selected = "M1",
-        NoAnimation = true,
-        Callback = function(_, v) mutTarget.value = tostring(v) end,
-    })
-    local _, setMut = textLabel(u3, "-")
+    addBtn(gPick, "Buy cheapest pickaxe", "Buy", function()
+        local spent, name = S.buyNextPickaxe(); refreshWallet(); refreshPick()
+        say(spent > 0 and string.format("bought %s for %d", tostring(name), spent) or tostring(name), spent > 0 and "success" or "warn")
+    end)
+    local mutTarget = "M1"
+    addDrop(gPick, "Mutation holder", { "M1", "M2", "M3", "M4", "M5" }, function() return mutTarget end, function(v) mutTarget = tostring(v) end)
+    local _, setMut = addLbl(gPick, "Mutation", "-")
     local function refreshMut()
         pcall(function()
             local m = mine()
-            if not m or not MineConfig then setMut("no data") ; return end
-            local okCost, cost = pcall(function()
-                return MineConfig.GetMutationRollCost(m, mutTarget.value)
-            end)
-            local h = (m.Holders or {})[mutTarget.value]
-            setMut(string.format("%s variant: %s\nroll cost: %s",
-                mutTarget.value,
-                type(h) == "table" and tostring(h.CharVariant or "none") or "empty",
-                okCost and tostring(cost) or "?"))
+            if not m or not MineConfig then setMut("no data"); return end
+            local okC, cost = pcall(function() return MineConfig.GetMutationRollCost(m, mutTarget) end)
+            local h = (m.Holders or {})[mutTarget]
+            setMut(string.format("%s variant: %s | cost: %s", mutTarget, type(h) == "table" and tostring(h.CharVariant or "none") or "empty", okC and tostring(cost) or "?"))
         end)
     end
-    btn(u3, { Text = "Refresh", Callback = refreshMut })
-    btn(u3, { Text = "Roll once (spends)", Callback = function()
-        local spent, variant = S.rollMutation(mutTarget.value)
-        refreshMut()
-        refreshWallet()
-        say(spent > 0 and string.format("rolled %s -> %s (-%d)", mutTarget.value, tostring(variant), spent)
-            or tostring(variant), spent > 0 and "success" or "warn")
-    end })
+    addBtn(gPick, "Roll mutation (spends)", "Roll", function()
+        local spent, variant = S.rollMutation(mutTarget); refreshMut(); refreshWallet()
+        say(spent > 0 and string.format("rolled %s -> %s (-%d)", mutTarget, tostring(variant), spent) or tostring(variant), spent > 0 and "success" or "warn")
+    end)
 
-    local u4 = section(T.Upgrade, "Consumables")
-    chk(u4, {
-        Key = "autoPotions",
-        Label = "Auto use potions (re-dose when boost ends)",
-        Value = S.autoPotions,
-        Callback = function(_, v) S.autoPotions = v end,
-    })
-    cmb(u4, {
-        Label = "Re-dose before expiry",
-        Items = { "as it expires", "1 min early", "3 min early" },
-        Selected = (S.potionLead >= 180 and "3 min early")
-            or (S.potionLead >= 60 and "1 min early")
-            or "as it expires",
-        FormatSelected = function()
-            return (S.potionLead >= 180 and "3 min early")
-                or (S.potionLead >= 60 and "1 min early")
-                or "as it expires"
-        end,
-        NoAnimation = true,
-        Callback = function(_, v)
-            local s = tostring(v)
-            S.potionLead = s:find("3 min") and 180 or (s:find("1 min") and 60 or 0)
-        end,
-    })
-    local _, setPotion = textLabel(u4, "-")
+    local gCons = upgTab:create_group("Consumables & Zone", "right")
+    addToggle(gCons, "autoPotions", "Auto use potions")
+    addDrop(gCons, "Re-dose lead", { "as it expires", "1 min early", "3 min early" },
+        function() return (S.potionLead >= 180 and "3 min early") or (S.potionLead >= 60 and "1 min early") or "as it expires" end,
+        function(v) local s = tostring(v); S.potionLead = s:find("3 min") and 180 or (s:find("1 min") and 60 or 0) end)
+    local _, setPotion = addLbl(gCons, "Potions", "-")
     local function refreshPotion()
         pcall(function()
             local m = mine()
-            if not m then setPotion("no data") ; return end
-            local held, active = {}, {}
-            for name, c in pairs(m.Potions or {}) do
-                local n = amount(c)
-                if n > 0 then held[#held + 1] = string.format("%s x%d", name, n) end
-            end
-            table.sort(held)
-            local now = os.time()
+            if not m then setPotion("no data"); return end
+            local held, active, now = {}, {}, os.time()
+            for name, c in pairs(m.Potions or {}) do local n = amount(c); if n > 0 then held[#held + 1] = string.format("%s x%d", name, n) end end
             for fam, b in pairs(m.Boosts or {}) do
-                if type(b) == "table" then
-                    local left = (tonumber(b.Until) or 0) - now
-                    if left > 0 then
-                        active[#active + 1] = string.format("%s %dm", tostring(fam), math.ceil(left / 60))
-                    end
-                end
+                if type(b) == "table" then local left = (tonumber(b.Until) or 0) - now; if left > 0 then active[#active + 1] = string.format("%s %dm", tostring(fam), math.ceil(left / 60)) end end
             end
-            table.sort(active)
-            setPotion(string.format("held: %s\nactive: %s",
-                #held > 0 and table.concat(held, ", ") or "none",
-                #active > 0 and table.concat(active, ", ") or "none"))
+            table.sort(held); table.sort(active)
+            setPotion(string.format("held: %s\nactive: %s", #held > 0 and table.concat(held, ", ") or "none", #active > 0 and table.concat(active, ", ") or "none"))
         end)
     end
-    btn(u4, { Text = "Refresh", Callback = refreshPotion })
-    btn(u4, { Text = "Use potions now", Callback = function()
-        local n, why = S.usePotions()
-        refreshPotion()
-        say(n > 0 and (n .. " potion(s) used") or ("nothing used: " .. tostring(why or "none held")),
-            n > 0 and "success" or "info")
-    end })
+    addBtn(gCons, "Use potions now", "Use", function()
+        local n, why = S.usePotions(); refreshPotion()
+        say(n > 0 and (n .. " potion(s) used") or ("nothing used: " .. tostring(why or "none held")), n > 0 and "success" or "info")
+    end)
+    addToggle(gCons, "autoCrates", "Auto open crates (2 min)")
+    addBtn(gCons, "Open everything now", "Open", function()
+        local n = S.openCrates(); say(n > 0 and (n .. " opened") or "nothing to open", n > 0 and "success" or "info")
+    end)
+    local zonePick = "Z1"
+    addDrop(gCons, "Zone", { "Z1", "Z2", "Z3", "Z4", "Z5" }, function() return zonePick end, function(v) zonePick = tostring(v) end)
+    addBtn(gCons, "Travel to zone", "Go", function() say(S.selectZone(zonePick) and ("asked server for " .. zonePick) or "bad zone", "info") end)
 
-    local u4b = section(T.Upgrade, "Containers")
-    chk(u4b, {
-        Key = "autoCrates",
-        Label = "Auto open crates & mystery blocks (every 2 min)",
-        Value = S.autoCrates,
-        Callback = function(_, v) S.autoCrates = v end,
-    })
-    btn(u4b, { Text = "Open everything now", Callback = function()
-        local n = S.openCrates()
-        say(n > 0 and (n .. " opened") or "nothing to open", n > 0 and "success" or "info")
-    end })
-
-    local u5 = section(T.Upgrade, "Zone")
-    textLabel(u5,
-        "Zone 2 needs the whole Z1 research tree (35 pips). The skill buys\n"
-        .. "above are the only way there; nothing teleports you past the gate.")
-    local zoneItems = { "Z1", "Z2", "Z3", "Z4", "Z5" }
-    local zonePick = { value = "Z1" }
-    cmb(u5, {
-        Label = "Zone",
-        Items = zoneItems,
-        Selected = "Z1",
-        NoAnimation = true,
-        Callback = function(_, v) zonePick.value = tostring(v) end,
-    })
-    btn(u5, { Text = "Travel to zone", Callback = function()
-        say(S.selectZone(zonePick.value) and ("asked server for " .. zonePick.value) or "bad zone",
-            "info")
-    end })
-
-    local w1 = section(T.Crew, "Crew")
-    textLabel(T.Crew,
-        "The crew mines independently of auto mine. The ore meter includes both.")
-    local _, setCrew = textLabel(w1, "-")
+    -- Crew tab
+    local gCrew = crewTab:create_group("Crew", "left")
+    local _, setCrew = addLbl(gCrew, "Holders", "-")
     local function refreshCrew()
         pcall(function()
             local m = mine()
-            if not m then setCrew("no player data") ; return end
-            local rows = {}
+            if not m then setCrew("no player data"); return end
+            local rows, nodes, live = {}, nodeList(), 0
             for key, rec in pairs(m.Holders or {}) do
                 if type(rec) == "table" then
-                    rows[#rows + 1] = string.format("%-3s %-22s L%-3d %s",
-                        key,
-                        tostring(rec.CharName or "?"):sub(1, 22),
-                        tonumber(rec.CharLevel) or 0,
-                        (tostring(rec.Pickaxe or "-"):gsub(" Pickaxe$", "")))
+                    rows[#rows + 1] = string.format("%-3s %-20s L%-3d %s", key, tostring(rec.CharName or "?"):sub(1, 20), tonumber(rec.CharLevel) or 0, (tostring(rec.Pickaxe or "-"):gsub(" Pickaxe$", "")))
                 end
             end
             table.sort(rows)
-            local nodes = nodeList()
-            local live = 0
-            for _, n in ipairs(nodes) do
-                local hp = tonumber(n:GetAttribute("NodeHP")) or 0
-                if hp > 0 then live += 1 end
-            end
-            setCrew(string.format(
-                "%d holders   %d/%d rocks live\n%s\n\nore/min: %s\nfocus: %s",
-                #rows, live, #nodes,
-                #rows > 0 and table.concat(rows, "\n") or "(empty)",
-                fmtNum(S.income.orePerMin),
-                tostring(S.crewStats.last)))
+            for _, n in ipairs(nodes) do if (tonumber(n:GetAttribute("NodeHP")) or 0) > 0 then live += 1 end end
+            setCrew(string.format("%d holders | %d/%d rocks | ore/min %s\n%s\nfocus: %s",
+                #rows, live, #nodes, fmtNum(S.income.orePerMin), #rows > 0 and table.concat(rows, "\n") or "(empty)", tostring(S.crewStats.last)))
         end)
     end
-    btn(w1, { Text = "Refresh", Callback = refreshCrew })
+    addBtn(gCrew, "Refresh", "Refresh", refreshCrew)
 
-    local w2 = section(T.Crew, "Steering")
-    textLabel(w2,
-        "MineFocusMany is the game's own multi-select: it points the whole crew\n"
-        .. "at one rock. It does not move them, and it is not needed for income.")
-    local nodePick = { value = tostring(S.crewNode) }
-    cmb(w2, {
-        Label = "Rock",
-        Items = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" },
-        Selected = tostring(S.crewNode),
-        FormatSelected = function() return tostring(S.crewNode) end,
-        NoAnimation = true,
-        Callback = function(_, v)
-            nodePick.value = tostring(v)
-            S.crewNode = tonumber(tostring(v)) or 1
-        end,
-    })
-    chk(w2, {
-        Key = "crewAutoFocus",
-        Label = "Auto steer crew (every 45s)",
-        Value = S.crewAutoFocus,
-        Callback = function(_, v) S.crewAutoFocus = v end,
-    })
-    btn(w2, { Text = "Focus crew now", Callback = function()
-        local n, msg = S.crewFocus(tonumber(nodePick.value) or 1)
-        refreshCrew()
+    local gSteer = crewTab:create_group("Steering", "right")
+    addDrop(gSteer, "Rock", { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" }, function() return tostring(S.crewNode) end, function(v) S.crewNode = tonumber(v) or 1 end)
+    addToggle(gSteer, "crewAutoFocus", "Auto steer crew (every 45s)")
+    addBtn(gSteer, "Focus crew now", "Focus", function()
+        local n, msg = S.crewFocus(S.crewNode); refreshCrew()
         say(n > 0 and msg or tostring(msg), n > 0 and "success" or "warn")
-    end })
+    end)
 
-    local collection = section(T.Collection, "Character inventory")
+    -- Collection tab
+    local gColl = collTab:create_group("Character inventory", "left")
     local collectionSort = "Game rank"
     local setCollection
     local function refreshCollection()
         local m = mine()
-        if not m or not MineInventory or type(MineInventory.Collect) ~= "function" then
-            setCollection("Character inventory unavailable")
-            return
-        end
+        if not m or not MineInventory or type(MineInventory.Collect) ~= "function" then setCollection("Character inventory unavailable"); return end
         local ok, entries = pcall(MineInventory.Collect, m, "All")
-        if not ok or type(entries) ~= "table" then
-            setCollection("Character inventory unavailable")
-            return
-        end
-        -- Sort a copy; Collect() can return the game's own list.
-        local characters = {}
-        local copies, worth = 0, 0
+        if not ok or type(entries) ~= "table" then setCollection("Character inventory unavailable"); return end
+        local characters, copies, worth = {}, 0, 0
         for _, entry in ipairs(entries) do
             if entry.Kind == "Character" then
                 characters[#characters + 1] = entry
@@ -2516,457 +2035,201 @@ local function buildUI()
                 worth += entry.Worth or 0
             end
         end
-        if #characters == 0 then
-            setCollection("No characters in inventory")
-            return
-        end
+        if #characters == 0 then setCollection("No characters in inventory"); return end
         if collectionSort == "Stack worth" then
             table.sort(characters, function(a, b)
                 if (a.Worth or 0) == (b.Worth or 0) then return a.Key < b.Key end
                 return (a.Worth or 0) > (b.Worth or 0)
             end)
         end
-
         local shown = math.min(10, #characters)
-        local lines = { string.format("%d stacks | %s copies\nTotal sell value: %s\nShowing top %d by %s",
-            #characters, fmtNum(copies), fmtNum(worth), shown, collectionSort:lower()) }
+        local lines = { string.format("%d stacks | %s copies\nTotal sell value: %s\nShowing top %d by %s", #characters, fmtNum(copies), fmtNum(worth), shown, collectionSort:lower()) }
         for i = 1, shown do
-            local entry = characters[i]
-            local name = entry.Display or entry.Name or entry.Key
-            if entry.Variant then name = name .. " (" .. entry.Variant .. ")" end
-            lines[#lines + 1] = string.format("%d. %s x%s\n%s %s | Lv %s\nSell value: %s",
-                i, name, fmtNum(entry.Count), entry.Rarity or "?", entry.Role or "?",
-                fmtNum(entry.Level), fmtNum(entry.Worth))
+            local e = characters[i]
+            local name = (e.Display or e.Name or e.Key) .. (e.Variant and (" (" .. e.Variant .. ")") or "")
+            lines[#lines + 1] = string.format("%d. %s x%s | %s %s | Lv %s | %s", i, name, fmtNum(e.Count), e.Rarity or "?", e.Role or "?", fmtNum(e.Level), fmtNum(e.Worth))
         end
         setCollection(table.concat(lines, "\n"))
     end
-    cmb(collection, {
-        Label = "Sort by",
-        Items = { "Game rank", "Stack worth" },
-        Selected = collectionSort,
-        NoAnimation = true,
-        Callback = function(_, value)
-            collectionSort = value
-            refreshCollection()
-        end,
-    })
-    btn(collection, { Text = "Refresh collection", Callback = refreshCollection })
-    local _, setResult = textLabel(collection, "Loading inventory...")
-    setCollection = setResult
+    addDrop(gColl, "Sort by", { "Game rank", "Stack worth" }, function() return collectionSort end, function(v) collectionSort = v; refreshCollection() end)
+    addBtn(gColl, "Refresh collection", "Refresh", refreshCollection)
+    local _, setCollRes = addLbl(gColl, "Top Characters", "Loading inventory...")
+    setCollection = setCollRes
 
-    local k1 = section(T.Codes, "Redeem")
-    textLabel(T.Codes,
-        "UseCode takes the literal string. The server answers with a toast, not\n"
-        .. "with a state field, so this cannot prove a code worked - the game's\n"
-        .. "own notification is the only authority. Codes are typed, not shipped.")
-    local codeText = { value = "" }
-    k1:InputText({
-        Value = "",
-        PlaceHolder = "CODE1, CODE2, CODE3",
-        MultiLine = false,
-        Callback = function(_, v) codeText.value = tostring(v or "") end,
-    })
-    local _, setCode = textLabel(k1, "-")
-    btn(k1, { Text = "Redeem codes", Callback = function()
-        local n, msg = S.redeemCodes(codeText.value)
-        local tried = 0
-        for _ in pairs(S.codesSent) do tried += 1 end
-        setCode(string.format("last: %s\ntried this session: %d", tostring(msg), tried))
-        say(tostring(msg), n > 0 and "info" or "warn")
-    end })
-    btn(k1, { Text = "Clear sent list", Callback = function()
-        S.codesSent = {}
-        setCode("sent list cleared")
-        say("codes can be retried", "info")
-    end })
-
-    local p1 = section(T.Presets, "Overnight")
-    textLabel(T.Presets,
-        "OVERNIGHT TURNS ON AUTO SELL AND AUTO UPGRADE.\n"
-        .. "Both spend or destroy: sell empties the bag, upgrade spends coin.\n"
-        .. "The reserve below still applies to every upgrade.\n"
-        .. "Neither flag is saved to disk, so a reload always comes back safe.")
-    local _, setPreset = textLabel(p1, "-")
+    -- Presets tab
+    local gOver = presetTab:create_group("Overnight", "left")
+    local _, setPreset = addLbl(gOver, "Active flags", "-")
     local function refreshPreset()
         pcall(function()
-            setPreset(string.format(
-                "mine %s   sell %s (%d min)   upgrade %s\n"
-                .. "potions %s   crates %s   chest %s   claim %s\n"
-                .. "reserve %s   webhook %s",
-                S.mineOn and "ON" or "off",
-                S.autoSell and "ON" or "off", math.floor((S.sellInterval or 0) / 60),
-                S.autoUpgrade and "ON" or "off",
-                S.autoPotions and "ON" or "off",
-                S.autoCrates and "ON" or "off",
-                S.autoChest and "ON" or "off",
-                S.autoClaim and "ON" or "off",
-                fmtNum(S.upReserve),
-                S.webhookOn and "on" or "off"))
+            setPreset(string.format("mine %s | sell %s (%dm) | upgrade %s\npotions %s | crates %s | chest %s | claim %s\nreserve %s | webhook %s",
+                S.mineOn and "ON" or "off", S.autoSell and "ON" or "off", math.floor((S.sellInterval or 0) / 60),
+                S.autoUpgrade and "ON" or "off", S.autoPotions and "ON" or "off", S.autoCrates and "ON" or "off",
+                S.autoChest and "ON" or "off", S.autoClaim and "ON" or "off", fmtNum(S.upReserve), S.webhookOn and "on" or "off"))
         end)
     end
-    btn(p1, { Text = "ARM OVERNIGHT (sell + upgrade)", Callback = function()
-        S.overnightPreset()
-        S.syncControls()
-        refreshPreset()
-        S.refreshAllSoon()
+    addBtn(gOver, "ARM OVERNIGHT (sell + upgrade)", "Arm", function()
+        S.overnightPreset(); S.syncControls(); refreshPreset(); S.refreshAllSoon()
         say("overnight armed: sell + upgrade ON", "warn")
-        S.notify({
-            kind = "preset",
-            title = "Overnight armed",
-            fields = {
-                { name = "Sell",    value = string.format("every %d min", math.floor((S.sellInterval or 0) / 60)) },
-                { name = "Upgrade", value = "on, reserve " .. fmtNum(S.upReserve) },
-                { name = "Mining",  value = "off" },
-            },
-        })
-    end })
-    btn(p1, { Text = "PANIC OFF (end session and close window)", Callback = function()
-        S.panicOff()
-        say("session stopped", "info")
-    end })
-    btn(p1, { Text = "Refresh", Callback = refreshPreset })
+        S.notify({ kind = "preset", title = "Overnight armed", fields = {
+            { name = "Sell", value = string.format("every %d min", math.floor((S.sellInterval or 0) / 60)) },
+            { name = "Upgrade", value = "on, reserve " .. fmtNum(S.upReserve) },
+            { name = "Mining", value = "off" },
+        } })
+    end)
+    addBtn(gOver, "PANIC OFF (end session and close window)", "STOP", function() S.panicOff(); say("session stopped", "info") end)
 
-    local p2 = section(T.Presets, "Spending reserve")
-    textLabel(p2,
-        "No upgrade is allowed to push the coin balance below this number.\n"
-        .. "It is checked before every single buy, not once per run.")
-    cmb(p2, {
-        Label = "Reserve",
-        Items = { "0", "10,000", "100,000", "1,000,000", "10,000,000", "100,000,000" },
-        Selected = (S.upReserve >= 100000000 and "100,000,000")
-            or (S.upReserve >= 10000000 and "10,000,000")
-            or (S.upReserve >= 1000000 and "1,000,000")
-            or (S.upReserve >= 100000 and "100,000")
-            or (S.upReserve >= 10000 and "10,000")
-            or "0",
-        FormatSelected = function()
-            return (S.upReserve >= 100000000 and "100,000,000")
-                or (S.upReserve >= 10000000 and "10,000,000")
-                or (S.upReserve >= 1000000 and "1,000,000")
-                or (S.upReserve >= 100000 and "100,000")
-                or (S.upReserve >= 10000 and "10,000")
-                or "0"
-        end,
-        NoAnimation = true,
-        Callback = function(_, v)
-            S.upReserve = tonumber((tostring(v):gsub(",", ""))) or 0
-            S.syncControls()
-            refreshPreset()
-        end,
-    })
-
-    local p3 = section(T.Presets, "Settings file")
-    textLabel(p3,
-        "Auto sell, auto upgrade, webhook URL and consent are not saved.\n"
-        .. "File: " .. tostring(S.cfgPath) .. " in the executor workspace.")
-    local _, setCfg = textLabel(p3, "-")
-    btn(p3, { Text = "Save settings", Callback = function()
-        local ok, msg = S.saveConfig()
-        setCfg(tostring(msg))
-        say(ok and ("saved: " .. tostring(msg)) or ("not saved: " .. tostring(msg)),
-            ok and "success" or "warn")
-    end })
-    btn(p3, { Text = "Load settings", Callback = function()
-        local ok, msg = S.loadConfig()
-        setCfg(tostring(msg))
+    local gRes = presetTab:create_group("Reserve & Settings File", "right")
+    local resTiers2 = { { 1e8, "100,000,000" }, { 1e7, "10,000,000" }, { 1e6, "1,000,000" }, { 1e5, "100,000" }, { 1e4, "10,000" } }
+    addDrop(gRes, "Reserve", { "0", "10,000", "100,000", "1,000,000", "10,000,000", "100,000,000" },
+        function() return pickLabel(S.upReserve, resTiers2, "0") end,
+        function(v) S.upReserve = tonumber((tostring(v):gsub(",", ""))) or 0; S.syncControls(); refreshPreset() end)
+    local _, setCfg = addLbl(gRes, "Config", "-")
+    addBtn(gRes, "Save settings", "Save", function()
+        local ok, msg = S.saveConfig(); setCfg(tostring(msg))
+        say(ok and ("saved: " .. tostring(msg)) or ("not saved: " .. tostring(msg)), ok and "success" or "warn")
+    end)
+    addBtn(gRes, "Load settings", "Load", function()
+        local ok, msg = S.loadConfig(); setCfg(tostring(msg))
         if ok then S.syncControls() end
-        refreshPreset()
-        S.refreshAllSoon()
-        say(ok and ("loaded: " .. tostring(msg)) or ("not loaded: " .. tostring(msg)),
-            ok and "success" or "warn")
-    end })
+        refreshPreset(); S.refreshAllSoon()
+        say(ok and ("loaded: " .. tostring(msg)) or ("not loaded: " .. tostring(msg)), ok and "success" or "warn")
+    end)
 
-    local a1 = section(T.Alerts, "Income")
-    local _, setIncome = textLabel(a1, "-")
+    -- Alerts tab
+    local gInc = alertTab:create_group("Income", "left")
+    local _, setIncome = addLbl(gInc, "Rate", "-")
     local function refreshIncome()
         pcall(function()
-            local inc = S.income
-            local h = inc.hist
+            local inc, h = S.income, S.income.hist
             local span = #h > 1 and (h[#h].t - h[1].t) or 0
-            setIncome(string.format(
-                "coin now %s\nore in bag + chest %s\n\nore/min %s   peak %s\ncoin/hour %s   peak %s\ncoin window %d samples / %d s\nsold this session %s",
-                fmtNum(inc.coin),
-                fmtNum(inc.ore),
-                fmtNum(inc.orePerMin),
-                fmtNum(inc.orePeak),
-                fmtNum(inc.perHour),
-                fmtNum(inc.peak),
-                #h, math.floor(span),
-                fmtNum(S.sellStats.coin)))
+            setIncome(string.format("coin %s | ore %s\nore/min %s (peak %s) | coin/hr %s (peak %s)\nwindow %d / %ds | sold %s",
+                fmtNum(inc.coin), fmtNum(inc.ore), fmtNum(inc.orePerMin), fmtNum(inc.orePeak),
+                fmtNum(inc.perHour), fmtNum(inc.peak), #h, math.floor(span), fmtNum(S.sellStats.coin)))
         end)
     end
-    btn(a1, { Text = "Refresh", Callback = refreshIncome })
-    btn(a1, { Text = "Reset income window", Callback = function()
-        S.income.hist = {}
-        S.income.oreHist = {}
-        S.income.perHour = 0
-        S.income.peak = 0
-        S.income.orePerMin = 0
-        S.income.orePeak = 0
-        refreshIncome()
-        say("income window reset", "info")
-    end })
+    addBtn(gInc, "Reset income window", "Reset", function()
+        S.income.hist, S.income.oreHist, S.income.perHour, S.income.peak, S.income.orePerMin, S.income.orePeak = {}, {}, 0, 0, 0, 0
+        refreshIncome(); say("income window reset", "info")
+    end)
 
-    local a2 = section(T.Alerts, "Discord webhook")
-    textLabel(a2,
-        "Webhook URL is for this session only. Turning alerts off clears\n"
-        .. "pending messages. Test messages also require alerts to be on.")
-    local urlState = { value = tostring(S.webhookUrl or "") }
-    a2:InputText({
-        Value = urlState.value,
-        PlaceHolder = "https://discord.com/api/webhooks/...",
-        MultiLine = false,
-        Callback = function(_, v) urlState.value = tostring(v or "") end,
-    })
-    local _, setHook = textLabel(a2, "-")
-    local function refreshHook()
-        pcall(function()
-            local st = S.webhookStats
-            setHook(string.format(
-                "armed: %s   queued: %d\nsent %d   failed %d\nlast: %s\nthreshold: %s coin",
-                S.webhookOn and "yes" or "no",
-                #S.webhookQueue,
-                st.sent, st.failed,
-                tostring(st.last),
-                fmtNum(S.webhookMinGain)))
-        end)
-    end
-    chk(a2, {
-        Key = "webhookOn",
-        Label = "Send alerts to Discord",
-        Value = S.webhookOn,
-        Callback = function(_, v)
-            S.webhookOn = v
-            if not v then
-                table.clear(S.webhookQueue)
-                S.webhookStats.queued = 0
-            end
-            refreshHook()
-        end,
-    })
-    btn(a2, { Text = "Set URL for this session", Callback = function()
-        local u = tostring(urlState.value or ""):match("^%s*(.-)%s*$")
-        if u ~= S.webhookUrl then
-            table.clear(S.webhookQueue)
-            S.webhookStats.queued = 0
-        end
-        if not discordUrl(u) then
-            S.webhookUrl = ""
-            S.webhookStats.last = u == "" and "URL cleared" or "invalid Discord URL"
-            refreshHook()
-            return
-        end
-        S.webhookUrl = u
-        S.webhookStats.last = "URL set for this session"
-        refreshHook()
-    end })
-    btn(a2, { Text = "Send test message", Callback = function()
-        if not S.webhookOn then
-            say("alerts are off", "warn")
-            return
-        end
-        if not discordUrl(S.webhookUrl) then
-            say("set a URL first", "warn")
-            return
-        end
-        S.notify({
-            kind = "test",
-            title = "Webhook connected",
-            fields = {
-                { name = "Balance", value = fmtNum(money()) },
-                { name = "Zone",    value = "Z" .. tostring((mine() or {}).CurrentZone or "?") },
-                { name = "Ore/min", value = fmtNum(S.income.orePerMin) },
-            },
-        })
-        say("test queued - watch the last line", "info")
-    end })
-    btn(a2, { Text = "Refresh", Callback = refreshHook })
-
-    local a3 = section(T.Alerts, "Rare ore")
-    textLabel(a3,
-        "Rarity is read from the game's own ore definitions. An ore is only\n"
-        .. "announced the first time it is seen this session.")
-    cmb(a3, {
-        Label = "Alert at or above",
-        Items = { "Rare", "Epic", "Legendary", "Mythical", "Exotic", "Limited", "Exclusive" },
-        Selected = (S.rareRank >= 9 and "Exclusive")
-            or (S.rareRank >= 8 and "Limited")
-            or (S.rareRank >= 7 and "Exotic")
-            or (S.rareRank >= 6 and "Mythical")
-            or (S.rareRank >= 5 and "Legendary")
-            or (S.rareRank >= 4 and "Epic")
-            or "Rare",
-        FormatSelected = function()
-            return (S.rareRank >= 9 and "Exclusive")
-                or (S.rareRank >= 8 and "Limited")
-                or (S.rareRank >= 7 and "Exotic")
-                or (S.rareRank >= 6 and "Mythical")
-                or (S.rareRank >= 5 and "Legendary")
-                or (S.rareRank >= 4 and "Epic")
-                or "Rare"
-        end,
-        NoAnimation = true,
-        Callback = function(_, v)
-            S.rareRank = RARE_RANK[tostring(v)] or 6
-        end,
-    })
-    chk(a3, {
-        Key = "rareAlert",
-        Label = "Announce rare ore in Discord",
-        Value = S.rareAlert,
-        Callback = function(_, v) S.rareAlert = v end,
-    })
-    local _, setRare = textLabel(a3, "-")
+    local gRare = alertTab:create_group("Rare ore alerts", "left")
+    local rareTiers = { { 9, "Exclusive" }, { 8, "Limited" }, { 7, "Exotic" }, { 6, "Mythical" }, { 5, "Legendary" }, { 4, "Epic" } }
+    addDrop(gRare, "Alert at or above", { "Rare", "Epic", "Legendary", "Mythical", "Exotic", "Limited", "Exclusive" },
+        function() return pickLabel(S.rareRank, rareTiers, "Rare") end,
+        function(v) S.rareRank = rareRank[tostring(v)] or 6 end)
+    addToggle(gRare, "rareAlert", "Announce rare ore in Discord")
+    local _, setRare = addLbl(gRare, "Tracked", "-")
     local function refreshRare()
         pcall(function()
             local seen = {}
             for k in pairs(S.rareSeen) do seen[#seen + 1] = tostring(k) end
             table.sort(seen)
-            setRare(string.format("threshold rank %d\ntracked this session: %d\n%s",
-                S.rareRank, #seen,
-                #seen > 0 and table.concat(seen, ", ") or "none yet"))
+            setRare(string.format("rank %d | tracked: %d\n%s", S.rareRank, #seen, #seen > 0 and table.concat(seen, ", ") or "none yet"))
         end)
     end
-    btn(a3, { Text = "Refresh", Callback = refreshRare })
-    btn(a3, { Text = "Clear tracked list", Callback = function()
-        S.rareSeen = {}
-        refreshRare()
-        say("rare list cleared", "info")
-    end })
+    addBtn(gRare, "Clear tracked list", "Clear", function() S.rareSeen = {}; refreshRare(); say("rare list cleared", "info") end)
 
-    local i1 = section(T.Info, "Account")
-    local _, setInfo = textLabel(i1, "-")
+    local gHook = alertTab:create_group("Discord webhook", "right")
+    local urlVal = tostring(S.webhookUrl or "")
+    gHook:create_textbox(nil, { title = "Webhook URL", default = urlVal, placeholder = "https://discord.com/api/webhooks/...", callback = function(v) urlVal = tostring(v or "") end })
+    local _, setHook = addLbl(gHook, "Status", "-")
+    local function refreshHook()
+        pcall(function()
+            local st = S.webhookStats
+            setHook(string.format("armed: %s | queued: %d | sent %d | failed %d\nlast: %s | threshold: %s",
+                S.webhookOn and "yes" or "no", #S.webhookQueue, st.sent, st.failed, tostring(st.last), fmtNum(S.webhookMinGain)))
+        end)
+    end
+    addToggle(gHook, "webhookOn", "Send alerts to Discord", function(v)
+        S.webhookOn = v
+        if not v then table.clear(S.webhookQueue); S.webhookStats.queued = 0 end
+        refreshHook()
+    end)
+    addBtn(gHook, "Set URL for this session", "Set", function()
+        local u = tostring(urlVal or ""):match("^%s*(.-)%s*$")
+        if u ~= S.webhookUrl then table.clear(S.webhookQueue); S.webhookStats.queued = 0 end
+        if not discordUrl(u) then
+            S.webhookUrl = ""
+            S.webhookStats.last = u == "" and "URL cleared" or "invalid Discord URL"
+            refreshHook(); return
+        end
+        S.webhookUrl, S.webhookStats.last = u, "URL set for this session"
+        refreshHook()
+    end)
+    addBtn(gHook, "Send test message", "Test", function()
+        if not S.webhookOn then say("alerts are off", "warn"); return end
+        if not discordUrl(S.webhookUrl) then say("set a URL first", "warn"); return end
+        S.notify({ kind = "test", title = "Webhook connected", fields = {
+            { name = "Balance", value = fmtNum(money()) },
+            { name = "Zone", value = "Z" .. tostring((mine() or {}).CurrentZone or "?") },
+            { name = "Ore/min", value = fmtNum(S.income.orePerMin) },
+        } })
+        say("test queued - watch the last line", "info")
+    end)
+
+    local gCodes = codesTab:create_group("Codes & Info", "left")
+    local codeVal = ""
+    gCodes:create_textbox(nil, { title = "Codes", placeholder = "CODE1, CODE2, CODE3", callback = function(v) codeVal = tostring(v or "") end })
+    local _, setCode = addLbl(gCodes, "Redeem", "-")
+    addBtn(gCodes, "Redeem codes", "Redeem", function()
+        local n, msg = S.redeemCodes(codeVal)
+        local tried = 0; for _ in pairs(S.codesSent) do tried += 1 end
+        setCode(string.format("last: %s | tried: %d", tostring(msg), tried))
+        say(tostring(msg), n > 0 and "info" or "warn")
+    end)
+    addBtn(gCodes, "Clear sent list", "Clear", function() S.codesSent = {}; setCode("sent list cleared"); say("codes can be retried", "info") end)
+    local _, setInfo = addLbl(gCodes, "Account", "-")
     local function refreshInfo()
         local m, d = mine()
-        if not m then
-            setInfo("no player data")
-            return
-        end
+        if not m then setInfo("no player data"); return end
         local ores, chest = {}, {}
-        for k, v in pairs(m.Ores or {}) do
-            ores[#ores + 1] = tostring(k) .. " " .. tostring(type(v) == "table" and v.Amount or v)
-        end
-        for k, v in pairs(m.Chest or {}) do
-            chest[#chest + 1] = tostring(k) .. " " .. tostring(type(v) == "table" and v.Amount or v)
-        end
-        table.sort(ores)
-        table.sort(chest)
-        setInfo(string.format(
-            "money %s   gems %s   tokens %s\nzone %s   pickaxe tier %s   tap %s\nslots miner %s / hauler %s   chest level %s\nequipped %s\n\nbag: %s\nchest: %s",
-            fmtNum(d.Money), fmtNum(m.Gems), fmtNum(m.Tokens),
-            tostring(m.CurrentZone), tostring(m.PickaxeTier), tostring(m.TapLevel),
-            tostring(m.MinerSlots), tostring(m.HaulerSlots), tostring(m.ChestLevel),
-            tostring(m.Equipped),
-            #ores > 0 and table.concat(ores, ", ") or "(empty)",
-            #chest > 0 and table.concat(chest, ", ") or "(empty)"))
+        for k, v in pairs(m.Ores or {}) do ores[#ores + 1] = tostring(k) .. " " .. tostring(type(v) == "table" and v.Amount or v) end
+        for k, v in pairs(m.Chest or {}) do chest[#chest + 1] = tostring(k) .. " " .. tostring(type(v) == "table" and v.Amount or v) end
+        table.sort(ores); table.sort(chest)
+        setInfo(string.format("money %s | gems %s | zone %s | pick %s\nbag: %s\nchest: %s",
+            fmtNum(d.Money), fmtNum(m.Gems), tostring(m.CurrentZone), tostring(m.PickaxeTier),
+            #ores > 0 and table.concat(ores, ", ") or "(empty)", #chest > 0 and table.concat(chest, ", ") or "(empty)"))
     end
-    btn(i1, { Text = "Refresh", Callback = refreshInfo })
-
-    local i2 = section(T.Info, "Event bus")
-    local _, setBus = textLabel(i2, "-")
+    local _, setBus = addLbl(gCodes, "Event bus", "-")
     local function refreshBus()
-        setBus(string.format("queued %d   sent this second %d / %d   dropped %d",
-            #bus.queue, bus.sent, S.eventCap, bus.dropped))
+        setBus(string.format("queued %d | sent %d/%d | dropped %d", #bus.queue, bus.sent, S.eventCap, bus.dropped))
     end
-    btn(i2, { Text = "Refresh", Callback = refreshBus })
 
-    UI.about(T.About, {
-        game = "My Anime Mine",
-        tagline = "Idle mining, selling and upgrades, driven from the game's own state.",
-        build = "NSMW hub v1  |  loader build",
-        what = {
-            "Auto chest, auto sell, auto equip and claim sweep.",
-            "Auto upgrade characters, skill pips and core nodes.",
-            "Best pickaxe equip, mutation roll and boost-aware potions.",
-            "Crew view + steering, server teleport sell and code redeem.",
-            "Character collection ranked by the game or sorted by stack sell value.",
-            "Income meter and Discord webhook alerts for sales, rare ore and containers.",
-        },
-        notes = {
-            "Selling only works at the sell stand; the hub teleports to Hub, sells, then returns to the plot.",
-            "A sale, claim or upgrade is counted only after the game's own number moved.",
-            "Potions re-dose only when the matching boost is inside the lead window.",
-            "Chest level, hauler slots, crafting, gear, enchant and passive have no client trigger here.",
-            "No trade, gifting, ascend or prestige.",
-        },
-        controls = "Ctrl+U  window",
+    ui:create_settings({
+        version = "v1",
+        description = "Mining, loot, upgrades, crew management and alerts.",
+        notes = "No trade, gifting, ascend or prestige.",
     })
 
-    -- The library only sets canvas size on fit; tabs that grow need it after paint.
-    local function fitBodyScroll()
-        UI.fit(Window)
-    end
-    S.fitBodyScroll = fitBodyScroll
-
     S.refreshAllSoon = function()
-        task.delay(0, function()
-            if S.refreshAll then pcall(S.refreshAll, true) end
-        end)
-    end
-    local function tabVisible(tab)
-        local okV, vis = pcall(function() return tab.Content and tab.Content.Visible end)
-        if okV and vis ~= nil then return vis == true end
-        return true
+        task.delay(0, function() if S.refreshAll then pcall(S.refreshAll, true) end end)
     end
     local refreshers = {
-        { "mine", refreshMine, T.Farm },
-        { "sell", refreshSell, T.Loot, 5 },
-        { "claim", refreshClaim, T.Claim, 5 },
-        { "info", refreshInfo, T.Info },
-        { "bus", refreshBus, T.Info },
-        { "wallet", refreshWallet, T.Upgrade },
-        { "up", refreshUp, T.Upgrade, 5 },
-        { "pick", refreshPick, T.Upgrade },
-        { "mut", refreshMut, T.Upgrade },
-        { "potion", refreshPotion, T.Upgrade },
-        { "crew", refreshCrew, T.Crew },
-        { "collection", refreshCollection, T.Collection, 5 },
-        { "preset", refreshPreset, T.Presets },
-        { "income", refreshIncome, T.Alerts },
-        { "hook", refreshHook, T.Alerts },
-        { "rare", refreshRare, T.Alerts },
+        { "mine", refreshMine }, { "sell", refreshSell, 5 }, { "claim", refreshClaim, 5 },
+        { "info", refreshInfo, 3 }, { "bus", refreshBus }, { "wallet", refreshWallet, 2 },
+        { "up", refreshUp, 5 }, { "pick", refreshPick, 5 }, { "mut", refreshMut, 5 },
+        { "potion", refreshPotion, 3 }, { "crew", refreshCrew, 2 }, { "collection", refreshCollection, 5 },
+        { "preset", refreshPreset, 2 }, { "income", refreshIncome, 2 }, { "hook", refreshHook, 2 }, { "rare", refreshRare, 5 },
     }
     local refreshedAt = {}
     S.refreshAll = function(force)
         if S.dead then return 0 end
-        if not force and Window.Open == false then return 0 end
         local now = os.clock()
-        local bad = {}
         for _, entry in ipairs(refreshers) do
-            local name, interval = entry[1], entry[4]
-            if type(entry[2]) ~= "function" then
-                bad[#bad + 1] = name
-            elseif not force and not tabVisible(entry[3]) then
-                refreshedAt[name] = nil
-            elseif force or not interval or not refreshedAt[name] or now - refreshedAt[name] >= interval then
+            local name, fnRef, interval = entry[1], entry[2], entry[3]
+            if force or not interval or not refreshedAt[name] or now - refreshedAt[name] >= interval then
                 refreshedAt[name] = now
-                pcall(entry[2])
+                pcall(fnRef)
             end
         end
-        S.missingRefreshers = #bad > 0 and table.concat(bad, ",") or nil
-        pcall(fitBodyScroll)
-        return #refreshers - #bad
+        return #refreshers
     end
     loop(function()
-        while not S.dead and S.gen == MYGEN do
+        while not S.dead and S.gen == myGen do
             task.wait(1)
             S.refreshAll(false)
         end
     end)
-
-    UI.tabs(Window, {
-        { name = "Mine",       tab = T.Farm },
-        { name = "Loot",       tab = T.Loot },
-        { name = "Claim",      tab = T.Claim },
-        { name = "Upgrade",    tab = T.Upgrade },
-        { name = "Crew",       tab = T.Crew },
-        { name = "Collection", tab = T.Collection },
-        { name = "Codes",      tab = T.Codes },
-        { name = "Presets",    tab = T.Presets },
-        { name = "Alerts",     tab = T.Alerts },
-        { name = "Info",       tab = T.Info },
-        { name = "About",      tab = T.About },
-    }, Layout)
 end
 
 local built, buildError = pcall(buildUI)
@@ -2974,42 +2237,13 @@ if not built then
     S.teardown()
     error(buildError, 0)
 end
-if S.dead then return "NSMW ANIME: stopped" end
-BUILDING = false
+if S.dead then return "nsmw/anime: stopped" end
 
-pcall(function()
-    local body = Window.Window.Content.Body
-    conn(body.ChildAdded:Connect(function() task.delay(0, function() pcall(S.fitBodyScroll) end) end))
-    for _, child in ipairs(body:GetChildren()) do
-        if child:IsA("GuiObject") then
-            conn(child:GetPropertyChangedSignal("Visible"):Connect(function()
-                task.delay(0, function() pcall(S.fitBodyScroll) end)
-            end))
-        end
-    end
-end)
-
-S.windowOpen = true
-local opened = pcall(function()
-    Window:SetOpen(true, true)
-end)
+local opened = pcall(function() ui:set_open(true) end)
 if not opened or S.dead then
     S.teardown()
-    return "NSMW ANIME: window unavailable (stopped)"
+    return "nsmw/anime: window unavailable (stopped)"
 end
-
-conn(UserInputService.InputBegan:Connect(function(input, processed)
-    if processed then return end
-    local held = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
-        or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
-    if not held then return end
-    if input.KeyCode == Enum.KeyCode.U then
-        local nextOpen = not (Window.Open == true)
-        S.windowOpen = nextOpen
-        pcall(function() Window:SetOpen(nextOpen) end)
-        if nextOpen and S.refreshAllSoon then S.refreshAllSoon() end
-    end
-end))
 
 for _, t in ipairs(S.loops) do task.defer(t) end
 
@@ -3017,4 +2251,4 @@ say(string.format("online — mine %s | autoSell %s | autoUpgrade %s | cap %d ev
     S.mineOn and "on" or "off", S.autoSell and "on" or "off",
     S.autoUpgrade and "on" or "off", S.eventCap))
 
-return "NSMW ANIME: loaded"
+return { version = "anime-v1", unload = S.teardown }

@@ -24,11 +24,11 @@ if G.NSMW_EVADE and G.NSMW_EVADE.teardown then
     pcall(G.NSMW_EVADE.teardown)
 end
 G.NSMW_EVADE = S
-local MYGEN = S.gen
+local myGen = S.gen
 
 local function say(msg, kind)
-    local prefix = kind == "warn" and "[evade:warn] " or "[evade] "
-    print(prefix .. tostring(msg))
+	local out = "[nsmw/evade] " .. tostring(msg)
+	if kind == "warn" or kind == "error" then warn(out) else print(out) end
 end
 
 local function conn(c)
@@ -43,7 +43,7 @@ local function loop(fn)
 end
 
 local function alive()
-    return not S.dead and S.gen == MYGEN
+	return not S.dead and S.gen == myGen
 end
 
 local function need(path)
@@ -125,7 +125,6 @@ S.lastAutoAt  = 0
 
 S.refreshAll = nil
 S.refreshSoon = nil
-S.resetLayout = nil
 S.macroChk = nil
 S.muting = false
 S.equipHook = nil
@@ -237,7 +236,7 @@ end
 
 local StateInfo = need(ReplicatedStorage:WaitForChild("Objects"):WaitForChild("Game"):WaitForChild("Character"):WaitForChild("Shared"):WaitForChild("StateInfo"))
 
-local NO_EMOTE_STATES = {
+local noEmoteStates = {
     Downed = true,
     Ragdolling = true,
     Carried = true,
@@ -250,7 +249,7 @@ local function stateCanEmote(lc)
     if not ok or type(state) ~= "string" then return nil end
     local okInfo, info = pcall(function() return StateInfo:GetState(state) end)
     if not okInfo or type(info) ~= "table" then return nil end
-    if info.CanEmote == false or NO_EMOTE_STATES[state] then
+    if info.CanEmote == false or noEmoteStates[state] then
         return false, state
     end
     return true, state
@@ -721,7 +720,7 @@ function carryRegRestore()
     return true, "character carry restored"
 end
 
-local SKIN_ATTR = 3
+local skinAttr = 3
 
 local function attrsTable()
     local fs = invStore()
@@ -734,7 +733,7 @@ end
 local function skinValue(itemId)
     local t = attrsTable()
     local a = t and t[tonumber(itemId) or itemId]
-    local v = type(a) == "table" and a[SKIN_ATTR] or nil
+    local v = type(a) == "table" and a[skinAttr] or nil
     return type(v) == "number" and v or nil
 end
 
@@ -753,7 +752,7 @@ local function skinWrite(itemId, skinId)
     if type(cur) == "table" then
         for k, v in pairs(cur) do attr[k] = v end
     end
-    attr[SKIN_ATTR] = skinId
+    attr[skinAttr] = skinId
     new[itemId] = (next(attr) ~= nil) and attr or nil
 
     fs._cache["Attributes"] = new
@@ -949,7 +948,7 @@ end
 
 installEquipIntercept()
 
-local COS_KINDS = {
+local cosKinds = {
     { key = "Cosmetics",   label = "Cosmetics"   },
     { key = "Unusual",     label = "Unusual"     },
     { key = "UnusualNew",  label = "Unusual New" },
@@ -958,7 +957,7 @@ local COS_KINDS = {
     { key = "Nametags",    label = "Nametags"    },
 }
 
-local COS_KIND_ORDER = {
+local cosKindOrder = {
     "UnusualNew2", "UnusualNew", "Unusual", "Nametags", "Boomboxes", "Cosmetics",
 }
 
@@ -967,7 +966,7 @@ local cosKindOf, cosTagApply, rowTagPatch, nameTagApply, nameTextPatch
 function cosKindOf(id)
     local entry = itemTable()[tonumber(id) or id]
     if entry then
-        for _, key in ipairs(COS_KIND_ORDER) do
+        for _, key in ipairs(cosKindOrder) do
             if hasCategory(entry, key) then return key end
         end
     end
@@ -1131,7 +1130,7 @@ local function cosApply(id)
     return created
 end
 
-local COS_SLOT = {
+local cosSlot = {
     Cosmetics    = "CosmeticSlot_1",
     Unusual      = "UnusualSlot",
     UnusualNew   = "UnusualSlot",
@@ -1365,7 +1364,7 @@ local function cosToggle(id)
     if not id then return false, "bad id" end
     if not AddCosmetics then return false, "AddCosmetics module missing" end
 
-    local slotKey = COS_SLOT[cosKindOf(id)]
+    local slotKey = cosSlot[cosKindOf(id)]
 
     if S.cosWorn[id] then
         cosRemove(id)
@@ -1790,259 +1789,218 @@ function restoreCarrySlot()
     return true, "slot restored" .. (back and " + carry restored" or "")
 end
 
-local ImGuiURL = "https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua"
-local ImGuiURLFallback = "https://github.com/RiseBlox/Depthso-Roblox-ImGui/raw/main/ImGui.lua"
-local FETCH_TIMEOUT = 12
-
-local function loadImGuiSource(body)
-    if type(body) ~= "string" or #body < 2000 then return nil, "short body" end
-    local chunk, err = loadstring(body)
-    if not chunk then return nil, "loadstring: " .. tostring(err) end
-    local ok, lib = pcall(chunk)
-    if ok and type(lib) == "table" then return lib end
-    return nil, "chunk failed: " .. tostring(lib)
+local guiLib = G.NSMW_GUI
+if type(guiLib) ~= "table" then
+	local ok, body = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau") end)
+	if ok and type(body) == "string" then
+		local chunk = loadstring(body)
+		if chunk then local ok2, lib = pcall(chunk); if ok2 and type(lib) == "table" then guiLib = lib end end
+	end
 end
-
-local function fetchImGui()
-    local lastErr = "no attempt"
-    for _, url in ipairs({ ImGuiURL, ImGuiURLFallback }) do
-        local done, body = false, nil
-        task.spawn(function()
-            local ok, res = pcall(function() return game:HttpGet(url) end)
-            body = ok and res or nil
-            done = true
-        end)
-        local deadline = os.clock() + FETCH_TIMEOUT
-        while not done and os.clock() < deadline do
-            task.wait(0.1)
-        end
-        if not done then
-            lastErr = "HttpGet timed out after " .. FETCH_TIMEOUT .. "s"
-        else
-            local lib, err = loadImGuiSource(body)
-            if lib then return lib end
-            lastErr = tostring(err)
-        end
-    end
-    return nil, lastErr
+if type(guiLib) ~= "table" then
+	say("ui/lib.luau unavailable (load through loader.luau)", "error")
+	return nil
 end
-
-local ImGui = G.ImGui
-if type(ImGui) ~= "table" then
-    ImGui = fetchImGui()
-end
-if type(ImGui) ~= "table" then
-    return "NSMW EVADE: ImGui unavailable (see console)"
-end
-G.ImGui = ImGui
-
-local Shell = G.NSMW_UI
-if type(Shell) ~= "table" then
-    local okBody, uiBody = pcall(function()
-        return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/init.luau")
-    end)
-    if okBody and type(uiBody) == "string" then
-        local uiChunk = loadstring(uiBody)
-        if uiChunk then
-            local okUI, ui = pcall(uiChunk)
-            if okUI and type(ui) == "table" then Shell = ui end
-        end
-    end
-end
-if type(Shell) ~= "table" then
-    return "NSMW EVADE: ui/init.luau unavailable (load through loader.luau)"
-end
-G.NSMW_UI = Shell
-
-local function parkUI()
-    if not LP then return end
-    local pg = LP:FindFirstChildOfClass("PlayerGui") or LP:WaitForChild("PlayerGui", 10)
-    local sg = ImGui.ScreenGui
-    if not pg or not sg then return end
-    if sg.Parent ~= pg then pcall(function() sg.Parent = pg end) end
-    pcall(function() sg.Name = "NSMW_EvadeUI" end)
-    pcall(function() sg.DisplayOrder = 9999 end)
-    pcall(function() sg.ResetOnSpawn = false end)
-end
-parkUI()
-
-for k in pairs(ImGui.Windows or {}) do ImGui.Windows[k] = nil end
+G.NSMW_GUI = guiLib
 
 pcall(function()
-    local sg = ImGui.ScreenGui
-    if sg then
-        for _, ch in ipairs(sg:GetChildren()) do
-            pcall(function() ch:Destroy() end)
-        end
-    end
+	local pg = LP:FindFirstChildOfClass("PlayerGui")
+	if not pg then return end
+	for _, ch in ipairs(pg:GetChildren()) do
+		if ch:IsA("ScreenGui") and (ch.Name == "NSMW_EvadeUI" or ch.Name == "NSMW_EvadeESP" or ch.Name == "NSMW_ESP_Tag" or ch.Name == "DepsoImGui") then
+			pcall(function() ch:Destroy() end)
+		end
+	end
 end)
 pcall(function()
-    local pg = LP:FindFirstChildOfClass("PlayerGui")
-    if not pg then return end
-    for _, ch in ipairs(pg:GetChildren()) do
-        if ch:IsA("ScreenGui") and ch ~= ImGui.ScreenGui then
-            local ours = ch.Name == "NSMW_EvadeUI" or ch.Name == "NSMW_EvadeESP"
-                or ch.Name == "NSMW_ESP_Tag" or ch.Name == "DepsoImGui"
-            if ours then pcall(function() ch:Destroy() end) end
-        end
-    end
-end)
-pcall(function()
-    local oldHl = workspace:FindFirstChild("NSMW_EvadeHL")
-    if oldHl then oldHl:Destroy() end
+	local oldHl = workspace:FindFirstChild("NSMW_EvadeHL")
+	if oldHl then oldHl:Destroy() end
 end)
 
-local BUILDING = true
-
-local Window, Layout = Shell.window(ImGui, {
-    game = "Evade",
-    width = 680,
-    height = 560,
+local gui = guiLib.new({
+	title = "NSMW  ·  Evade",
+	config_path = "nsmw_evade_ui",
+	on_unload = function() if S.teardown then S.teardown(true) end end,
 })
-S.window = Window
+S.window = gui
 
 local T = {}
 local UI = {}
-
 local filtered = nil
 
 local function buildUI()
+T.Emotes   = gui:create_tab("Emotes", "file:songs", "COSMETICS")
+T.Carry    = gui:create_tab("Carry", "file:player", "COSMETICS")
+T.Cos      = gui:create_tab("Cosmetics", "file:cosmetics", "COSMETICS")
+T.Inv      = gui:create_tab("Inventory", "file:bag", "COSMETICS")
+T.Vis      = gui:create_tab("Visuals", "file:visual", "GAMEPLAY")
+T.Auto     = gui:create_tab("Automation", "file:bolt", "GAMEPLAY")
+T.Move     = gui:create_tab("Movement", "file:flame", "GAMEPLAY")
 
-T.Emotes = Window:CreateTab({ Name = "Emotes" })
-T.Carry  = Window:CreateTab({ Name = "Carry" })
-T.Cos    = Window:CreateTab({ Name = "Cosmetics" })
-T.Inv    = Window:CreateTab({ Name = "Inventory" })
-T.Vis    = Window:CreateTab({ Name = "Visuals" })
-T.Auto   = Window:CreateTab({ Name = "Automation" })
-T.Move   = Window:CreateTab({ Name = "Movement" })
-T.About  = Window:CreateTab({ Name = "About" })
-
-local function section(tab, title, open)
-    return tab:CollapsingHeader({ Title = title, Open = open ~= false })
+local function section(tab, title)
+	return tab:create_group(title)
 end
 
-local function containerOf(x)
-    local ok, c = pcall(function() return x.ChildContainer end)
-    if ok and typeof(c) == "Instance" then return c end
-    local ok2, c2 = pcall(function() return x.Content end)
-    if ok2 and typeof(c2) == "Instance" then return c2 end
-    return x
+local function ensureGroup(parent)
+	if type(parent) == "table" and parent.create_label then return parent end
+	if type(parent) == "table" and parent.create_group then
+		parent._statusGroup = parent._statusGroup or parent:create_group("Status", "left")
+		return parent._statusGroup
+	end
+	return nil
 end
 
 local function rawContainer(x)
-    return containerOf(x)
+	if type(x) == "table" and x.box then return x.box end
+	if typeof(x) == "Instance" then return x end
+	local g = ensureGroup(x)
+	return g and g.box or x
 end
 
-local widgetOrder = {}
-
-local function mkWidget(container, frame, method, cfg)
-    local cb = cfg.Callback
-    if cb then
-        cfg.Callback = function(...)
-            if BUILDING then return end
-            return cb(...)
-        end
-    end
-    local box = containerOf(container)
-    local before = {}
-    for _, c in ipairs(box:GetChildren()) do before[c] = true end
-    local ok, proxy = pcall(function() return container[method](container, cfg) end)
-    if not ok then
-        say("widget " .. tostring(method) .. " failed: " .. tostring(proxy), "warn")
-        return nil, nil
-    end
-    local found = nil
-    for _, c in ipairs(box:GetChildren()) do
-        if not before[c] and c:IsA("GuiObject") then
-            found = c
-            break
-        end
-    end
-    if found and frame then pcall(function() found.Parent = frame end) end
-
-    if found then
-        local host = found.Parent or box
-        widgetOrder[host] = (widgetOrder[host] or 0) + 1
-        pcall(function() found.LayoutOrder = widgetOrder[host] end)
-    end
-    return found, proxy
+local inlineGroups = {}
+local function nextOrd(host)
+	return #host:GetChildren()
 end
 
-local function textLabel(parent, initial)
-    local inst = mkWidget(parent, nil, "Label", { Text = tostring(initial or "") })
-    local function set(text)
-        if inst then pcall(function() inst.Text = tostring(text) end) end
-    end
-    return inst, set
+local function textLabel(parent, initial, title)
+	local g = ensureGroup(parent)
+	if g then
+		local w = g:create_label({ title = title, text = tostring(initial or "") })
+		return w, function(t) pcall(function() w:set_text(tostring(t)) end) end
+	end
+	local host = rawContainer(parent)
+	local lbl = Instance.new("TextLabel")
+	lbl.BackgroundTransparency = 1
+	gui:style_inline(lbl)
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Size = UDim2.new(1, 0, 0, 18)
+	lbl.AutomaticSize = Enum.AutomaticSize.Y
+	lbl.TextWrapped = true
+	lbl.Text = tostring(initial or "")
+	lbl.LayoutOrder = nextOrd(host)
+	lbl.Parent = host
+	return lbl, function(t) pcall(function() lbl.Text = tostring(t) end) end
 end
 
-local function textLabelIn(frame, container, initial)
-    local inst = mkWidget(container, frame, "Label", { Text = tostring(initial or "") })
-    local function set(text)
-        if inst then pcall(function() inst.Text = tostring(text) end) end
-    end
-    return inst, set
+local function textLabelIn(frame, _, initial)
+	return textLabel(frame, initial)
 end
 
-local function btnIn(frame, container, cfg)
-    return mkWidget(container, frame, "Button", cfg)
+local function btnIn(frame, _, cfg)
+	local host = rawContainer(frame)
+	local b = Instance.new("TextButton")
+	b.TextTruncate = Enum.TextTruncate.AtEnd
+	b.Text = tostring(cfg.Text or "Action")
+	b.Size = cfg.Size or UDim2.fromOffset(96, 26)
+	b.LayoutOrder = cfg.LayoutOrder or nextOrd(host)
+	gui:style_inline(b)
+	if cfg.Callback then
+		b.Activated:Connect(function() cfg.Callback(b) end)
+	end
+	b.Parent = host
+	if inlineGroups[host] then inlineGroups[host]:index_inline(b, cfg.Title or b.Text) end
+	return b, b
 end
 
 local function btn(parent, cfg)
-    return mkWidget(parent, nil, "Button", cfg)
+	local g = ensureGroup(parent)
+	if g then
+		local w
+		w = g:create_button({ title = tostring(cfg.Text or "Action"), button_text = cfg.Text:match("^%S+"), callback = function() if cfg.Callback then cfg.Callback(w) end end })
+		return w, w
+	end
+	return btnIn(parent, nil, cfg)
 end
 
-local function inputIn(frame, container, cfg)
-    return mkWidget(container, frame, "InputText", cfg)
+local function inputIn(frame, _, cfg)
+	local host = rawContainer(frame)
+	local tb = Instance.new("TextBox")
+	tb.PlaceholderText = tostring(cfg.PlaceHolder or cfg.Placeholder or "")
+	tb.Text = tostring(cfg.Value or "")
+	tb.TextXAlignment = Enum.TextXAlignment.Left
+	tb.ClearTextOnFocus = false
+	tb.Size = cfg.Size or UDim2.new(1, 0, 0, 28)
+	local group = ensureGroup(frame)
+	tb.LayoutOrder = cfg.LayoutOrder or (group and group._nextOrder() or nextOrd(host))
+	gui:style_inline(tb)
+	if cfg.Callback then
+		tb:GetPropertyChangedSignal("Text"):Connect(function() cfg.Callback(tb, tb.Text) end)
+	end
+	tb.Parent = host
+	group = group or inlineGroups[host]
+	group:index_inline(tb, tb.PlaceholderText)
+	return tb, tb
 end
 
 local function chk(parent, cfg)
-    return mkWidget(parent, nil, "Checkbox", cfg)
+	local g = ensureGroup(parent)
+	local w
+	w = g:create_toggle({
+		title = tostring(cfg.Label or "Toggle"),
+		default = cfg.Value == true,
+		callback = function(v)
+			if S.muting then return end
+			if cfg.Callback then cfg.Callback(w, v) end
+		end,
+	})
+	return w, w
 end
 
 local function sld(parent, cfg)
-    cfg.MinValue = cfg.MinValue or 0
-    cfg.MaxValue = cfg.MaxValue or 100
-    cfg.Format = cfg.Format or "%.0f"
-    return mkWidget(parent, nil, "Slider", cfg)
+	local g = ensureGroup(parent)
+	local fmtStr = tostring(cfg.Format or "%.0f")
+	local rounding = fmtStr:find("%.2f", 1, true) and 2 or fmtStr:find("%.1f", 1, true) and 1 or 0
+	local w
+	w = g:create_slider({
+		title = tostring(cfg.Label or "Slider"),
+		min = cfg.MinValue or 0,
+		max = cfg.MaxValue or 100,
+		default = cfg.Value or cfg.MinValue or 0,
+		rounding = rounding,
+		callback = function(v)
+			if S.muting then return end
+			if cfg.Callback then cfg.Callback(w, v) end
+		end,
+	})
+	return w, w
 end
 
 local function setTicked(proxy, v)
-    if not (proxy and proxy.SetTicked) then return end
-    local prev = S.muting
-    S.muting = true
-    pcall(function() proxy:SetTicked(v and true or false, true) end)
-    S.muting = prev
+	if not (proxy and proxy.set_value) then return end
+	local prev = S.muting
+	S.muting = true
+	pcall(function() proxy:set_value(v and true or false, true) end)
+	S.muting = prev
 end
 
 local function hbox(parent, height, gap, ord)
-    local box = rawContainer(parent)
-    widgetOrder[box] = (widgetOrder[box] or 0) + 1
-    local f = Instance.new("Frame")
-    f.Name = "HBox"
-    f.BackgroundTransparency = 1
-    f.Size = UDim2.new(1, 0, 0, height or 28)
-    f.LayoutOrder = ord or widgetOrder[box]
-    f.Parent = box
-    local l = Instance.new("UIListLayout")
-    l.FillDirection = Enum.FillDirection.Horizontal
-    l.SortOrder = Enum.SortOrder.LayoutOrder
-    l.VerticalAlignment = Enum.VerticalAlignment.Center
-    l.Padding = UDim.new(0, gap or 6)
-    l.Parent = f
-    return f
+	local box = rawContainer(parent)
+	local f = Instance.new("Frame")
+	f.Name = "HBox"
+	f.BackgroundTransparency = 1
+	f.Size = UDim2.new(1, 0, 0, height or 28)
+	f.AutomaticSize = Enum.AutomaticSize.Y
+	f.LayoutOrder = ord or parent._nextOrder()
+	inlineGroups[f] = parent
+	f.Parent = box
+	local l = Instance.new("UIListLayout")
+	l.FillDirection = Enum.FillDirection.Horizontal
+	l.SortOrder = Enum.SortOrder.LayoutOrder
+	l.VerticalAlignment = Enum.VerticalAlignment.Center
+	l.Padding = UDim.new(0, gap or 6)
+	pcall(function() l.Wraps = true end)
+	l.Parent = f
+	return f
 end
 
 local function order(inst, n)
-    if inst then pcall(function() inst.LayoutOrder = n end) end
-    return inst
+	if inst then pcall(function() inst.LayoutOrder = n end) end
+	return inst
 end
 
-T.Emotes:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Emotes" })
-
-local _, setStatus = textLabel(T.Emotes, "waiting for a round")
-local _, setStatus2 = textLabel(T.Emotes, "-")
-local _, setHint = textLabel(T.Emotes, "Ctrl+U  window")
+local _, setStatus = textLabel(T.Emotes, "waiting for a round", "Round")
+local _, setStatus2 = textLabel(T.Emotes, "-", "Playback")
+local _, setHint = textLabel(T.Emotes, "Select a slot, then click an emote below", "Emote list")
 
 local slotBox = section(T.Emotes, "Loadout slots  (click a slot, then an emote)")
 UI.slotBtns = {}
@@ -2050,8 +2008,9 @@ local slotRows = { hbox(slotBox, 26, 6), hbox(slotBox, 26, 6) }
 for i = 1, 6 do
     local row = slotRows[i <= 3 and 1 or 2]
     local b = btnIn(row, T.Emotes, {
+        Title = "Loadout slot " .. i,
         Text = tostring(i),
-        Size = UDim2.fromOffset(200, 26),
+        Size = UDim2.new(1/3, -4, 0, 26),
         LayoutOrder = i,
         Callback = function()
             if S.assignSlot == i then
@@ -2122,26 +2081,16 @@ btnIn(ctl, T.Emotes, {
 })
 
 local filterBox = section(T.Emotes, "Filter")
-UI.searchBox = mkWidget(filterBox, nil, "InputText", {
-    Label = "",
-    PlaceHolder = "search an emote",
-    Value = S.search,
-    Size = UDim2.new(1, 0, 0, 30),
-    Callback = function(_, v)
-        if BUILDING then return end
-        S.search = tostring(v or "")
-        S.page = 1
-        S.pendingRender = true
-    end,
+UI.searchBox = inputIn(filterBox, T.Emotes, {
+	PlaceHolder = "search an emote",
+	Value = S.search,
+	Size = UDim2.new(1, 0, 0, 28),
+	Callback = function(_, v)
+		S.search = tostring(v or "")
+		S.page = 1
+		S.pendingRender = true
+	end,
 })
-
-pcall(function()
-    local lbl = UI.searchBox and UI.searchBox:FindFirstChild("Label")
-    if lbl then
-        lbl.Visible = false
-        lbl.Size = UDim2.new(0, 0, 0, 0)
-    end
-end)
 local ownedCb = chk(filterBox, {
     Label = "Owned only",
     Value = S.ownedOnly,
@@ -2186,15 +2135,17 @@ btnIn(pagerRow, T.Emotes, {
 local pageLbl, setPage = textLabelIn(pagerRow, T.Emotes, "page 1")
 order(pageLbl, 3)
 
+local cellSize = UDim2.new(0.5, -3, 0, UserInputService.TouchEnabled and 44 or 28)
 local host = Instance.new("Frame")
 host.Name = "EmoteGrid"
+host.LayoutOrder = gridSection._nextOrder()
 host.BackgroundTransparency = 1
 host.Size = UDim2.new(1, 0, 0, 0)
 host.AutomaticSize = Enum.AutomaticSize.Y
 host.Parent = rawContainer(gridSection)
 
 local grid = Instance.new("UIGridLayout")
-grid.CellSize = UDim2.fromOffset(150, 26)
+grid.CellSize = cellSize
 grid.CellPadding = UDim2.fromOffset(6, 6)
 grid.SortOrder = Enum.SortOrder.LayoutOrder
 grid.Parent = host
@@ -2263,9 +2214,8 @@ local function renderGrid()
     S.pendingRender = false
 end
 
-T.Carry:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Carry" })
-local _, setCarryStatus = textLabel(T.Carry, "waiting for a round")
-local _, setCarryHint = textLabel(T.Carry, "-")
+local _, setCarryStatus = textLabel(T.Carry, "waiting for a round", "Carry playback")
+local _, setCarryHint = textLabel(T.Carry, "-", "Carry slot")
 
 local carryCtl = hbox(section(T.Carry, "Controls"), 26, 6)
 local carryCarrierBtn = btnIn(carryCtl, T.Carry, {
@@ -2353,23 +2303,15 @@ chk(carryOpt, {
 local carryFilter = section(T.Carry, "Filter")
 local carryFilterRow = hbox(carryFilter, 30, 6)
 local carryBox = inputIn(carryFilterRow, T.Carry, {
-    PlaceHolder = "search a carry animation",
-    Value = "",
-    Size = UDim2.fromOffset(300, 28),
-    Callback = function(_, v)
-        if BUILDING then return end
-        S.carrySearch = tostring(v or "")
-        S.carryPage = 1
-        S.carryPendingRender = true
-    end,
+	PlaceHolder = "search a carry animation",
+	Value = "",
+    Size = UDim2.new(1, -116, 0, 28),
+	Callback = function(_, v)
+		S.carrySearch = tostring(v or "")
+		S.carryPage = 1
+		S.carryPendingRender = true
+	end,
 })
-pcall(function()
-    local lbl = carryBox and carryBox:FindFirstChild("Label")
-    if lbl then
-        lbl.Visible = false
-        lbl.Size = UDim2.new(0, 0, 0, 0)
-    end
-end)
 btnIn(carryFilterRow, T.Carry, {
     Text = "Refresh list",
     Size = UDim2.fromOffset(110, 26),
@@ -2411,10 +2353,11 @@ carryHost.Name = "CarryGrid"
 carryHost.BackgroundTransparency = 1
 carryHost.Size = UDim2.new(1, 0, 0, 0)
 carryHost.AutomaticSize = Enum.AutomaticSize.Y
+carryHost.LayoutOrder = carryGridSection._nextOrder()
 carryHost.Parent = rawContainer(carryGridSection)
 
 local carryGrid = Instance.new("UIGridLayout")
-carryGrid.CellSize = UDim2.fromOffset(150, 26)
+carryGrid.CellSize = cellSize
 carryGrid.CellPadding = UDim2.fromOffset(6, 6)
 carryGrid.SortOrder = Enum.SortOrder.LayoutOrder
 carryGrid.Parent = carryHost
@@ -2472,9 +2415,8 @@ local function renderCarryGrid()
     S.carryPendingRender = false
 end
 
-T.Cos:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Cosmetics" })
-local _, setCosStatus = textLabel(T.Cos, "waiting for a round")
-local _, setCosStatus2 = textLabel(T.Cos, "-")
+local _, setCosStatus = textLabel(T.Cos, "waiting for a round", "Current outfit")
+local _, setCosStatus2 = textLabel(T.Cos, "-", "Owned cosmetics")
 
 local cosCtl = hbox(section(T.Cos, "Worn"), 26, 6)
 btnIn(cosCtl, T.Cos, {
@@ -2546,7 +2488,7 @@ local function renderWorn()
     for i, id in ipairs(ids) do
         local b = btnIn(wornHost, T.Cos, {
             Text = "x  " .. wornName(id),
-            Size = UDim2.fromOffset(320, 24),
+            Size = UDim2.new(1, 0, 0, 24),
             LayoutOrder = i,
             Callback = function()
                 local ok, why = cosToggle(id)
@@ -2564,27 +2506,19 @@ end
 
 local tagSection = section(T.Cos, "Your name (local)")
 local tagBox = inputIn(tagSection, T.Cos, {
-    PlaceHolder = "empty = real display name",
-    Value = S.tagText,
-    Size = UDim2.fromOffset(280, 28),
-    Callback = function(_, v)
-        if BUILDING then return end
-        S.tagText = tostring(v or "")
-        tagTextUpdate()
-        S.refreshSoon()
-    end,
+	PlaceHolder = "empty = real display name",
+	Value = S.tagText,
+	Size = UDim2.new(1, 0, 0, 28),
+	Callback = function(_, v)
+		S.tagText = tostring(v or "")
+		tagTextUpdate()
+		S.refreshSoon()
+	end,
 })
-pcall(function()
-    local lbl = tagBox and tagBox:FindFirstChild("Label")
-    if lbl then
-        lbl.Visible = false
-        lbl.Size = UDim2.new(0, 0, 0, 0)
-    end
-end)
 
 local kindRow = hbox(section(T.Cos, "Category"), 26, 6)
 local kindBtns = {}
-for i, k in ipairs(COS_KINDS) do
+for i, k in ipairs(cosKinds) do
     kindBtns[i] = btnIn(kindRow, T.Cos, {
         Text = k.label,
         Size = UDim2.fromOffset(100, 26),
@@ -2601,23 +2535,15 @@ end
 
 local cosFilter = section(T.Cos, "Filter")
 local cosBox = inputIn(cosFilter, T.Cos, {
-    PlaceHolder = "search cosmetics",
-    Value = "",
-    Size = UDim2.fromOffset(260, 28),
-    Callback = function(_, v)
-        if BUILDING then return end
-        S.cosSearch = tostring(v or "")
-        S.cosPage = 1
-        S.cosPendingRender = true
-    end,
+	PlaceHolder = "search cosmetics",
+	Value = "",
+	Size = UDim2.new(1, 0, 0, 28),
+	Callback = function(_, v)
+		S.cosSearch = tostring(v or "")
+		S.cosPage = 1
+		S.cosPendingRender = true
+	end,
 })
-pcall(function()
-    local lbl = cosBox and cosBox:FindFirstChild("Label")
-    if lbl then
-        lbl.Visible = false
-        lbl.Size = UDim2.new(0, 0, 0, 0)
-    end
-end)
 chk(cosFilter, {
     Label = "Owned only",
     Value = false,
@@ -2658,10 +2584,11 @@ cosHost.Name = "CosmeticGrid"
 cosHost.BackgroundTransparency = 1
 cosHost.Size = UDim2.new(1, 0, 0, 0)
 cosHost.AutomaticSize = Enum.AutomaticSize.Y
+cosHost.LayoutOrder = cosGridSection._nextOrder()
 cosHost.Parent = rawContainer(cosGridSection)
 
 local cosGrid = Instance.new("UIGridLayout")
-cosGrid.CellSize = UDim2.fromOffset(150, 26)
+cosGrid.CellSize = cellSize
 cosGrid.CellPadding = UDim2.fromOffset(6, 6)
 cosGrid.SortOrder = Enum.SortOrder.LayoutOrder
 cosGrid.Parent = cosHost
@@ -2724,9 +2651,8 @@ local function renderCosGrid()
     S.cosPendingRender = false
 end
 
-T.Inv:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Inventory (local)" })
-local _, setInvStatus = textLabel(T.Inv, "reading inventory...")
-local _, setInvStatus2 = textLabel(T.Inv, "-")
+local _, setInvStatus = textLabel(T.Inv, "reading inventory...", "Inventory counts")
+local _, setInvStatus2 = textLabel(T.Inv, "-", "Inventory source")
 
 local invCtl = hbox(section(T.Inv, "Owned list"), 26, 6)
 local invUnlockBtn = btnIn(invCtl, T.Inv, {
@@ -2822,7 +2748,7 @@ do
         local section, textLabel, chk, sld, btn, rawContainer, setTicked =
             H.section, H.textLabel, H.chk, H.sld, H.btn, H.rawContainer, H.setTicked
 
-        local VIS = {
+        local visState = {
     espNextbots = false,
     espDowned = false,
     espPlayers = false,
@@ -2857,16 +2783,16 @@ do
     nearestDist = math.huge,
     counts = { bots = 0, downed = 0, players = 0, cols = 0 },
 }
-S.vis = VIS
+S.vis = visState
 
-local VIS_MAX_HIGHLIGHTS = 24
-local VIS_COL_BOT        = Color3.fromRGB(255, 75, 75)
-local VIS_COL_DANGER     = Color3.fromRGB(255, 130, 50)
-local VIS_COL_DOWNED     = Color3.fromRGB(255, 205, 55)
-local VIS_COL_CARRIED    = Color3.fromRGB(115, 235, 195)
-local VIS_COL_PLAYER     = Color3.fromRGB(110, 205, 255)
-local VIS_COL_TICKET     = Color3.fromRGB(255, 215, 90)
-local VIS_COL_COLLECT    = Color3.fromRGB(190, 140, 255)
+local visMaxHighlights = 24
+local visColBot        = Color3.fromRGB(255, 75, 75)
+local visColDanger     = Color3.fromRGB(255, 130, 50)
+local visColDowned     = Color3.fromRGB(255, 205, 55)
+local visColCarried    = Color3.fromRGB(115, 235, 195)
+local visColPlayer     = Color3.fromRGB(110, 205, 255)
+local visColTicket     = Color3.fromRGB(255, 215, 90)
+local visColCollect    = Color3.fromRGB(190, 140, 255)
 
 local function getCameraService()
     if CameraService then return CameraService end
@@ -2878,27 +2804,27 @@ local function getCameraService()
 end
 
 local function visAnyEsp()
-    return VIS.espNextbots or VIS.espDowned or VIS.espPlayers
-        or VIS.espCollectables or VIS.dangerAlert or VIS.espTracers
-        or VIS.speedHud
+    return visState.espNextbots or visState.espDowned or visState.espPlayers
+        or visState.espCollectables or visState.dangerAlert or visState.espTracers
+        or visState.speedHud
 end
 
 local function visClearShake()
-    if VIS.shakeConn then
-        pcall(function() VIS.shakeConn:Disconnect() end)
-        VIS.shakeConn = nil
+    if visState.shakeConn then
+        pcall(function() visState.shakeConn:Disconnect() end)
+        visState.shakeConn = nil
     end
 end
 
 local function visSyncShake()
-    if not VIS.noShake then
+    if not visState.noShake then
         visClearShake()
         return
     end
-    if VIS.shakeConn then return end
+    if visState.shakeConn then return end
     local RSvc = game:GetService("RunService")
-    VIS.shakeConn = RSvc.RenderStepped:Connect(function()
-        if S.dead or not VIS.noShake then
+    visState.shakeConn = RSvc.RenderStepped:Connect(function()
+        if S.dead or not visState.noShake then
             visClearShake()
             return
         end
@@ -2910,25 +2836,25 @@ local function visSyncShake()
 end
 
 local function visClearTracers()
-    if VIS.tracerConn then
-        pcall(function() VIS.tracerConn:Disconnect() end)
-        VIS.tracerConn = nil
+    if visState.tracerConn then
+        pcall(function() visState.tracerConn:Disconnect() end)
+        visState.tracerConn = nil
     end
-    for _, ln in ipairs(VIS.tracerLines) do
+    for _, ln in ipairs(visState.tracerLines) do
         pcall(function() ln:Remove() end)
     end
-    VIS.tracerLines = {}
+    visState.tracerLines = {}
 end
 
 local function visSyncTracers()
-    if not VIS.espTracers then
+    if not visState.espTracers then
         visClearTracers()
         return
     end
-    if VIS.tracerConn then return end
+    if visState.tracerConn then return end
     local RSvc = game:GetService("RunService")
-    VIS.tracerConn = RSvc.RenderStepped:Connect(function()
-        if S.dead or not VIS.espTracers then
+    visState.tracerConn = RSvc.RenderStepped:Connect(function()
+        if S.dead or not visState.espTracers then
             visClearTracers()
             return
         end
@@ -2936,9 +2862,9 @@ local function visSyncTracers()
         if not cam then return end
         local vp = cam.ViewportSize
         local fromPt = Vector2.new(vp.X * 0.5, vp.Y - 12)
-        local bots = VIS.botParts or {}
+        local bots = visState.botParts or {}
         local n = #bots
-        while #VIS.tracerLines < n do
+        while #visState.tracerLines < n do
             local ok, ln = pcall(function()
                 local d = Drawing.new("Line")
                 d.Thickness = 1.6
@@ -2947,20 +2873,20 @@ local function visSyncTracers()
                 return d
             end)
             if ok and ln then
-                VIS.tracerLines[#VIS.tracerLines + 1] = ln
+                visState.tracerLines[#visState.tracerLines + 1] = ln
             else
                 break
             end
         end
-        for i = 1, #VIS.tracerLines do
-            local ln = VIS.tracerLines[i]
+        for i = 1, #visState.tracerLines do
+            local ln = visState.tracerLines[i]
             local info = bots[i]
             if info and info.part and info.part.Parent then
                 local sp, on = cam:WorldToViewportPoint(info.part.Position)
                 if on and sp.Z > 0 then
                     ln.From = fromPt
                     ln.To = Vector2.new(sp.X, sp.Y)
-                    ln.Color = info.danger and VIS_COL_DANGER or VIS_COL_BOT
+                    ln.Color = info.danger and visColDanger or visColBot
                     ln.Visible = true
                 else
                     ln.Visible = false
@@ -3013,9 +2939,9 @@ local function visHighlightTarget(m, name)
 end
 
 local function visDropEntry(key)
-    local e = VIS.entries[key]
+    local e = visState.entries[key]
     if not e then return end
-    VIS.entries[key] = nil
+    visState.entries[key] = nil
     pcall(function() if e.bb then e.bb:Destroy() end end)
     pcall(function() if e.hl then e.hl:Destroy() end end)
     pcall(function() if e.box then e.box:Destroy() end end)
@@ -3023,19 +2949,19 @@ end
 
 local function visDropGui()
     visClearTracers()
-    VIS.botParts = {}
-    for k in pairs(VIS.entries) do
+    visState.botParts = {}
+    for k in pairs(visState.entries) do
         visDropEntry(k)
     end
-    if VIS.gui then
-        pcall(function() VIS.gui:Destroy() end)
-        VIS.gui = nil
-        VIS.banner = nil
-        VIS.hudLbl = nil
+    if visState.gui then
+        pcall(function() visState.gui:Destroy() end)
+        visState.gui = nil
+        visState.banner = nil
+        visState.hudLbl = nil
     end
-    if VIS.hlFolder then
-        pcall(function() VIS.hlFolder:Destroy() end)
-        VIS.hlFolder = nil
+    if visState.hlFolder then
+        pcall(function() visState.hlFolder:Destroy() end)
+        visState.hlFolder = nil
     end
     pcall(function()
         local pg = LP and LP:FindFirstChildOfClass("PlayerGui")
@@ -3054,8 +2980,8 @@ end
 local function visEnsureGui()
     local pg = LP and LP:FindFirstChildOfClass("PlayerGui")
     if not pg then return nil, nil, nil end
-    if not (VIS.gui and VIS.gui.Parent == pg) then
-        if VIS.gui then pcall(function() VIS.gui:Destroy() end) end
+    if not (visState.gui and visState.gui.Parent == pg) then
+        if visState.gui then pcall(function() visState.gui:Destroy() end) end
         local sg = Instance.new("ScreenGui")
         sg.Name = "NSMW_EvadeESP"
         sg.ResetOnSpawn = false
@@ -3103,18 +3029,18 @@ local function visEnsureGui()
         hc.CornerRadius = UDim.new(0, 6)
         hc.Parent = hud
 
-        VIS.gui = sg
-        VIS.banner = banner
-        VIS.hudLbl = hud
+        visState.gui = sg
+        visState.banner = banner
+        visState.hudLbl = hud
     end
-    if not (VIS.hlFolder and VIS.hlFolder.Parent == workspace) then
-        if VIS.hlFolder then pcall(function() VIS.hlFolder:Destroy() end) end
+    if not (visState.hlFolder and visState.hlFolder.Parent == workspace) then
+        if visState.hlFolder then pcall(function() visState.hlFolder:Destroy() end) end
         local f = Instance.new("Folder")
         f.Name = "NSMW_EvadeHL"
         f.Parent = workspace
-        VIS.hlFolder = f
+        visState.hlFolder = f
     end
-    return pg, VIS.hlFolder, VIS.gui
+    return pg, visState.hlFolder, visState.gui
 end
 
 local function visMakeEntry(pg, key, adornee)
@@ -3158,12 +3084,12 @@ local function visMakeEntry(pg, key, adornee)
     stroke.Parent = dot
 
     local e = { bb = bb, lbl = lbl, dot = dot, hl = nil, box = nil, adornee = adornee, text = "", color = nil }
-    VIS.entries[key] = e
+    visState.entries[key] = e
     return e
 end
 
 local function visSyncEntry(pg, hlFolder, item, allowHl)
-    local e = VIS.entries[item.key]
+    local e = visState.entries[item.key]
     if not e or not e.bb or not e.bb.Parent then
         visDropEntry(item.key)
         e = visMakeEntry(pg, item.key, item.adornee)
@@ -3181,7 +3107,7 @@ local function visSyncEntry(pg, hlFolder, item, allowHl)
         if e.dot then e.dot.BackgroundColor3 = item.color end
     end
 
-    if allowHl and VIS.espHighlight and item.hlTarget and hlFolder then
+    if allowHl and visState.espHighlight and item.hlTarget and hlFolder then
         if not e.hl or not e.hl.Parent then
             local okHl, hl = pcall(function()
                 local h = Instance.new("Highlight")
@@ -3207,7 +3133,7 @@ local function visSyncEntry(pg, hlFolder, item, allowHl)
         e.hl.Enabled = false
     end
 
-    if item.useBox and VIS.espHighlight and item.adornee and hlFolder then
+    if item.useBox and visState.espHighlight and item.adornee and hlFolder then
         if not e.box or not e.box.Parent then
             local okBox, box = pcall(function()
                 local b = Instance.new("BoxHandleAdornment")
@@ -3239,7 +3165,7 @@ end
 
 local function visFormatTag(name, tag, dist)
     local base = tag and (name .. " " .. tag) or name
-    if VIS.espDistance then
+    if visState.espDistance then
         return string.format("%s [%d]", base, math.floor(dist + 0.5))
     end
     return base
@@ -3272,10 +3198,10 @@ end
 
 local function visStepEsp()
     if not visAnyEsp() then
-        VIS.nearestBot = "-"
-        VIS.nearestDist = math.huge
-        VIS.counts = { bots = 0, downed = 0, players = 0, cols = 0 }
-        if VIS.gui then visDropGui() end
+        visState.nearestBot = "-"
+        visState.nearestDist = math.huge
+        visState.counts = { bots = 0, downed = 0, players = 0, cols = 0 }
+        if visState.gui then visDropGui() end
         return
     end
     local pg, hlFolder = visEnsureGui()
@@ -3289,7 +3215,7 @@ local function visStepEsp()
     local nearName, nearDist = "-", math.huge
 
     local playersFolder = workspace:FindFirstChild("Players")
-    local recMap = (VIS.espDowned or VIS.espPlayers) and visPlayerRecords() or {}
+    local recMap = (visState.espDowned or visState.espPlayers) and visPlayerRecords() or {}
     if playersFolder then
         for _, m in ipairs(playersFolder:GetChildren()) do
             if m:IsA("Model") then
@@ -3306,11 +3232,11 @@ local function visStepEsp()
                             nearDist = dist
                             nearName = m.Name
                         end
-                        if VIS.espTracers then
-                            botParts[#botParts + 1] = { part = part, danger = dist <= VIS.dangerRange }
+                        if visState.espTracers then
+                            botParts[#botParts + 1] = { part = part, danger = dist <= visState.dangerRange }
                         end
-                        if VIS.espNextbots then
-                            local col = dist <= VIS.dangerRange and VIS_COL_DANGER or VIS_COL_BOT
+                        if visState.espNextbots then
+                            local col = dist <= visState.dangerRange and visColDanger or visColBot
                             keep[m] = true
                             wanted[#wanted + 1] = {
                                 key = m,
@@ -3329,7 +3255,7 @@ local function visStepEsp()
                         local downed = (rec and rec.downed) or (hum ~= nil and hum.Health <= 0)
                         if downed then
                             counts.downed = counts.downed + 1
-                            if VIS.espDowned then
+                            if visState.espDowned then
                                 local carried = rec and rec.carried
                                 local tag = carried and "[CARRIED]" or "[DOWNED]"
                                 keep[m] = true
@@ -3338,21 +3264,21 @@ local function visStepEsp()
                                     adornee = part,
                                     hlTarget = visHighlightTarget(m, m.Name),
                                     text = visFormatTag(m.Name, tag, dist),
-                                    color = carried and VIS_COL_CARRIED or VIS_COL_DOWNED,
+                                    color = carried and visColCarried or visColDowned,
                                     dist = dist,
                                     prio = 2,
                                 }
                             end
                         else
                             counts.players = counts.players + 1
-                            if VIS.espPlayers then
+                            if visState.espPlayers then
                                 keep[m] = true
                                 wanted[#wanted + 1] = {
                                     key = m,
                                     adornee = part,
                                     hlTarget = visHighlightTarget(m, m.Name),
                                     text = visFormatTag(m.Name, nil, dist),
-                                    color = VIS_COL_PLAYER,
+                                    color = visColPlayer,
                                     dist = dist,
                                     prio = 4,
                                 }
@@ -3364,7 +3290,7 @@ local function visStepEsp()
         end
     end
 
-    if VIS.espCollectables then
+    if visState.espCollectables then
         local effects = workspace:FindFirstChild("Effects")
         local function addCollectable(obj, isTicket)
             if not (obj:IsA("Model") or obj:IsA("BasePart")) then return end
@@ -3378,7 +3304,7 @@ local function visStepEsp()
                 adornee = part,
                 hlTarget = obj,
                 text = visFormatTag(obj.Name, nil, dist),
-                color = (isTicket or obj.Name == "Token") and VIS_COL_TICKET or VIS_COL_COLLECT,
+                color = (isTicket or obj.Name == "Token") and visColTicket or visColCollect,
                 dist = dist,
                 prio = 3,
             }
@@ -3407,7 +3333,7 @@ local function visStepEsp()
         end
     end
 
-    for k in pairs(VIS.entries) do
+    for k in pairs(visState.entries) do
         if not keep[k] or not k.Parent then
             visDropEntry(k)
         end
@@ -3421,29 +3347,29 @@ local function visStepEsp()
     local hlUsed = 0
     for _, item in ipairs(wanted) do
         local allowHl = false
-        if item.hlTarget and hlUsed < VIS_MAX_HIGHLIGHTS then
+        if item.hlTarget and hlUsed < visMaxHighlights then
             hlUsed = hlUsed + 1
             allowHl = true
         end
         visSyncEntry(pg, hlFolder, item, allowHl)
     end
 
-    VIS.botParts = botParts
-    VIS.nearestBot = nearName
-    VIS.nearestDist = nearDist
-    VIS.counts = counts
+    visState.botParts = botParts
+    visState.nearestBot = nearName
+    visState.nearestDist = nearDist
+    visState.counts = counts
 
-    if VIS.banner then
-        if VIS.dangerAlert and nearName ~= "-" and nearDist <= VIS.dangerRange then
-            VIS.banner.Text = string.format("! %s  ·  %d studs !", nearName, math.floor(nearDist + 0.5))
-            VIS.banner.Visible = true
+    if visState.banner then
+        if visState.dangerAlert and nearName ~= "-" and nearDist <= visState.dangerRange then
+            visState.banner.Text = string.format("! %s  ·  %d studs !", nearName, math.floor(nearDist + 0.5))
+            visState.banner.Visible = true
         else
-            VIS.banner.Visible = false
+            visState.banner.Visible = false
         end
     end
 
-    if VIS.hudLbl then
-        if VIS.speedHud then
+    if visState.hudLbl then
+        if visState.speedHud then
             local lc = localChar()
             local spd, st = 0, "Lobby"
             if lc and lc.PrimaryPart then
@@ -3455,18 +3381,18 @@ local function visStepEsp()
             local botTxt = (nearName ~= "-" and nearDist <= 500)
                 and string.format("%s (%dm)", nearName, math.floor(nearDist + 0.5))
                 or "clear"
-            VIS.hudLbl.Text = string.format("%.0f studs/s  ·  %s  ·  bot: %s", spd, st, botTxt)
-            VIS.hudLbl.Visible = true
+            visState.hudLbl.Text = string.format("%.0f studs/s  ·  %s  ·  bot: %s", spd, st, botTxt)
+            visState.hudLbl.Visible = true
         else
-            VIS.hudLbl.Visible = false
+            visState.hudLbl.Visible = false
         end
     end
 end
 
 local function visApplyLighting()
-    if VIS.fullbright then
-        if not VIS.fbOrig then
-            VIS.fbOrig = {
+    if visState.fullbright then
+        if not visState.fbOrig then
+            visState.fbOrig = {
                 Brightness = Lighting.Brightness,
                 ClockTime = Lighting.ClockTime,
                 Ambient = Lighting.Ambient,
@@ -3481,9 +3407,9 @@ local function visApplyLighting()
             Lighting.OutdoorAmbient = Color3.fromRGB(175, 175, 175)
             Lighting.GlobalShadows = false
         end)
-    elseif VIS.fbOrig then
-        local o = VIS.fbOrig
-        VIS.fbOrig = nil
+    elseif visState.fbOrig then
+        local o = visState.fbOrig
+        visState.fbOrig = nil
         pcall(function()
             Lighting.Brightness = o.Brightness
             Lighting.ClockTime = o.ClockTime
@@ -3493,9 +3419,9 @@ local function visApplyLighting()
         end)
     end
 
-    if VIS.noFog then
-        if not VIS.fogOrig then
-            VIS.fogOrig = {
+    if visState.noFog then
+        if not visState.fogOrig then
+            visState.fogOrig = {
                 FogEnd = Lighting.FogEnd,
                 FogStart = Lighting.FogStart,
             }
@@ -3506,109 +3432,109 @@ local function visApplyLighting()
         end)
         for _, d in ipairs(Lighting:GetChildren()) do
             if d:IsA("Atmosphere") then
-                if not VIS.atmOrig[d] then
-                    VIS.atmOrig[d] = { Density = d.Density, Haze = d.Haze }
+                if not visState.atmOrig[d] then
+                    visState.atmOrig[d] = { Density = d.Density, Haze = d.Haze }
                 end
                 pcall(function()
                     d.Density = 0
                     d.Haze = 0
                 end)
             elseif d:IsA("DepthOfFieldEffect") then
-                if VIS.fxOrig[d] == nil then VIS.fxOrig[d] = d.Enabled end
+                if visState.fxOrig[d] == nil then visState.fxOrig[d] = d.Enabled end
                 pcall(function() d.Enabled = false end)
             end
         end
     else
-        if VIS.fogOrig then
-            local o = VIS.fogOrig
-            VIS.fogOrig = nil
+        if visState.fogOrig then
+            local o = visState.fogOrig
+            visState.fogOrig = nil
             pcall(function()
                 Lighting.FogEnd = o.FogEnd
                 Lighting.FogStart = o.FogStart
             end)
         end
-        for atm, orig in pairs(VIS.atmOrig) do
+        for atm, orig in pairs(visState.atmOrig) do
             if atm and atm.Parent then
                 pcall(function()
                     atm.Density = orig.Density
                     atm.Haze = orig.Haze
                 end)
             end
-            VIS.atmOrig[atm] = nil
+            visState.atmOrig[atm] = nil
         end
-        for fx, en in pairs(VIS.fxOrig) do
+        for fx, en in pairs(visState.fxOrig) do
             if fx and fx.Parent and fx:IsA("DepthOfFieldEffect") then
                 pcall(function() fx.Enabled = en end)
             end
-            if fx:IsA("DepthOfFieldEffect") then VIS.fxOrig[fx] = nil end
+            if fx:IsA("DepthOfFieldEffect") then visState.fxOrig[fx] = nil end
         end
     end
 
-    if VIS.fullbright then
+    if visState.fullbright then
         for _, d in ipairs(Lighting:GetChildren()) do
             if d:IsA("ColorCorrectionEffect") then
-                if VIS.fxOrig[d] == nil then VIS.fxOrig[d] = d.Enabled end
+                if visState.fxOrig[d] == nil then visState.fxOrig[d] = d.Enabled end
                 pcall(function() d.Enabled = false end)
             end
         end
     else
-        for fx, en in pairs(VIS.fxOrig) do
+        for fx, en in pairs(visState.fxOrig) do
             if fx and fx.Parent and fx:IsA("ColorCorrectionEffect") then
                 pcall(function() fx.Enabled = en end)
             end
-            if fx:IsA("ColorCorrectionEffect") then VIS.fxOrig[fx] = nil end
+            if fx:IsA("ColorCorrectionEffect") then visState.fxOrig[fx] = nil end
         end
     end
 end
 
 local function visApplyFov()
     local cs = getCameraService()
-    if VIS.fovEnabled then
-        VIS.fovTouched = true
+    if visState.fovEnabled then
+        visState.fovTouched = true
         if cs and type(cs.SetBaseFOV) == "function" then
-            if cs.BaseFOV ~= VIS.fovValue or not cs.Overridden then
+            if cs.BaseFOV ~= visState.fovValue or not cs.Overridden then
                 pcall(function()
-                    cs:SetBaseFOV(VIS.fovValue)
+                    cs:SetBaseFOV(visState.fovValue)
                     if type(cs.Update) == "function" then cs:Update(0) end
                 end)
             end
         else
             local cam = workspace.CurrentCamera
             if cam then
-                if not VIS.fovOrig then VIS.fovOrig = cam.FieldOfView end
-                cam.FieldOfView = VIS.fovValue
+                if not visState.fovOrig then visState.fovOrig = cam.FieldOfView end
+                cam.FieldOfView = visState.fovValue
             end
         end
-    elseif VIS.fovTouched then
-        VIS.fovTouched = false
+    elseif visState.fovTouched then
+        visState.fovTouched = false
         if cs and type(cs.SetBaseFOV) == "function" and cs.Overridden then
             pcall(function()
                 cs:SetBaseFOV(nil)
                 if type(cs.Update) == "function" then cs:Update(0) end
             end)
-        elseif VIS.fovOrig then
+        elseif visState.fovOrig then
             local cam = workspace.CurrentCamera
-            if cam then cam.FieldOfView = VIS.fovOrig end
-            VIS.fovOrig = nil
+            if cam then cam.FieldOfView = visState.fovOrig end
+            visState.fovOrig = nil
         end
     end
 end
 
-local VIS_CHK = {}
+local visChk = {}
 
 local function visReset()
-    VIS.espNextbots = false
-    VIS.espDowned = false
-    VIS.espPlayers = false
-    VIS.espCollectables = false
-    VIS.espTracers = false
-    VIS.dangerAlert = false
-    VIS.fullbright = false
-    VIS.noFog = false
-    VIS.fovEnabled = false
-    VIS.noShake = false
-    VIS.speedHud = false
-    for _, w in pairs(VIS_CHK) do
+    visState.espNextbots = false
+    visState.espDowned = false
+    visState.espPlayers = false
+    visState.espCollectables = false
+    visState.espTracers = false
+    visState.dangerAlert = false
+    visState.fullbright = false
+    visState.noFog = false
+    visState.fovEnabled = false
+    visState.noShake = false
+    visState.speedHud = false
+    for _, w in pairs(visChk) do
         setTicked(w, false)
     end
     visClearShake()
@@ -3617,151 +3543,150 @@ local function visReset()
     visApplyFov()
 end
 
-tab:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Visuals & ESP" })
-local _, setVisStatus = textLabel(tab, "all visuals off")
-local _, setVisStatus2 = textLabel(tab, "fullbright off   no fog off   fov default")
+local _, setVisStatus = textLabel(tab, "all visuals off", "Overlays")
+local _, setVisStatus2 = textLabel(tab, "fullbright off   no fog off   fov default", "Camera & lighting")
 
 local vEsp = section(tab, "ESP", true)
 local _, chkBot = chk(vEsp, {
     Label = "Nextbot ESP (name + distance)",
-    Value = VIS.espNextbots,
+    Value = visState.espNextbots,
     Callback = function(_, v)
         if S.muting then return end
-        VIS.espNextbots = v and true or false
-        say("nextbot esp " .. (VIS.espNextbots and "on" or "off"))
+        visState.espNextbots = v and true or false
+        say("nextbot esp " .. (visState.espNextbots and "on" or "off"))
         S.refreshSoon()
     end,
 })
 local _, chkDown = chk(vEsp, {
     Label = "Downed player ESP (revive / carried)",
-    Value = VIS.espDowned,
+    Value = visState.espDowned,
     Callback = function(_, v)
         if S.muting then return end
-        VIS.espDowned = v and true or false
-        say("downed esp " .. (VIS.espDowned and "on" or "off"))
+        visState.espDowned = v and true or false
+        say("downed esp " .. (visState.espDowned and "on" or "off"))
         S.refreshSoon()
     end,
 })
 local _, chkPlr = chk(vEsp, {
     Label = "Alive player ESP",
-    Value = VIS.espPlayers,
+    Value = visState.espPlayers,
     Callback = function(_, v)
         if S.muting then return end
-        VIS.espPlayers = v and true or false
-        say("player esp " .. (VIS.espPlayers and "on" or "off"))
+        visState.espPlayers = v and true or false
+        say("player esp " .. (visState.espPlayers and "on" or "off"))
         S.refreshSoon()
     end,
 })
 local _, chkCol = chk(vEsp, {
     Label = "Collectables ESP (Token, EXP, Tickets)",
-    Value = VIS.espCollectables,
+    Value = visState.espCollectables,
     Callback = function(_, v)
         if S.muting then return end
-        VIS.espCollectables = v and true or false
-        say("collectables esp " .. (VIS.espCollectables and "on" or "off"))
+        visState.espCollectables = v and true or false
+        say("collectables esp " .. (visState.espCollectables and "on" or "off"))
         S.refreshSoon()
     end,
 })
 local _, chkTracer = chk(vEsp, {
     Label = "Nextbot Tracers (screen lines to nearest bots)",
-    Value = VIS.espTracers,
+    Value = visState.espTracers,
     Callback = function(_, v)
         if S.muting then return end
-        VIS.espTracers = v and true or false
+        visState.espTracers = v and true or false
         visSyncTracers()
-        say("nextbot tracers " .. (VIS.espTracers and "on" or "off"))
+        say("nextbot tracers " .. (visState.espTracers and "on" or "off"))
         S.refreshSoon()
     end,
 })
 chk(vEsp, {
     Label = "Highlight outline (up to 24 nearest targets)",
-    Value = VIS.espHighlight,
-    Callback = function(_, v) VIS.espHighlight = v and true or false end,
+    Value = visState.espHighlight,
+    Callback = function(_, v) visState.espHighlight = v and true or false end,
 })
 chk(vEsp, {
     Label = "Show distance in studs",
-    Value = VIS.espDistance,
-    Callback = function(_, v) VIS.espDistance = v and true or false end,
+    Value = visState.espDistance,
+    Callback = function(_, v) visState.espDistance = v and true or false end,
 })
 
 local vAlert = section(tab, "Danger alert", true)
 local _, chkDanger = chk(vAlert, {
     Label = "Nearest Nextbot warning banner",
-    Value = VIS.dangerAlert,
+    Value = visState.dangerAlert,
     Callback = function(_, v)
         if S.muting then return end
-        VIS.dangerAlert = v and true or false
+        visState.dangerAlert = v and true or false
         S.refreshSoon()
     end,
 })
 sld(vAlert, {
     Label = "Warning distance (studs)",
-    Value = VIS.dangerRange,
+    Value = visState.dangerRange,
     MinValue = 15,
     MaxValue = 120,
     Format = "%.0f studs",
-    Callback = function(_, v) VIS.dangerRange = math.floor(v + 0.5) end,
+    Callback = function(_, v) visState.dangerRange = math.floor(v + 0.5) end,
 })
 
 local vLight = section(tab, "Lighting & Camera", true)
 local _, chkFb = chk(vLight, {
     Label = "Fullbright",
-    Value = VIS.fullbright,
+    Value = visState.fullbright,
     Callback = function(_, v)
         if S.muting then return end
-        VIS.fullbright = v and true or false
+        visState.fullbright = v and true or false
         visApplyLighting()
         S.refreshSoon()
     end,
 })
 local _, chkFog = chk(vLight, {
     Label = "No Fog (clear Atmosphere & FogEnd)",
-    Value = VIS.noFog,
+    Value = visState.noFog,
     Callback = function(_, v)
         if S.muting then return end
-        VIS.noFog = v and true or false
+        visState.noFog = v and true or false
         visApplyLighting()
         S.refreshSoon()
     end,
 })
 local _, chkFov = chk(vLight, {
     Label = "Override Base FOV",
-    Value = VIS.fovEnabled,
+    Value = visState.fovEnabled,
     Callback = function(_, v)
         if S.muting then return end
-        VIS.fovEnabled = v and true or false
+        visState.fovEnabled = v and true or false
         visApplyFov()
         S.refreshSoon()
     end,
 })
 local _, chkShake = chk(vLight, {
     Label = "No Camera Shake (remove Nextbot fear shake)",
-    Value = VIS.noShake,
+    Value = visState.noShake,
     Callback = function(_, v)
         if S.muting then return end
-        VIS.noShake = v and true or false
+        visState.noShake = v and true or false
         visSyncShake()
         S.refreshSoon()
     end,
 })
 local _, chkHud = chk(vLight, {
     Label = "On-Screen Speed & State HUD",
-    Value = VIS.speedHud,
+    Value = visState.speedHud,
     Callback = function(_, v)
         if S.muting then return end
-        VIS.speedHud = v and true or false
+        visState.speedHud = v and true or false
         S.refreshSoon()
     end,
 })
 sld(vLight, {
     Label = "Base FOV",
-    Value = VIS.fovValue,
+    Value = visState.fovValue,
     MinValue = 70,
     MaxValue = 120,
     Format = "%.0f",
     Callback = function(_, v)
-        VIS.fovValue = math.floor(v + 0.5)
-        if VIS.fovEnabled then visApplyFov() end
+        visState.fovValue = math.floor(v + 0.5)
+        if visState.fovEnabled then visApplyFov() end
         S.refreshSoon()
     end,
 })
@@ -3775,18 +3700,18 @@ btn(vLight, {
     end,
 })
 
-VIS_CHK.bot = chkBot
-VIS_CHK.down = chkDown
-VIS_CHK.plr = chkPlr
-VIS_CHK.col = chkCol
-VIS_CHK.tracer = chkTracer
-VIS_CHK.danger = chkDanger
-VIS_CHK.fb = chkFb
-VIS_CHK.fog = chkFog
-VIS_CHK.fov = chkFov
-VIS_CHK.shake = chkShake
-VIS_CHK.hud = chkHud
-S.visChk = VIS_CHK
+visChk.bot = chkBot
+visChk.down = chkDown
+visChk.plr = chkPlr
+visChk.col = chkCol
+visChk.tracer = chkTracer
+visChk.danger = chkDanger
+visChk.fb = chkFb
+visChk.fog = chkFog
+visChk.fov = chkFov
+visChk.shake = chkShake
+visChk.hud = chkHud
+S.visChk = visChk
 S.visSyncTracers = visSyncTracers
 S.visSyncShake = visSyncShake
 
@@ -3798,19 +3723,19 @@ local function refreshVis(force)
     if not visAnyEsp() then
         l1 = "esp off   enable a toggle below"
     else
-        local nearStr = VIS.nearestBot ~= "-"
-            and string.format("%s (%d studs)", VIS.nearestBot, math.floor(VIS.nearestDist + 0.5))
+        local nearStr = visState.nearestBot ~= "-"
+            and string.format("%s (%d studs)", visState.nearestBot, math.floor(visState.nearestDist + 0.5))
             or "none"
         l1 = string.format(
             "bots %d   downed %d   collectables %d   nearest %s",
-            VIS.counts.bots, VIS.counts.downed, VIS.counts.cols, nearStr
+            visState.counts.bots, visState.counts.downed, visState.counts.cols, nearStr
         )
     end
     local l2 = string.format(
         "fullbright %s   no fog %s   fov %s",
-        VIS.fullbright and "on" or "off",
-        VIS.noFog and "on" or "off",
-        VIS.fovEnabled and tostring(VIS.fovValue) or "default"
+        visState.fullbright and "on" or "off",
+        visState.noFog and "on" or "off",
+        visState.fovEnabled and tostring(visState.fovValue) or "default"
     )
     if visSeen[1] ~= l1 then visSeen[1] = l1 setVisStatus(l1) end
     if visSeen[2] ~= l2 then visSeen[2] = l2 setVisStatus2(l2) end
@@ -3835,8 +3760,7 @@ S.visApplyFov = visApplyFov
     })
 end
 
-T.Auto:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Automation" })
-local _, setAutoStatus = textLabel(T.Auto, "-")
+local _, setAutoStatus = textLabel(T.Auto, "-", "Idle emote status")
 
 local a1 = section(T.Auto, "Idle emote")
 chk(a1, {
@@ -3850,23 +3774,14 @@ chk(a1, {
 })
 local erow = hbox(a1, 28, 6)
 local everyBox = inputIn(erow, T.Auto, {
-    PlaceHolder = "seconds",
-    Value = tostring(S.autoEvery),
-    Size = UDim2.fromOffset(90, 28),
-    Callback = function(_, v)
-        if BUILDING then return end
-        local n = tonumber(v)
-        if n and n >= 5 and n <= 600 then S.autoEvery = math.floor(n) end
-    end,
+	PlaceHolder = "seconds",
+	Value = tostring(S.autoEvery),
+	Size = UDim2.fromOffset(90, 28),
+	Callback = function(_, v)
+		local n = tonumber(v)
+		if n and n >= 5 and n <= 600 then S.autoEvery = math.floor(n) end
+	end,
 })
-
-pcall(function()
-    local lbl = everyBox and everyBox:FindFirstChild("Label")
-    if lbl then
-        lbl.Visible = false
-        lbl.Size = UDim2.new(0, 0, 0, 0)
-    end
-end)
 btnIn(erow, T.Auto, {
     Text = "Random now",
     Size = UDim2.fromOffset(110, 28),
@@ -3883,7 +3798,7 @@ btnIn(erow, T.Auto, {
         S.refreshSoon()
     end,
 })
-local _, setAutoCount = textLabel(a1, "-")
+local _, setAutoCount = textLabel(a1, "-", "Plays & errors")
 
 local a2 = section(T.Auto, "Ragdoll")
 chk(a2, {
@@ -3891,7 +3806,7 @@ chk(a2, {
     Value = S.autoFixRag,
     Callback = function(_, v) S.autoFixRag = v end,
 })
-local _, setRagStatus = textLabel(a2, "-")
+local _, setRagStatus = textLabel(a2, "-", "Ragdoll status")
 btn(a2, {
     Text = "Clear now",
     Size = UDim2.fromOffset(110, 26),
@@ -3902,21 +3817,13 @@ btn(a2, {
     end,
 })
 
-local a3 = section(T.Auto, "Window")
-local _, setKey = textLabel(a3, "Ctrl+U  show / hide")
-btn(a3, {
-    Text = "Reset layout",
-    Size = UDim2.fromOffset(120, 26),
-    Callback = function() S.resetLayout() end,
-})
-
 do
     local function initExtras(tab, ui)
         local section, textLabel, chk, btn = ui.section, ui.textLabel, ui.chk, ui.btn
         local hbox, btnIn, inputIn, setTicked = ui.hbox, ui.btnIn, ui.inputIn, ui.setTicked
 
         local HttpService = game:GetService("HttpService")
-        local CFG_FILE = "nsmw_evade.json"
+        local cfgFile = "nsmw_evade.json"
 
         S.autoRevive = false
         S.autoVote = false
@@ -4060,7 +3967,9 @@ do
             end,
         })
         local vRow = hbox(aGame, 26, 6)
-        local voteSlotBtn = btnIn(vRow, tab, {
+        local voteSlotBtn
+        voteSlotBtn = btnIn(vRow, tab, {
+            Title = "Vote slot",
             Text = "Vote slot: 1",
             Size = UDim2.fromOffset(115, 26),
             LayoutOrder = 1,
@@ -4095,16 +4004,12 @@ do
             end,
         })
         local cRow = hbox(aRew, 28, 6)
-        local codeBox = inputIn(cRow, tab, {
+        inputIn(cRow, tab, {
             PlaceHolder = "promo code...",
             Value = "",
             Size = UDim2.fromOffset(180, 28),
             Callback = function(_, v) codeText = tostring(v or "") end,
         })
-        pcall(function()
-            local lbl = codeBox and codeBox:FindFirstChild("Label")
-            if lbl then lbl.Visible = false; lbl.Size = UDim2.new(0, 0, 0, 0) end
-        end)
         btnIn(cRow, tab, {
             Text = "Redeem",
             Size = UDim2.fromOffset(90, 28),
@@ -4150,9 +4055,9 @@ do
             }
             local ok, encoded = pcall(function() return HttpService:JSONEncode(data) end)
             if not ok then return false, "encode failed" end
-            local okW, err = pcall(writefile, CFG_FILE, encoded)
+            local okW, err = pcall(writefile, cfgFile, encoded)
             if not okW then return false, tostring(err) end
-            setCfgStatus("saved to " .. CFG_FILE)
+            setCfgStatus("saved to " .. cfgFile)
             return true, "saved"
         end
 
@@ -4160,8 +4065,8 @@ do
             if type(readfile) ~= "function" or type(isfile) ~= "function" then
                 return false, "readfile unavailable"
             end
-            if not isfile(CFG_FILE) then return false, "no saved config" end
-            local okR, raw = pcall(readfile, CFG_FILE)
+            if not isfile(cfgFile) then return false, "no saved config" end
+            local okR, raw = pcall(readfile, cfgFile)
             if not okR or type(raw) ~= "string" then return false, "read failed" end
             local okD, data = pcall(function() return HttpService:JSONDecode(raw) end)
             if not okD or type(data) ~= "table" then return false, "invalid json" end
@@ -4219,7 +4124,7 @@ do
                 end
             end
             S.muting = false
-            setCfgStatus("loaded " .. CFG_FILE)
+            setCfgStatus("loaded " .. cfgFile)
             if not silent then S.refreshSoon() end
             return true, "loaded"
         end
@@ -4248,9 +4153,9 @@ do
             Size = UDim2.fromOffset(110, 26),
             LayoutOrder = 3,
             Callback = function()
-                if type(delfile) == "function" and type(isfile) == "function" and isfile(CFG_FILE) then
-                    pcall(delfile, CFG_FILE)
-                    setCfgStatus("deleted " .. CFG_FILE)
+                if type(delfile) == "function" and type(isfile) == "function" and isfile(cfgFile) then
+                    pcall(delfile, cfgFile)
+                    setCfgStatus("deleted " .. cfgFile)
                     say("config deleted")
                 else
                     setCfgStatus("no config file")
@@ -4328,8 +4233,6 @@ do
         local hbox, btnIn, textLabelIn, order = ui.hbox, ui.btnIn, ui.textLabelIn, ui.order
         local rawContainer, setTicked = ui.rawContainer, ui.setTicked
 
-        tab:Separator({ Text = "NSMW  |  .gg/nsmw  ·  Movement & Macros" })
-
         local MV = { base = nil, triedAt = 0, cs = nil, cm = nil }
 
         local function at(root, ...)
@@ -4349,8 +4252,8 @@ do
         end
 
         local mvLive = section(tab, "Live", true)
-        local _, setMvLive = textLabel(mvLive, "waiting for a round")
-        local _, setMvBase = textLabel(mvLive, "-")
+        local _, setMvLive = textLabel(mvLive, "waiting for a round", "Movement status")
+        local _, setMvBase = textLabel(mvLive, "-", "Base movement")
         local mvCtl = hbox(mvLive, 26, 6)
         btnIn(mvCtl, tab, {
             Text = "Refresh",
@@ -4364,7 +4267,7 @@ do
         local mvSpeedLbl, setMvSpeed = textLabelIn(mvCtl, tab, "0 studs/s")
         order(mvSpeedLbl, 2)
 
-        local EDASH_KEYS = {
+        local edashKeys = {
             { name = "V", code = Enum.KeyCode.V },
             { name = "F", code = Enum.KeyCode.F },
             { name = "LeftShift", code = Enum.KeyCode.LeftShift },
@@ -4549,7 +4452,7 @@ do
             end
         end
 
-        local MS_CHK = {}
+        local msChk = {}
         local function resetMoveStats()
             MS.bhopNative = false
             MS.noEmoteSlow = false
@@ -4557,7 +4460,7 @@ do
             MS.jumpHeight = 3.0
             MS.jumpCap = 1
             MS.airStrafe = 182
-            for _, w in pairs(MS_CHK) do setTicked(w, false) end
+            for _, w in pairs(msChk) do setTicked(w, false) end
             applyMoveStats(true)
             say("movement stats reset")
         end
@@ -4780,7 +4683,7 @@ do
         end)
 
         local edashBox = section(tab, "E-Dash Macro (Momentum + Emote Cancel)", true)
-        local MC_CHK = {} :: { [string]: any }
+        local mcChk = {} :: { [string]: any }
         local _, edashW = chk(edashBox, {
             Label = "Enable E-Dash hotkey (redirects momentum to camera)",
             Value = MC.edash,
@@ -4791,18 +4694,22 @@ do
             end,
         })
         local edRow = hbox(edashBox, 26, 6)
-        local edKeyBtn = btnIn(edRow, tab, {
-            Text = "Key: " .. EDASH_KEYS[MC.edashKeyIdx].name,
+        local edKeyBtn
+        edKeyBtn = btnIn(edRow, tab, {
+            Title = "E-Dash key",
+            Text = "Key: " .. edashKeys[MC.edashKeyIdx].name,
             Size = UDim2.fromOffset(115, 26),
             LayoutOrder = 1,
             Callback = function()
-                MC.edashKeyIdx = (MC.edashKeyIdx % #EDASH_KEYS) + 1
-                local k = EDASH_KEYS[MC.edashKeyIdx]
+                MC.edashKeyIdx = (MC.edashKeyIdx % #edashKeys) + 1
+                local k = edashKeys[MC.edashKeyIdx]
                 pcall(function() edKeyBtn.Text = "Key: " .. k.name end)
                 say("e-dash key: " .. k.name)
             end,
         })
-        local edSlotBtn = btnIn(edRow, tab, {
+        local edSlotBtn
+        edSlotBtn = btnIn(edRow, tab, {
+            Title = "E-Dash emote slot",
             Text = "Emote: Off",
             Size = UDim2.fromOffset(115, 26),
             LayoutOrder = 2,
@@ -4837,8 +4744,8 @@ do
         })
 
         local macroBox = section(tab, "Traversal macros (off by default)", true)
-        local _, setMacroStatus = textLabel(macroBox, "-")
-        local _, setMacroStat = textLabel(macroBox, "-")
+        local _, setMacroStatus = textLabel(macroBox, "-", "Macro status")
+        local _, setMacroStat = textLabel(macroBox, "-", "Macro stats")
 
         local _, holdBhopW = chk(macroBox, {
             Label = "Hold-Space Bhop - hold Space to bhop cleanly",
@@ -4935,14 +4842,14 @@ do
                 say("macro spam jump " .. (MC.spam and "on" or "off"))
             end,
         })
-        MC_CHK.edash = edashW
-        MC_CHK.holdBhop = holdBhopW
-        MC_CHK.bhop = bhopW
-        MC_CHK.slide = slideW
-        MC_CHK.slideHop = slideHopW
-        MC_CHK.wallhop = wallhopW
-        MC_CHK.spam = spamW
-        S.macroChk = MC_CHK
+        mcChk.edash = edashW
+        mcChk.holdBhop = holdBhopW
+        mcChk.bhop = bhopW
+        mcChk.slide = slideW
+        mcChk.slideHop = slideHopW
+        mcChk.wallhop = wallhopW
+        mcChk.spam = spamW
+        S.macroChk = mcChk
 
         btn(macroBox, {
             Text = "Stop all macros (B)",
@@ -5021,9 +4928,9 @@ do
             Size = UDim2.fromOffset(170, 26),
             Callback = resetMoveStats,
         })
-        MS_CHK.bhopNative = chkNativeBhop
-        MS_CHK.noEmoteSlow = chkNoEmoteSlow
-        S.moveStatsChk = MS_CHK
+        msChk.bhopNative = chkNativeBhop
+        msChk.noEmoteSlow = chkNoEmoteSlow
+        S.moveStatsChk = msChk
         S.moveStatsApply = applyMoveStats
         S.moveStatsReset = resetMoveStats
 
@@ -5034,7 +4941,7 @@ do
                 return
             end
             local kc = input.KeyCode
-            local edKey = EDASH_KEYS[MC.edashKeyIdx]
+            local edKey = edashKeys[MC.edashKeyIdx]
             if MC.edash and edKey and kc == edKey.code then
                 triggerEDash()
                 return
@@ -5133,7 +5040,7 @@ do
         S.macroRefresh = refreshMacro
         S.moveRefresh = refreshMove
         S.edashSyncBtns = function()
-            local k = EDASH_KEYS[MC.edashKeyIdx] or EDASH_KEYS[1]
+            local k = edashKeys[MC.edashKeyIdx] or edashKeys[1]
             pcall(function() edKeyBtn.Text = "Key: " .. k.name end)
             local txt = MC.edashSlot == 0 and "Emote: Off" or ("Emote: Slot " .. tostring(MC.edashSlot))
             pcall(function() edSlotBtn.Text = txt end)
@@ -5155,31 +5062,13 @@ do
     })
 end
 
-Shell.about(T.About, {
-    game = "Evade",
-    tagline = "Emote, loadout and cosmetic changer for Evade.",
-    build = "NSMW hub v1  |  loader build",
-    what = {
-        "Emotes play through the game's local path, including ids you do not own.",
-        "Carry previews drive the game's own carry class: carrier or carried pose, with an optional player hung on the carrier model.",
-        "Loadout writes slots 1-6 through the game's own Equip remote and verifies the result.",
-        "Cosmetics clone onto the rig with RigService.AddCosmetics.",
-        "Inventory unlock-all rewrites the local owned bitfield; Restore puts the snapshot back.",
-        "Visuals adds client-side ESP (Nextbots, Downed, Players, Collectables), Fullbright, No Fog and FOV override.",
-        "Automation re-applies an emote on a timer, and Movement has the traversal macros.",
-    },
-    notes = {
-        "The visible body is workspace.Rigs[yourName], not Player.Character.",
-        "Local plays are client-side only: other players see your normal animation.",
-        "Server emotes only accept equipped slots 1-6 while the rig is not ragdolled.",
-        "Slots 7-12 are locked behind a purchase, so only 1-6 are offered.",
-        "Cosmetics and unlock-all never change server state.",
-        "Carry is local too: a hung player's rig is bound on your screen and snaps back on Stop.",
-        "A carry picked in the game's own menu only shows up once the hub mirrors it onto your character; the slot alone is not what the game plays.",
-        "A local emote ends on the game's own states (knock, ragdoll, carried); the game itself never stops a handle it did not create.",
-    },
-    controls = "Ctrl+U  window",
-})
+do
+	gui:create_settings({
+		version = "v2",
+		description = "Emotes, Carry previews, Loadout, Cosmetics, Unlock-All, Visuals/ESP, Automation & Traversal Macros.",
+		notes = "Cosmetics, unlock-all and local emotes never mutate server state.",
+	})
+end
 
 local function refreshStatus()
     local lc = localChar()
@@ -5217,11 +5106,11 @@ local function refreshStatus()
             return n
         end)()
     ))
-    if S.lastError ~= "" then
-        setHint("last error: " .. S.lastError)
-    else
-        setHint("Ctrl+U  window      " .. (#(S.emoteList or {}) .. " emotes in registry"))
-    end
+	if S.lastError ~= "" then
+		setHint("last error: " .. S.lastError)
+	else
+		setHint(tostring(#(S.emoteList or {})) .. " emotes in registry")
+	end
 end
 
 local function refreshSlots()
@@ -5236,14 +5125,14 @@ local function refreshSlots()
             pcall(function() b.Text = text end)
             local active = S.assignSlot == i
             pcall(function()
-                b.TextColor3 = active and Color3.fromRGB(140, 240, 170) or Color3.fromRGB(235, 235, 235)
+                gui:select_inline(b, active)
             end)
         end
     end
     if UI.playModeBtn then
         local active = S.assignSlot == 0
         pcall(function()
-            UI.playModeBtn.TextColor3 = active and Color3.fromRGB(140, 240, 170) or Color3.fromRGB(235, 235, 235)
+            gui:select_inline(UI.playModeBtn, active)
         end)
     end
     if S.assignSlot > 0 then
@@ -5266,7 +5155,6 @@ local function refreshAuto()
         isRagdolled() and "yes" or "no",
         S.autoFixRag and "on" or "off"
     ))
-    setKey("Ctrl+U  show / hide")
 end
 
 local function refreshCos()
@@ -5296,12 +5184,11 @@ local function refreshCos()
         #list,
         S.cosError ~= "" and ("last error: " .. S.cosError) or "click an item to wear it"
     ))
-    for i, k in ipairs(COS_KINDS) do
+    for i, k in ipairs(cosKinds) do
         local b = kindBtns[i]
         if b then
             pcall(function()
-                b.TextColor3 = (S.cosKind == k.key)
-                    and Color3.fromRGB(140, 240, 170) or Color3.fromRGB(235, 235, 235)
+                gui:select_inline(b, S.cosKind == k.key)
             end)
         end
     end
@@ -5333,14 +5220,12 @@ local function refreshCarry()
     ))
     if carryCarrierBtn then
         pcall(function()
-            carryCarrierBtn.TextColor3 = (S.carryMode == "carry")
-                and Color3.fromRGB(140, 240, 170) or Color3.fromRGB(235, 235, 235)
+            gui:select_inline(carryCarrierBtn, S.carryMode == "carry")
         end)
     end
     if carryCarriedBtn then
         pcall(function()
-            carryCarriedBtn.TextColor3 = (S.carryMode == "carried")
-                and Color3.fromRGB(140, 240, 170) or Color3.fromRGB(235, 235, 235)
+            gui:select_inline(carryCarriedBtn, S.carryMode == "carried")
         end)
     end
 end
@@ -5377,106 +5262,37 @@ local function refreshInv()
     ))
     pcall(function()
         if invUnlockBtn then
-            invUnlockBtn.TextColor3 = S.unlockOn and Color3.fromRGB(140, 240, 170) or Color3.fromRGB(235, 235, 235)
+            gui:select_inline(invUnlockBtn, S.unlockOn)
         end
     end)
 end
 
-local function fitBodyScroll()
-    Shell.fit(Window)
-end
-S.fitBodyScroll = fitBodyScroll
-
 local function refreshAll()
-    pcall(refreshStatus)
-    pcall(refreshSlots)
-    pcall(refreshAuto)
-    if S.extrasRefresh then pcall(S.extrasRefresh) end
-    pcall(carryRegSync)
-    pcall(refreshCarry)
-    pcall(refreshCos)
-    pcall(refreshInv)
-    if S.visRefresh then pcall(S.visRefresh) end
-    if S.moveRefresh then pcall(S.moveRefresh) end
-    if S.macroRefresh then pcall(S.macroRefresh) end
-    if S.pendingRender then pcall(renderGrid) end
-    if S.carryPendingRender then pcall(renderCarryGrid) end
-    if S.cosPendingRender then pcall(renderCosGrid) end
-    pcall(fitBodyScroll)
+	pcall(refreshStatus)
+	pcall(refreshSlots)
+	pcall(refreshAuto)
+	if S.extrasRefresh then pcall(S.extrasRefresh) end
+	pcall(carryRegSync)
+	pcall(refreshCarry)
+	pcall(refreshCos)
+	pcall(refreshInv)
+	if S.visRefresh then pcall(S.visRefresh) end
+	if S.moveRefresh then pcall(S.moveRefresh) end
+	if S.macroRefresh then pcall(S.macroRefresh) end
+	if S.pendingRender then pcall(renderGrid) end
+	if S.carryPendingRender then pcall(renderCarryGrid) end
+	if S.cosPendingRender then pcall(renderCosGrid) end
 end
 
 S.refreshAll = refreshAll
 S.refreshSoon = function()
-    task.delay(0, function()
-        if alive() then pcall(refreshAll) end
-    end)
+	task.delay(0, function()
+		if alive() then pcall(refreshAll) end
+	end)
 end
-
-S.resetLayout = function()
-    local win = S.window
-    if not win then return end
-    pcall(function()
-        local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1920, 1080)
-        local w = math.min(680, vp.X - 40)
-        local h = math.min(585, vp.Y - 40)
-        win:SetSize(UDim2.fromOffset(w, h))
-        win:SetPosition(UDim2.fromOffset(math.max(20, math.floor((vp.X - w) / 2)),
-            math.max(20, math.floor((vp.Y - h) / 2))))
-        win:SetOpen(true)
-        win:SetVisible(true)
-    end)
-end
-
-S.setWindowVisible = function(v)
-    S.windowVisible = v and true or false
-    local win = S.window
-    if win then
-        pcall(function()
-            if S.windowVisible and not win.Open then win:SetOpen(true) end
-            win:SetVisible(S.windowVisible)
-        end)
-    end
-    return S.windowVisible
-end
-S.toggleWindow = function() return S.setWindowVisible(not S.windowVisible) end
-
-do
-    local seen = {}
-    for _, tab in pairs(T) do
-        local box = containerOf(tab)
-        if box and not seen[box] then
-            seen[box] = true
-            local i = 0
-            for _, ch in ipairs(box:GetChildren()) do
-                if ch:IsA("GuiObject") then
-                    i = i + 1
-                    pcall(function() ch.LayoutOrder = i end)
-                end
-            end
-        end
-    end
-end
-
-Shell.tabs(Window, {
-    { name = "Emotes",     tab = T.Emotes },
-    { name = "Carry",      tab = T.Carry },
-    { name = "Cosmetics",  tab = T.Cos },
-    { name = "Inventory",  tab = T.Inv },
-    { name = "Visuals",    tab = T.Vis },
-    { name = "Automation", tab = T.Auto },
-    { name = "Movement",   tab = T.Move },
-    { name = "About",      tab = T.About },
-}, Layout)
 end
 
 buildUI()
-BUILDING = false
-
-S.windowVisible = true
-pcall(function()
-    Window:SetOpen(true, true)
-    Window:SetVisible(true)
-end)
 
 ensureIndex()
 refreshOwned()
@@ -5484,66 +5300,44 @@ pcall(cosIndex, S.cosKind)
 if S.loadConfig then pcall(S.loadConfig, true) end
 pcall(function() S.refreshAll() end)
 
-pcall(function()
-    local body = Window.Window.Content.Body
-    conn(body.ChildAdded:Connect(function()
-        task.delay(0, function() pcall(S.fitBodyScroll) end)
-    end))
-    for _, child in ipairs(body:GetChildren()) do
-        if child:IsA("GuiObject") then
-            conn(child:GetPropertyChangedSignal("Visible"):Connect(function()
-                task.delay(0, function() pcall(S.fitBodyScroll) end)
-            end))
-        end
-    end
-end)
+S.teardown = function(fromUi)
+	if S.dead then return end
+	S.dead = true
+	pcall(function() if S.macroStop then S.macroStop("reload") end end)
+	pcall(function() if S.moveStatsReset then S.moveStatsReset() end end)
+	pcall(function() if S.visReset then S.visReset() end end)
+	pcall(stopEmote)
+	pcall(stopCarry)
+	pcall(restoreCarrySlot)
+	pcall(carryRegRestore)
+	pcall(cosClearAll)
 
-S.teardown = function()
-    S.dead = true
-    pcall(function() if S.macroStop then S.macroStop("reload") end end)
-    pcall(function() if S.moveStatsReset then S.moveStatsReset() end end)
-    pcall(function() if S.visReset then S.visReset() end end)
-    pcall(stopEmote)
-    pcall(stopCarry)
-    pcall(restoreCarrySlot)
-    pcall(carryRegRestore)
-    pcall(cosClearAll)
-
-    pcall(equipRestore)
-    pcall(skinRestore)
-    pcall(function()
-        S.tagText, S.nameHooks, S.nameLast = "", {}, ""
-        nameTextPatch()
-    end)
-    pcall(function()
-        S.rowTag = nil
-        rowTagPatch()
-        nameTagApply()
-    end)
-    if S.unlockOn then pcall(invRestore) end
-    if S.equipHook then
-        pcall(function()
-            local mt = getrawmetatable(game)
-            setreadonly(mt, false)
-            mt.__namecall = S.equipHook
-            setreadonly(mt, true)
-        end)
-        S.equipHook = nil
-    end
-    for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
-    S.conns = {}
-    if S.window and S.window.Remove then pcall(function() S.window:Remove() end) end
+	pcall(equipRestore)
+	pcall(skinRestore)
+	pcall(function()
+		S.tagText, S.nameHooks, S.nameLast = "", {}, ""
+		nameTextPatch()
+	end)
+	pcall(function()
+		S.rowTag = nil
+		rowTagPatch()
+		nameTagApply()
+	end)
+	if S.unlockOn then pcall(invRestore) end
+	if S.equipHook then
+		pcall(function()
+			local mt = getrawmetatable(game)
+			setreadonly(mt, false)
+			mt.__namecall = S.equipHook
+			setreadonly(mt, true)
+		end)
+		S.equipHook = nil
+	end
+	for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
+	S.conns = {}
+	if not fromUi and gui and gui.unload then pcall(function() gui:unload() end) end
 end
-
-conn(UserInputService.InputBegan:Connect(function(input, processed)
-    if processed then return end
-    local held = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
-        or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
-    if not held then return end
-    if input.KeyCode == Enum.KeyCode.U then
-        S.toggleWindow()
-    end
-end))
+S.unload = S.teardown
 
 loop(function()
     while alive() do
@@ -5604,8 +5398,6 @@ loop(function()
     while alive() do
         task.wait(2)
         if alive() then
-            pcall(parkUI)
-
             local _, n = itemTable()
             if n > (S.regCount or 0) then
                 S.regCount = n
@@ -5687,5 +5479,5 @@ S.api = {
     carryNearest = function(d) if S.carryNearest then return S.carryNearest(d) end return false, "unavailable" end,
 }
 
-say("hub ready (" .. tostring(#(S.emoteList or {})) .. " emotes, generation " .. tostring(MYGEN) .. ")")
-return "NSMW EVADE: ready"
+say("hub ready (" .. tostring(#(S.emoteList or {})) .. " emotes, generation " .. tostring(myGen) .. ")")
+return { version = "evade-v2", unload = S.teardown }

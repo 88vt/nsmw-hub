@@ -1,134 +1,119 @@
 -- NSMW · Cursed Blade
-local Players           = game:GetService("Players")
-local RunService        = game:GetService("RunService")
-local UserInputService  = game:GetService("UserInputService")
-local function getLP() return Players.LocalPlayer end
-
-local RF      = game:GetService("ReplicatedFirst")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local RF = game:GetService("ReplicatedFirst")
 local Scripts = RF:WaitForChild("Scripts")
+local function getLP() return Players.LocalPlayer end
 
 local G = getgenv()
 G.CURSED = G.CURSED or {}
 local S = G.CURSED
 G.NSMW = S
 
+if type(S.unload) == "function" then pcall(S.unload) end
 S.gen = (S.gen or 0) + 1
-local MYGEN = S.gen
+local myGen = S.gen
 
-if S.farmConn then pcall(function() S.farmConn:Disconnect() end) end
-if S.hudConn then pcall(function() S.hudConn:Disconnect() end) end
-if S.keyConn then pcall(function() S.keyConn:Disconnect() end) end
-if S.dropConn then pcall(function() S.dropConn:Disconnect() end) end
-if S.taskConn then pcall(function() S.taskConn:Disconnect() end) end
-if S.autoConn then pcall(function() S.autoConn:Disconnect() end) end
-if S.mainWindow then pcall(function() S.mainWindow:Remove() end) end
-if S.hudWindow then pcall(function() S.hudWindow:Remove() end) end
+for _, k in ipairs({ "farmConn", "dropConn", "taskConn", "autoConn" }) do
+	if S[k] then pcall(function() S[k]:Disconnect() end); S[k] = nil end
+end
+for _, k in ipairs({ "mainWindow", "hudWindow" }) do
+	if S[k] then pcall(function() S[k]:Remove() end); S[k] = nil end
+end
 
-S.farmOn       = S.farmOn ~= false
-S.targetMode   = S.targetMode or "Nearest"
-S.minQuality   = S.minQuality or "All"
+S.farmOn = S.farmOn ~= false
+S.targetMode = S.targetMode or "Nearest"
+S.minQuality = S.minQuality or "All"
 S.castsPerTick = tonumber(S.castsPerTick) or 1
-S.burstEvery   = tonumber(S.burstEvery) or 0
-
-if S.paceVersion ~= 2 then
-    S.castsPerTick = 1
-    S.burstEvery = 0
-    S.paceVersion = 2
-end
-S.immuneMs     = tonumber(S.immuneMs) or 2500
-S.safeHp       = tonumber(S.safeHp) or 30
-S.extraSkills  = S.extraSkills == true
+S.burstEvery = tonumber(S.burstEvery) or 0
+if S.paceVersion ~= 2 then S.castsPerTick, S.burstEvery, S.paceVersion = 1, 0, 2 end
+S.immuneMs = tonumber(S.immuneMs) or 2500
+S.safeHp = tonumber(S.safeHp) or 30
+S.extraSkills = S.extraSkills == true
 S.autoRetarget = S.autoRetarget ~= false
-S.hudVisible   = S.hudVisible ~= false
-S.hudNeedsCtrl = S.hudNeedsCtrl ~= false
-S.hudKey       = S.hudKey or Enum.KeyCode.H
-S.windowKey    = S.windowKey or Enum.KeyCode.U
-S.layoutKey    = S.layoutKey or Enum.KeyCode.J
-S.autoMap      = S.autoMap ~= false
-S.mapId        = tonumber(S.mapId) or 1001
+S.hudVisible = S.hudVisible == true
+S.autoMap = S.autoMap ~= false
+S.mapId = tonumber(S.mapId) or 1001
 
-S.autoAttr       = S.autoAttr ~= false
-S.attrSplit      = S.attrSplit or "All Power"
-S.attrStat       = S.attrStat or {}
+S.autoAttr = S.autoAttr ~= false
+S.attrSplit = S.attrSplit or "All Power"
+S.attrStat = S.attrStat or {}
 S.attrStat.spent = tonumber(S.attrStat.spent) or 0
-S.attrStat.last  = S.attrStat.last or "-"
-S.autoTalent     = S.autoTalent ~= false
-S.talentStat     = S.talentStat or {}
+S.attrStat.last = S.attrStat.last or "-"
+S.autoTalent = S.autoTalent ~= false
+S.talentStat = S.talentStat or {}
 S.talentStat.spent = tonumber(S.talentStat.spent) or 0
-S.talentStat.last  = S.talentStat.last or "-"
-S.autoTaskRepop  = S.autoTaskRepop ~= false
-
+S.talentStat.last = S.talentStat.last or "-"
+S.autoTaskRepop = S.autoTaskRepop ~= false
 S.taskRepopEvery = tonumber(S.taskRepopEvery) or 20
-S.taskStat       = S.taskStat or {}
+S.taskStat = S.taskStat or {}
 S.taskStat.repops = tonumber(S.taskStat.repops) or 0
-S.taskStat.last   = S.taskStat.last or "-"
+S.taskStat.last = S.taskStat.last or "-"
 
-S.sleepMode    = false
-local SLEEP_FILE = "nsmw_sleep.luau"
+S.sleepMode = false
+local sleepFile = "nsmw_sleep.luau"
 local function readSleepFile()
-    if type(readfile) ~= "function" or type(loadstring) ~= "function" then return nil end
-    local ok, src = pcall(readfile, SLEEP_FILE)
-    if not ok or type(src) ~= "string" or src == "" then return nil end
-    local fn = loadstring(src)
-    if not fn then return nil end
-    local ok2, t = pcall(fn)
-    if ok2 and type(t) == "table" then return t end
-    return nil
+	if type(readfile) ~= "function" or type(loadstring) ~= "function" then return nil end
+	local ok, src = pcall(readfile, sleepFile)
+	if not ok or type(src) ~= "string" or src == "" then return nil end
+	local fn = loadstring(src)
+	if not fn then return nil end
+	local ok2, t = pcall(fn)
+	return (ok2 and type(t) == "table") and t or nil
 end
-local SLEEP_SAVED = readSleepFile()
-if type(SLEEP_SAVED) == "table" and SLEEP_SAVED.enabled == true then
-    S.sleepMode = true
-end
-if type(SLEEP_SAVED) == "table" and tonumber(SLEEP_SAVED.mapId) then
-    S.mapId = tonumber(SLEEP_SAVED.mapId)
+local sleepSaved = readSleepFile()
+if type(sleepSaved) == "table" then
+	if sleepSaved.enabled == true then S.sleepMode = true end
+	if tonumber(sleepSaved.mapId) then S.mapId = tonumber(sleepSaved.mapId) end
 end
 
 S.meter = S.meter or {}
-S.meter.hits  = tonumber(S.meter.hits) or 0
-S.meter.dmg   = tonumber(S.meter.dmg) or 0
+S.meter.hits = tonumber(S.meter.hits) or 0
+S.meter.dmg = tonumber(S.meter.dmg) or 0
 S.meter.taken = tonumber(S.meter.taken) or 0
-S.meter.dps   = tonumber(S.meter.dps) or 0
-S.meter.peak  = tonumber(S.meter.peak) or 0
+S.meter.dps = tonumber(S.meter.dps) or 0
+S.meter.peak = tonumber(S.meter.peak) or 0
 
 S.rate = S.rate or {}
-S.rate.exp0   = tonumber(S.rate.exp0) or 0
-S.rate.t0     = tonumber(S.rate.t0) or 0
+S.rate.exp0 = tonumber(S.rate.exp0) or 0
+S.rate.t0 = tonumber(S.rate.t0) or 0
 S.rate.perMin = tonumber(S.rate.perMin) or 0
-S.rate.level  = tonumber(S.rate.level) or 0
+S.rate.level = tonumber(S.rate.level) or 0
 S.rate.levelUpAt = tonumber(S.rate.levelUpAt) or 0
 
-S.autoMail       = S.autoMail ~= false
-S.autoUse        = S.autoUse == true
-S.useChest       = S.useChest ~= false
-S.usePotion      = S.usePotion ~= false
-S.useMaxPerTick  = tonumber(S.useMaxPerTick) or 5
-S.mail           = S.mail or {}
-S.mail.claimed   = tonumber(S.mail.claimed) or 0
-S.mail.last      = S.mail.last or "-"
-S.use            = S.use or {}
-S.use.total      = tonumber(S.use.total) or 0
-S.use.last       = S.use.last or "-"
-S.quest          = S.quest or {}
-S.quest.state    = S.quest.state or "-"
-S.autoTitle      = S.autoTitle == true
-S.titleGoal      = S.titleGoal or "Damage"
-S.titleStat      = S.titleStat or { last = "-" }
-S.codeInput      = S.codeInput or ""
+S.autoMail = S.autoMail ~= false
+S.autoUse = S.autoUse == true
+S.useChest = S.useChest ~= false
+S.usePotion = S.usePotion ~= false
+S.useMaxPerTick = tonumber(S.useMaxPerTick) or 5
+S.mail = S.mail or {}
+S.mail.claimed = tonumber(S.mail.claimed) or 0
+S.mail.last = S.mail.last or "-"
+S.use = S.use or {}
+S.use.total = tonumber(S.use.total) or 0
+S.use.last = S.use.last or "-"
+S.quest = S.quest or {}
+S.quest.state = S.quest.state or "-"
+S.autoTitle = S.autoTitle == true
+S.titleGoal = S.titleGoal or "Damage"
+S.titleStat = S.titleStat or { last = "-" }
+S.codeInput = S.codeInput or ""
 
-local MINQ = { ["All"] = 0, ["1+"] = 1, ["2+"] = 2, ["3+"] = 3, ["4 only"] = 4 }
+local minQualityMap = { ["All"] = 0, ["1+"] = 1, ["2+"] = 2, ["3+"] = 3, ["4 only"] = 4 }
 
 local function fmt(n)
-    n = tonumber(n) or 0
-    if n >= 1e9 then return string.format("%.2fB", n / 1e9) end
-    if n >= 1e6 then return string.format("%.2fM", n / 1e6) end
-    if n >= 1e3 then return string.format("%.2fk", n / 1e3) end
-    return string.format("%.0f", n)
+	n = tonumber(n) or 0
+	if n >= 1e9 then return string.format("%.2fB", n / 1e9) end
+	if n >= 1e6 then return string.format("%.2fM", n / 1e6) end
+	if n >= 1e3 then return string.format("%.2fk", n / 1e3) end
+	return string.format("%.0f", n)
 end
 local function fmt0(n) return string.format("%.0f", tonumber(n) or 0) end
 
 local function say(text, kind)
-    print(("[nsmw] %s"):format(tostring(text)))
-    if S.flashHud then pcall(S.flashHud, kind) end
+	local msg = "[nsmw/cursed] " .. tostring(text)
+	if kind == "error" or kind == "warning" then warn(msg) else print(msg) end
 end
 
 local function reqModule(node)
@@ -209,7 +194,7 @@ local function getTool()
     return mod
 end
 
-local LEVEL_CURVE = {
+local levelCurve = {
     0, 525, 1760, 3781, 7184, 12186, 19324, 29377, 43181, 61693,
     85990, 117506, 157384, 207736, 269997, 346462, 439268, 551295, 685171, 843709,
     1068452, 1266791, 1505886, 1782121, 2100271, 2465627, 2884037, 3361958, 3906516, 4525555,
@@ -224,8 +209,8 @@ local LEVEL_CURVE = {
 local function levelFromExp(exp)
     exp = tonumber(exp) or 0
     local lv = 1
-    for i = 2, #LEVEL_CURVE do
-        if exp >= LEVEL_CURVE[i] then lv = i else break end
+    for i = 2, #levelCurve do
+        if exp >= levelCurve[i] then lv = i else break end
     end
     return lv
 end
@@ -233,7 +218,7 @@ end
 local function expToNext(exp)
     exp = tonumber(exp) or 0
     local lv = levelFromExp(exp)
-    local nxt = LEVEL_CURVE[lv + 1]
+    local nxt = levelCurve[lv + 1]
     if not nxt then return 0 end
     return math.max(0, nxt - exp)
 end
@@ -376,10 +361,10 @@ local function buildClientPlayer()
     return CP.cPlayer
 end
 
-local LOBBY_PLACE = 112107733863518
-local MAP_FILE = "nsmw_map.luau"
+local lobbyPlace = 112107733863518
+local mapFile = "nsmw_map.luau"
 
-local MAP_LIST = {
+local mapList = {
     { 1001, "Desolate Old Village" },
     { 1002, "Bone Necropolis" },
     { 1003, "Desolate Wheat Fields" },
@@ -400,16 +385,16 @@ local MAP_LIST = {
     { 402,  "Explore - Silver Valley (lv 40)",  level = 40 },
     { 403,  "Explore - Twisted Wilds (lv 60)",  level = 60 },
 }
-local MAP_BY_ID = {}
-local MAP_LABELS = {}
-for _, row in ipairs(MAP_LIST) do
-    MAP_BY_ID[row[1]] = row
-    MAP_LABELS[#MAP_LABELS + 1] = string.format("%d  %s", row[1], row[2])
+local mapById = {}
+local mapLabels = {}
+for _, row in ipairs(mapList) do
+    mapById[row[1]] = row
+    mapLabels[#mapLabels + 1] = string.format("%d  %s", row[1], row[2])
 end
 
 local function readMapFile()
     if type(readfile) ~= "function" or type(loadstring) ~= "function" then return nil end
-    local ok, src = pcall(readfile, MAP_FILE)
+    local ok, src = pcall(readfile, mapFile)
     if not ok or type(src) ~= "string" or src == "" then return nil end
     local fn = loadstring(src)
     if not fn then return nil end
@@ -421,14 +406,14 @@ end
 local function writeMapFile(id)
     if type(writefile) ~= "function" then return false end
     if id then
-        return pcall(writefile, MAP_FILE, string.format("return { id = %d }\n", id))
+        return pcall(writefile, mapFile, string.format("return { id = %d }\n", id))
     end
-    if type(delfile) == "function" then return pcall(delfile, MAP_FILE) end
-    return pcall(writefile, MAP_FILE, "return {}\n")
+    if type(delfile) == "function" then return pcall(delfile, mapFile) end
+    return pcall(writefile, mapFile, "return {}\n")
 end
 
-local MAP_SAVED = readMapFile()
-if MAP_SAVED then S.mapId = MAP_SAVED end
+local mapSaved = readMapFile()
+if mapSaved then S.mapId = mapSaved end
 
 function S.requestMap(id)
     id = tonumber(id) or tonumber(S.mapId)
@@ -453,7 +438,7 @@ function S.requestMap(id)
     end
 
     local ok = pcall(function()
-        game:GetService("TeleportService"):Teleport(LOBBY_PLACE, getLP())
+        game:GetService("TeleportService"):Teleport(lobbyPlace, getLP())
     end)
     if not ok then writeMapFile(nil) end
     return ok
@@ -474,7 +459,7 @@ local function autoMapTick()
     local GM = getManager("GameMgr")
     if not GM then return end
     local lv = math.max(1, playerLevel())
-    local meta = MAP_BY_ID[S.mapId]
+    local meta = mapById[S.mapId]
     local payload = { id = S.mapId, level = (meta and meta.level) or lv }
     if meta and meta.quality then payload.quality = meta.quality end
     local ok = pcall(function() GM:ChallengeMap(payload) end)
@@ -491,7 +476,7 @@ local function autoMapTick()
     end
 end
 
-local ATTR_SPLITS = {
+local attrSplits = {
     ["All Power"]   = { power = 1.0, agile = 0.0, wisdom = 0.0 },
     ["Power 2/3"]   = { power = 2 / 3, agile = 1 / 6, wisdom = 1 / 6 },
     ["Power/Agile"] = { power = 0.5, agile = 0.5, wisdom = 0.0 },
@@ -513,7 +498,7 @@ function S.spendAttributes()
     if not GM then return 0 end
     local free = attrBudget() - attrSpent()
     if free <= 0 then return 0 end
-    local split = ATTR_SPLITS[S.attrSplit] or ATTR_SPLITS["All Power"]
+    local split = attrSplits[S.attrSplit] or attrSplits["All Power"]
     local power = math.floor(free * split.power)
     local agile = math.floor(free * split.agile)
     local wisdom = free - power - agile
@@ -531,8 +516,8 @@ function S.spendAttributes()
     return sent
 end
 
-local TALENT_COST = { 5, 10, 20, 30, 50 }
-local TALENT_GATE = { 0, 10, 30, 80, 130 }
+local talentCost = { 5, 10, 20, 30, 50 }
+local talentGate = { 0, 10, 30, 80, 130 }
 
 function S.spendTalents()
     local DM = getDataMgr()
@@ -551,8 +536,8 @@ function S.spendTalents()
             local spentSoFar = 0
             for lvl = 1, 5 do
                 local tier = tiers[lvl]
-                local cost = TALENT_COST[lvl]
-                local gate = TALENT_GATE[lvl]
+                local cost = talentCost[lvl]
+                local gate = talentGate[lvl]
                 if type(tier) == "table" and spentSoFar >= gate then
                     local n, taken, cand = 0, 0, {}
                     for id, entry in pairs(tier) do
@@ -727,7 +712,7 @@ local function pickTarget()
     local folder = workspace:FindFirstChild("Entity")
     if not folder then return nil end
     local pp = playerPos()
-    local minQ = MINQ[S.minQuality] or 0
+    local minQ = minQualityMap[S.minQuality] or 0
     local now = os.clock()
     for mob, exp in pairs(Farm.blacklist) do
         if now >= exp or not mob.Parent then Farm.blacklist[mob] = nil end
@@ -770,7 +755,7 @@ local function targetValid(t)
 end
 
 local function farmTick()
-    if not S.farmOn or S.gen ~= MYGEN then return end
+    if not S.farmOn or S.gen ~= myGen then return end
 
     local me = getCP()
     if not me or me.isDie then
@@ -858,7 +843,7 @@ local function decayMeter()
     if now - Meter.lastHit > 1.5 then m.dps = 0 end
 end
 
-local REWARD_KINDS = { "DailyReward", "TimeReward", "SkinReward", "PassReward" }
+local rewardKinds = { "DailyReward", "TimeReward", "SkinReward", "PassReward" }
 
 function S.claimReward(kind)
     local GM = getManager("GameMgr")
@@ -869,7 +854,7 @@ end
 
 function S.claimAll()
     local sent, failed = {}, {}
-    for _, k in ipairs(REWARD_KINDS) do
+    for _, k in ipairs(rewardKinds) do
         local ok = S.claimReward(k)
         if ok then sent[#sent + 1] = k else failed[#failed + 1] = k end
     end
@@ -996,7 +981,7 @@ function S.useItemsOnce()
     return used
 end
 
-local CONFIGS = {
+local configList = {
     "WorldData", "EntityData", "ItemData", "SkillData", "ShopData",
     "WorldDropPool", "TalentData", "WeaponData", "EquipData", "BuffData",
     "TaskData", "CharacterData", "LevelData",
@@ -1028,1091 +1013,6 @@ local function taskIds()
     if #ids > 0 then return table.concat(ids, ", ") end
     return "count=" .. tostring(tl.count)
 end
-
-local ImGuiURL = "https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua"
-local ImGuiURLFallback = "https://github.com/RiseBlox/Depthso-Roblox-ImGui/raw/main/ImGui.lua"
-
-local FETCH_TIMEOUT = 12
-
-local function loadImGuiSource(body)
-    if type(body) ~= "string" or #body < 2000 then return nil, "short body" end
-    local chunk, err = loadstring(body)
-    if not chunk then return nil, "loadstring: " .. tostring(err) end
-    local ok, lib = pcall(chunk)
-    if ok and type(lib) == "table" then return lib end
-    return nil, "chunk failed: " .. tostring(lib)
-end
-
-local function fetchImGui()
-    local lastErr = "no attempt"
-    for _, url in ipairs({ ImGuiURL, ImGuiURLFallback }) do
-        local done, body = false, nil
-        task.spawn(function()
-            local ok, res = pcall(function() return game:HttpGet(url) end)
-            body = ok and res or nil
-            done = true
-        end)
-        local deadline = os.clock() + FETCH_TIMEOUT
-        while not done and os.clock() < deadline do
-            task.wait(0.1)
-        end
-        if not done then
-            lastErr = "HttpGet timed out after " .. FETCH_TIMEOUT .. "s"
-        else
-            local lib, err = loadImGuiSource(body)
-            if lib then return lib end
-            lastErr = tostring(err)
-        end
-    end
-    return nil, lastErr
-end
-
-local ImGui, imguiErr = G.ImGui, nil
-if type(ImGui) ~= "table" then
-    ImGui, imguiErr = fetchImGui()
-end
-if type(ImGui) ~= "table" then
-    warn("[nsmw] could not load ImGui — " .. tostring(imguiErr))
-    return "NSMW CURSED: ImGui unavailable (see console)"
-end
-G.ImGui = ImGui
-
-local UI = G.NSMW_UI
-if type(UI) ~= "table" then
-    local okBody, uiBody = pcall(function()
-        return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/init.luau")
-    end)
-    if okBody and type(uiBody) == "string" then
-        local uiChunk = loadstring(uiBody)
-        if uiChunk then
-            local okUI, ui = pcall(uiChunk)
-            if okUI and type(ui) == "table" then UI = ui end
-        end
-    end
-end
-if type(UI) ~= "table" then
-    return "NSMW CURSED: ui/init.luau unavailable (load through loader.luau)"
-end
-G.NSMW_UI = UI
-
-if G.Window and G.Window ~= S.mainWindow then pcall(function() G.Window:Remove() end) end
-for k in pairs(ImGui.Windows or {}) do ImGui.Windows[k] = nil end
-pcall(function()
-    local p = getLP()
-    local pg = p and p:FindFirstChild("PlayerGui")
-    local old = pg and pg:FindFirstChild("DepsoImGui")
-    if old and old ~= ImGui.ScreenGui then old:Destroy() end
-end)
-
-local BUILDING = true
-
-local Window, Layout = UI.window(ImGui, {
-    game = "Cursed Blade",
-    width = 680,
-    height = 560,
-})
-G.Window = Window
-S.mainWindow = Window
-
-local function buildUI()
-
-local T = {
-    Farm   = Window:CreateTab({ Name = "Farm" }),
-    Loot   = Window:CreateTab({ Name = "Loot" }),
-    Gear   = Window:CreateTab({ Name = "Gear" }),
-    Quest  = Window:CreateTab({ Name = "Quest" }),
-    Combat = Window:CreateTab({ Name = "Combat" }),
-    Char   = Window:CreateTab({ Name = "Character" }),
-    Data   = Window:CreateTab({ Name = "Data" }),
-    Auto   = Window:CreateTab({ Name = "Automation" }),
-    Info   = Window:CreateTab({ Name = "Info" }),
-    Mail   = Window:CreateTab({ Name = "Mail" }),
-    Use    = Window:CreateTab({ Name = "Use" }),
-    About  = Window:CreateTab({ Name = "About" }),
-}
-local function section(tab, title, open)
-    return tab:CollapsingHeader({ Title = title, Open = open ~= false })
-end
-
-local function textLabel(parent, initial)
-    local lbl = parent:Label({})
-    local function set(text)
-        pcall(function() lbl.Text = tostring(text) end)
-    end
-    set(initial or "")
-    return lbl, set
-end
-
-S.ui = {}
-local function chk(parent, key, cfg)
-    local cb = cfg.Callback
-    if cb then
-        cfg.Callback = function(widget, v)
-            if BUILDING then return end
-            return cb(widget, v)
-        end
-    end
-    local w = parent:Checkbox(cfg)
-    S.ui[key] = w
-    return w
-end
-local function cmb(parent, key, cfg)
-    local cb = cfg.Callback
-    if cb then
-        cfg.Callback = function(widget, v)
-            if BUILDING then return end
-            return cb(widget, v)
-        end
-    end
-    local w = parent:Combo(cfg)
-    S.ui[key] = w
-    return w
-end
-local function btn(parent, key, cfg)
-    local cb = cfg.Callback
-    cfg.Callback = function(...)
-        if BUILDING then return end
-        return cb(...)
-    end
-    local w = parent:Button(cfg)
-    S.ui["btn_" .. key] = function() return cfg.Callback() end
-    return w
-end
-
-T.Farm:Separator({ Text = "NSMW  ·  Cursed Blade" })
-textLabel(T.Farm, "Ctrl+H  HUD      Ctrl+U  window      Ctrl+J  reset layout")
-
-local f1 = section(T.Farm, "Master")
-chk(f1, "farmOn", {
-    Label = "Enable Farm",
-    Value = S.farmOn,
-    Callback = function(_, v)
-        S.farmOn = v
-        S.panic = false
-        Farm.target = nil
-        say(v and "farm on" or "farm off", v and "success" or "info")
-    end,
-})
-
-chk(f1, "sleepMode", {
-    Label = "SLEEP MODE (overnight)",
-    Value = S.sleepMode,
-    Callback = function(_, v)
-        local on = S.setSleepMode and S.setSleepMode(v) or v
-        say(on and "sleep mode ON — farm, map, pickup, equip, mail, quest, flee, sell common"
-            or "sleep mode off", on and "success" or "info")
-    end,
-})
-local _, setSleep = textLabel(f1, "-")
-S.refreshSleep = function()
-    pcall(function()
-        setSleep(S.sleepMode
-            and "ON · farm+map+pickup+equip+mail+quest+flee · sell all Common (equipped kept)"
-            or "off — turn on before bed")
-    end)
-end
-S.refreshSleep()
-
-chk(f1, "autoMap", {
-    Label = "Auto Enter Map (low-level farm)",
-    Value = S.autoMap,
-    Callback = function(_, v) S.autoMap = v end,
-})
-
-local mapItems = table.clone and table.clone(MAP_LABELS) or MAP_LABELS
-cmb(f1, "mapId", {
-    Label = "Farm map",
-    Placeholder = tostring(S.mapId),
-    Items = mapItems,
-    Selected = (function()
-        for _, row in ipairs(MAP_LIST) do
-            if row[1] == S.mapId then return string.format("%d  %s", row[1], row[2]) end
-        end
-        return mapItems[1]
-    end)(),
-    NoAnimation = true,
-    Callback = function(_, v)
-        local id = tonumber(tostring(v):match("^(%d+)"))
-        if id then
-            S.mapId = id
-            writeMapFile(id)
-        end
-    end,
-})
-btn(f1, "goMap", {
-    Text = "Go to map  (lobby → load → respawn)",
-    Callback = function()
-        local id = tonumber(S.mapId) or 1001
-        if S.requestMap(id) then
-            say(string.format("map %d requested — this may teleport through the lobby", id), "info")
-        else
-            say("map request failed (no GameMgr yet?)", "error")
-        end
-    end,
-})
-local _, setMap = textLabel(f1, "-")
-S.refreshMap = function()
-    pcall(function()
-        setMap(string.format("world %s   target map %d   autoMap %s",
-            tostring(base("world")), tonumber(S.mapId) or 0,
-            S.autoMap and "on" or "off"))
-    end)
-end
-S.refreshMap()
-
-cmb(f1, "targetMode", {
-    Label = "Target",
-    Placeholder = S.targetMode,
-    Items = { "Nearest", "Lowest HP", "Highest HP", "Boss" },
-    Selected = S.targetMode,
-    NoAnimation = true,
-    Callback = function(_, v)
-        if type(v) ~= "string" then return end
-        S.targetMode = v
-        Farm.target = nil
-    end,
-})
-
-cmb(f1, "minQuality", {
-    Label = "Min Quality",
-    Placeholder = S.minQuality,
-    Items = { "All", "1+", "2+", "3+", "4 only" },
-    Selected = S.minQuality,
-    NoAnimation = true,
-    Callback = function(_, v)
-        if type(v) ~= "string" then return end
-        S.minQuality = v
-        Farm.target = nil
-    end,
-})
-
-local f2 = section(T.Farm, "Timing")
-cmb(f2, "castsPerTick", {
-    Label = "Casts per tick",
-    Placeholder = tostring(S.castsPerTick),
-    Items = { "1", "2", "3", "4", "6", "8", "12" },
-    Selected = tostring(S.castsPerTick),
-    NoAnimation = true,
-    Callback = function(_, v)
-        S.castsPerTick = tonumber(v) or S.castsPerTick
-    end,
-})
-cmb(f2, "burstEvery", {
-    Label = "Burst interval (ms)",
-    Placeholder = tostring(S.burstEvery),
-    Items = { "0", "50", "80", "100", "150", "200", "300", "500" },
-    Selected = tostring(S.burstEvery),
-    NoAnimation = true,
-    Callback = function(_, v)
-        S.burstEvery = tonumber(v) or S.burstEvery
-    end,
-})
-cmb(f2, "immuneMs", {
-    Label = "Blacklist if no HP move (ms)",
-    Placeholder = tostring(S.immuneMs),
-    Items = { "0", "1000", "1500", "2500", "4000" },
-    Selected = tostring(S.immuneMs),
-    NoAnimation = true,
-    Callback = function(_, v)
-        S.immuneMs = tonumber(v) or S.immuneMs
-    end,
-})
-
-local f3 = section(T.Farm, "Safety")
-cmb(f3, "safeHp", {
-    Label = "Stop casting below HP %",
-    Placeholder = tostring(S.safeHp),
-    Items = { "0", "15", "25", "30", "40", "50" },
-    Selected = tostring(S.safeHp),
-    NoAnimation = true,
-    Callback = function(_, v)
-        S.safeHp = tonumber(v) or S.safeHp
-    end,
-})
-chk(f3, "extraSkills", {
-    Label = "Also fire Q/F/R",
-    Value = S.extraSkills,
-    Callback = function(_, v) S.extraSkills = v end,
-})
-chk(f3, "autoRetarget", {
-    Label = "Auto retarget on death / phase",
-    Value = S.autoRetarget,
-    Callback = function(_, v) S.autoRetarget = v end,
-})
-
-local function buildRaidSection(tab)
-    local r1 = section(tab, "Dungeon & Raid", false)
-    local _, setRaid = textLabel(r1, "-")
-    local function refreshRaid()
-        local b = base("bag")
-        local passes = 0
-        if type(b) == "table" and b.count then
-            for i = 1, b.count do
-                local it = b[i]
-                if type(it) == "table" and tonumber(it.id) == 1503 then
-                    passes += tonumber(it.amount) or 1
-                end
-            end
-        end
-        setRaid(string.format("world %s   dungeon passes %d", tostring(base("world")), passes))
-    end
-    refreshRaid()
-    btn(r1, "enterRaid", {
-        Text = "Enter Raid",
-        Callback = function()
-            local ok, msg = S.raidAction("ChallengeRaid")
-            say(msg, ok and "success" or "warning")
-        end,
-    })
-    btn(r1, "startRaid", {
-        Text = "Start Raid",
-        Callback = function()
-            local ok, msg = S.raidAction("StartRaid")
-            say(msg, ok and "success" or "warning")
-        end,
-    })
-    btn(r1, "replayRaid", {
-        Text = "Replay Raid",
-        Callback = function()
-            local ok, msg = S.raidAction("ReplayRaid")
-            say(msg, ok and "success" or "warning")
-        end,
-    })
-    btn(r1, "backLobby", {
-        Text = "Back to Lobby (safe teleport)",
-        Callback = function()
-            writeMapFile(nil)
-            local ok = pcall(function()
-                game:GetService("TeleportService"):Teleport(LOBBY_PLACE, getLP())
-            end)
-            say(ok and "teleporting to lobby..." or "teleport failed", ok and "info" or "error")
-        end,
-    })
-    btn(r1, "refreshRaid", { Text = "Refresh", Callback = refreshRaid })
-end
-buildRaidSection(T.Farm)
-
-local f4 = section(T.Farm, "Actions", false)
-btn(f4, "pick", {
-    Text = "Pick Target Now",
-    Callback = function()
-        Farm.target = pickTarget()
-        say(Farm.target and ("target " .. Farm.target.model.Name) or "no mob", "success")
-    end,
-})
-btn(f4, "clear", {
-    Text = "Clear Target",
-    Callback = function()
-        Farm.target = nil
-        say("target cleared", "info")
-    end,
-})
-btn(f4, "dump", {
-    Text = "Print Entities",
-    Callback = function()
-        local folder = workspace:FindFirstChild("Entity")
-        local n = 0
-        for _, m in ipairs(folder and folder:GetChildren() or {}) do
-            local t = buildTarget(m)
-            if t then
-                n += 1
-                print(("[nsmw] %s hp=%.0f/%.0f q=%s")
-                    :format(m.Name, t.hum.Health, t.hum.MaxHealth, tostring(t.quality)))
-            end
-        end
-        say(n .. " entities", "success")
-    end,
-})
-
-local f5 = section(T.Farm, "Live")
-local _, setFarmLive = textLabel(f5, "-")
-task.spawn(function()
-    while S.gen == MYGEN do
-        task.wait(0.4)
-        pcall(function()
-            local t = Farm.target
-            setFarmLive(string.format(
-                "farm %s   target %s\nhp %s   panic %s\n%d casts every %dms   blacklist after %dms",
-                S.farmOn and "ON" or "off",
-                t and t.model.Name or "-",
-                t and string.format("%.0f/%.0f", t.hum.Health, t.hum.MaxHealth) or "-",
-                tostring(S.panic == true),
-                S.castsPerTick, S.burstEvery, S.immuneMs))
-        end)
-    end
-end)
-
-local c1 = section(T.Combat, "Damage Meter")
-local _, setDmg = textLabel(c1, "-")
-task.spawn(function()
-    while S.gen == MYGEN do
-        task.wait(0.3)
-        pcall(function()
-            local m = S.meter
-            local p = getLP()
-            local hum = p and p.Character and p.Character:FindFirstChildOfClass("Humanoid")
-            setDmg(string.format(
-                "dps %s   hits %d   total %s\npeak %s   taken %s\nplayer hp %s / %s",
-                fmt0(m.dps), m.hits, fmt(m.dmg), fmt0(m.peak), fmt(m.taken),
-                hum and string.format("%.0f", hum.Health) or "-",
-                hum and string.format("%.0f", hum.MaxHealth) or "-"))
-        end)
-    end
-end)
-btn(c1, "resetMeter", {
-    Text = "Reset Meter",
-    Callback = function()
-        S.meter = { hits = 0, dmg = 0, taken = 0, dps = 0, peak = 0 }
-        Meter.window = {}
-        Meter.lastHit = 0
-        say("meter reset", "success")
-    end,
-})
-
-local c2 = section(T.Combat, "How damage works", false)
-textLabel(c2,
-    "Per-hit damage is computed on the server from its own\n" ..
-    "data. Raising cPlayer.atk or skill.atk does nothing.\n" ..
-    "Measured: one cast per frame is accepted at about\n" ..
-    "13 hits/s; bigger per-packet batches get dropped.")
-
-local STAT_ROWS = {
-    { "exp", "exp" }, { "power", "power" }, { "agile", "agile" },
-    { "wisdom", "wisdom" }, { "resetPoint", "reset" },
-    { "world", "world" }, { "team", "team" },
-}
-local ch1 = section(T.Char, "Player Data")
-local _, setChar = textLabel(ch1, "-")
-
-local function statString()
-    local out = {}
-    for _, row in ipairs(STAT_ROWS) do
-        local ok, v = pcall(function() return base(row[1]) end)
-        out[#out + 1] = row[2] .. "=" .. (ok and tostring(v) or "?")
-    end
-    local bag = base("bag")
-    local chars = base("characterDic")
-    out[#out + 1] = "bag=" .. tostring(bag and bag.count or "?")
-    out[#out + 1] = "chars=" .. tostring(chars and chars.count or "?")
-    return table.concat(out, "   ")
-end
-
-local function refreshChar()
-    setChar(statString())
-end
-refreshChar()
-btn(ch1, "refreshChar", { Text = "Refresh", Callback = refreshChar })
-
-local cp1 = section(T.Char, "Power Progression")
-chk(cp1, "autoAttr", {
-    Label = "Auto Attributes (spend all points)",
-    Value = S.autoAttr,
-    Callback = function(_, v) S.autoAttr = v end,
-})
-cmb(cp1, "attrSplit", {
-    Label = "Point split",
-    Placeholder = S.attrSplit,
-    Items = { "All Power", "Power 2/3", "Power/Agile" },
-    Selected = S.attrSplit,
-    NoAnimation = true,
-    Callback = function(_, v)
-        if type(v) ~= "string" then return end
-        S.attrSplit = v
-    end,
-})
-local _, setAttr = textLabel(cp1, "-")
-local function refreshAttr()
-    local lv = playerLevel()
-    local budget = attrBudget()
-    local spent = attrSpent()
-    local free = math.max(0, budget - spent)
-    setAttr(string.format(
-        "level %d   points %d/%d   free %d\npower %d  agile %d  wisdom %d\nnext level in %s   exp/min %s",
-        lv, spent, budget, free,
-        tonumber(base("power")) or 0,
-        tonumber(base("agile")) or 0,
-        tonumber(base("wisdom")) or 0,
-        fmt(expToNext(tonumber(base("exp")) or 0)),
-        fmt(S.rate.perMin or 0)))
-end
-refreshAttr()
-btn(cp1, "spendAttr", {
-    Text = "Spend Attribute Points",
-    Callback = function()
-        local n = S.spendAttributes()
-        refreshAttr()
-        say(n > 0 and (n .. " attribute points spent") or "nothing to spend", n > 0 and "success" or "info")
-    end,
-})
-
-chk(cp1, "autoTalent", {
-    Label = "Auto Talent (activate unlocked)",
-    Value = S.autoTalent,
-    Callback = function(_, v) S.autoTalent = v end,
-})
-local _, setTalent = textLabel(cp1, "-")
-local function refreshTalent()
-    local DM = getDataMgr()
-    local active, avail, locked = 0, 0, 0
-    if DM then
-        local ok, t = pcall(function() return DM:GetTalent() end)
-        if ok and type(t) == "table" then
-            for _, tree in ipairs({ "power", "agile", "wisdom" }) do
-                local tiers = t[tree]
-                if type(tiers) == "table" then
-                    for lvl = 1, 5 do
-                        local tier = tiers[lvl]
-                        if type(tier) == "table" then
-                            for _, e in pairs(tier) do
-                                local st = type(e) == "table" and e[2] or 1
-                                if st == 3 then active += 1
-                                elseif st == 2 then avail += 1
-                                else locked += 1 end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-    setTalent(string.format("active %d   available %d   locked %d\nlast %s",
-        active, avail, locked, tostring(S.talentStat.last)))
-end
-refreshTalent()
-btn(cp1, "spendTalent", {
-    Text = "Activate Talents",
-    Callback = function()
-        local n = S.spendTalents()
-        refreshTalent()
-        say(n > 0 and (n .. " talents activated") or "no talent available", n > 0 and "success" or "info")
-    end,
-})
-
-chk(cp1, "autoTaskRepop", {
-    Label = "Keep quest mobs spawning",
-    Value = S.autoTaskRepop,
-    Callback = function(_, v) S.autoTaskRepop = v end,
-})
-cmb(cp1, "taskRepopEvery", {
-    Label = "Re-arm interval",
-    Placeholder = tostring(S.taskRepopEvery) .. "s",
-    Items = { "10", "15", "20", "25", "30", "45", "60" },
-    Selected = tostring(S.taskRepopEvery),
-    NoAnimation = true,
-    Callback = function(_, v)
-        local n = tonumber(v)
-        if n then S.taskRepopEvery = math.floor(n) end
-    end,
-})
-local _, setRepop = textLabel(cp1, "-")
-local function refreshRepop()
-    setRepop(string.format("repops %d   every %ds\nlast task %s",
-        S.taskStat.repops, S.taskRepopEvery, tostring(S.taskStat.last)))
-end
-refreshRepop()
-btn(cp1, "repopNow", {
-    Text = "Re-arm Task Now",
-    Callback = function()
-        local ok = S.repopTask()
-        refreshRepop()
-        say(ok and "task re-armed" or "no task to re-arm", ok and "success" or "warning")
-    end,
-})
-
-local function buildTitleSection(tab)
-    local ts = section(tab, "Titles")
-    chk(ts, "autoTitle", {
-        Label = "Auto Best Title",
-        Value = S.autoTitle,
-        Callback = function(_, v) S.autoTitle = v end,
-    })
-    cmb(ts, "titleGoal", {
-        Label = "Title priority",
-        Placeholder = S.titleGoal,
-        Items = { "Damage", "Luck", "All" },
-        Selected = S.titleGoal,
-        NoAnimation = true,
-        Callback = function(_, v)
-            if type(v) == "string" then S.titleGoal = v end
-        end,
-    })
-    local _, setTitle = textLabel(ts, "-")
-    local function refreshTitle()
-        setTitle(string.format("equipped #%s   goal %s\n%s",
-            tostring(base("title") or "-"), tostring(S.titleGoal), tostring(S.titleStat.last or "-")))
-    end
-    refreshTitle()
-    btn(ts, "equipBestTitle", {
-        Text = "Equip Best Title Now",
-        Callback = function()
-            local best, n, msg = S.bestTitle(true)
-            refreshTitle()
-            say(best and (msg .. " (" .. n .. " owned)") or msg, best and "success" or "warning")
-        end,
-    })
-    btn(ts, "listTitles", {
-        Text = "Print Owned Titles",
-        Callback = function()
-            local _, n, _, rows = S.bestTitle(false)
-            for _, r in ipairs(rows or {}) do
-                print(string.format("[nsmw] title #%d %s  score=%s  (%s)", r.id, r.name, tostring(r.score), r.desc))
-            end
-            refreshTitle()
-            say(tostring(n) .. " owned titles (see console)", "info")
-        end,
-    })
-    task.spawn(function()
-        while S.gen == MYGEN do
-            task.wait(30)
-            if S.autoTitle and S.gen == MYGEN then
-                pcall(function() S.bestTitle(true) end)
-                pcall(refreshTitle)
-            end
-        end
-    end)
-end
-buildTitleSection(T.Char)
-
-local d1 = section(T.Data, "Config Modules")
-cmb(d1, "configName", {
-    Label = "Module",
-    Placeholder = "WorldData",
-    Items = CONFIGS,
-    Selected = "WorldData",
-    NoAnimation = true,
-    Callback = function() end,
-})
-local _, setCfg = textLabel(d1, "pick a module and press Count")
-btn(d1, "countCfg", {
-    Text = "Count Entries",
-    Callback = function()
-        local picked = "WorldData"
-        local w = S.ui.configName
-        if w and w.Value and w.Value ~= "" then picked = w.Value end
-        local n = countConfig(picked)
-        setCfg(picked .. " = " .. tostring(n or "missing"))
-        say(picked .. " = " .. tostring(n or "missing"), "success")
-    end,
-})
-
-local d2 = section(T.Data, "Tasks")
-local _, setTasks = textLabel(d2, "-")
-btn(d2, "dumpTasks", {
-    Text = "Dump Task IDs",
-    Callback = function()
-        local ids = taskIds()
-        setTasks(ids)
-        say(ids, "success")
-    end,
-})
-
-local d3 = section(T.Data, "Managers", false)
-btn(d3, "checkMgrs", {
-    Text = "Check Managers",
-    Callback = function()
-        local names = { "DataMgr", "GameMgr", "NetMgr", "EventMgr", "InputMgr" }
-        local out = {}
-        for _, name in ipairs(names) do
-            out[#out + 1] = name .. "=" .. tostring(getManager(name) and "ok" or "nil")
-        end
-        say(table.concat(out, "  "), "success")
-    end,
-})
-
-local au1 = section(T.Auto, "Rewards")
-textLabel(au1, "Calls the same GetReward the panels use.")
-btn(au1, "claimAll", {
-    Text = "Claim All",
-    Callback = function()
-        local n, sent, failed = S.claimAll()
-        say(string.format("rewards %d sent [%s] fail [%s]", n, sent or "", failed or ""),
-            n > 0 and "success" or "warning")
-    end,
-})
-for _, kind in ipairs(REWARD_KINDS) do
-    btn(au1, "claim_" .. kind, {
-        Text = "Claim " .. kind,
-        Callback = function()
-            local ok, msg = S.claimReward(kind)
-            say(msg, ok and "success" or "warning")
-        end,
-    })
-end
-
-local au2 = section(T.Auto, "World Tasks")
-btn(au2, "nextTask", {
-    Text = "Start Next Task",
-    Callback = function()
-        local ok, msg = S.startNextTask()
-        say(msg, ok and "success" or "warning")
-    end,
-})
-textLabel(au2,
-    "StartNextTask reads GetWorldTask, picks a guid that is\n" ..
-    "not already active, then StartWorldTask + TrackTask.")
-
-local function buildCodeSection(tab)
-    local ac = section(tab, "Codes", false)
-    if type(ac.InputText) == "function" then
-        ac:InputText({
-            Label = "Promo Code",
-            PlaceHolder = "enter code...",
-            Value = S.codeInput,
-            Callback = function(_, v)
-                if type(v) == "string" then S.codeInput = v end
-            end,
-        })
-    end
-    btn(ac, "redeemCode", {
-        Text = "Redeem Code",
-        Callback = function()
-            local ok, msg = S.redeemCode(S.codeInput)
-            say(msg, ok and "success" or "warning")
-        end,
-    })
-end
-buildCodeSection(T.Auto)
-
-local m1 = section(T.Mail, "Mailbox")
-chk(m1, "autoMail", {
-    Label = "Enable auto-claim mail",
-    Value = S.autoMail,
-    Callback = function(_, v) S.autoMail = v end,
-})
-local _, setMail = textLabel(m1, "-")
-local function refreshMail()
-    local m = S.mail or {}
-    setMail(string.format("claimed %d   last %s", tonumber(m.claimed) or 0, tostring(m.last or "-")))
-end
-refreshMail()
-btn(m1, "claimMail", {
-    Text = "Claim Mail Now",
-    Callback = function()
-        local sent, closed, gained, last = S.claimMail()
-        refreshMail()
-        say(last, (sent or 0) > 0 and "success" or "info")
-    end,
-})
-
-local u1 = section(T.Use, "Item Use")
-chk(u1, "autoUse", {
-    Label = "Enable auto-use item",
-    Value = S.autoUse,
-    Callback = function(_, v) S.autoUse = v end,
-})
-chk(u1, "useChest", {
-    Label = "Use Chest",
-    Value = S.useChest,
-    Callback = function(_, v) S.useChest = v end,
-})
-chk(u1, "usePotion", {
-    Label = "Use Potion",
-    Value = S.usePotion,
-    Callback = function(_, v) S.usePotion = v end,
-})
-cmb(u1, "useMaxPerTick", {
-    Label = "Max use per tick",
-    Placeholder = tostring(S.useMaxPerTick),
-    Items = { "1", "2", "3", "5", "8", "10" },
-    Selected = tostring(S.useMaxPerTick),
-    NoAnimation = true,
-    Callback = function(_, v) S.useMaxPerTick = tonumber(v) or S.useMaxPerTick end,
-})
-local _, setUse = textLabel(u1, "-")
-local function refreshUse()
-    local u = S.use or {}
-    setUse(string.format("used %d   last %s", tonumber(u.total) or 0, tostring(u.last or "-")))
-end
-refreshUse()
-btn(u1, "useNow", {
-    Text = "Use Now",
-    Callback = function()
-        local n = S.useItemsOnce()
-        refreshUse()
-        say(string.format("used %d item", n), n > 0 and "success" or "info")
-    end,
-})
-
-local i1 = section(T.Info, "Status")
-local _, setInfo = textLabel(i1, "-")
-task.spawn(function()
-    while S.gen == MYGEN do
-        task.wait(0.6)
-        pcall(function()
-            local me = getCP()
-            local ent = workspace:FindFirstChild("Entity")
-            local mobs = 0
-            if ent then
-                for _, m in ipairs(ent:GetChildren()) do
-                    if buildTarget(m) then mobs += 1 end
-                end
-            end
-            setInfo(string.format(
-                "place %d   players %d   mobs %d\ncPlayer %s   skill101 %s\ntarget mode %s   min quality %s\nworld %s   team %s   exp %s",
-                game.PlaceId,
-                #Players:GetPlayers(),
-                mobs,
-                me and "ok" or "nil",
-                (me and me.skillList and me.skillList[101] and me.skillList[101].skill) and "ok" or "nil",
-                S.targetMode, S.minQuality,
-                tostring(base("world")), tostring(base("team")), tostring(base("exp"))))
-        end)
-    end
-end)
-
-local _, setChain = textLabel(i1, "-")
-task.spawn(function()
-    while S.gen == MYGEN do
-        task.wait(1)
-        pcall(function()
-            local step = S.questType
-            local kind = "?"
-            if step == 1001 then kind = "kill (farm handles)"
-            elseif step == 1002 then kind = "talk (auto-completes)"
-            elseif step == 1003 then kind = "enter map (switches)" end
-            setChain(string.format("quest %s   type %s\n%s\nchain %s   map target %s",
-                tostring(S.questId or "-"), tostring(step or "-"), kind,
-                tostring(S.quest.state or "-"), tostring(S.mapId)))
-        end)
-    end
-end)
-btn(i1, "rehook", {
-    Text = "Re-hook (re-read cPlayer + managers)",
-    Callback = function()
-        CPmod = nil
-        mgrCache = {}
-        DataMgrCached = nil
-        Farm.hookedMe = nil
-        say("re-hooked " .. tostring(getCP() and "ok" or "nil"), "success")
-    end,
-})
-
-UI.about(T.About, {
-    game = "Cursed Blade",
-    tagline = "Farm and combat hub for Cursed Blade [ALPHA].",
-    build = "NSMW hub v1  |  loader build",
-    what = {
-        "Farm casts the game's own TrigerSkill at the selected mob hitbox.",
-        "Combat meter reads live DPS, hits and damage taken from the player entity.",
-        "Automation covers reward claims and world-task start/track through GameMgr.",
-        "Character, data and bag views show live state.",
-    },
-    notes = {
-        "Per-hit damage is server-side; no local multiplier.",
-        "One cast per rendered frame sustains about 13 hits/s; batches drop extras.",
-        "Quality-4 bosses go invulnerable around 35% HP and are skipped.",
-        "No trade, gifting or other account-state changes.",
-    },
-    controls = "Ctrl+U  window    Ctrl+H  HUD    Ctrl+J  reset layout",
-})
-
-S.hudWindow = ImGui:CreateWindow({
-    Title = "NSMW HUD",
-    AutoSize = "Y",
-    NoTitleBar = true,
-    NoClose = true,
-    NoCollapse = true,
-    NoResize = true,
-    TabsBar = false,
-})
-S.hudWindow.Window.Name = "NsmmHudWindow"
-
-local hudTab = S.hudWindow:CreateTab({ Name = "hud", Visible = true })
-local hudTitle = hudTab:Label({})
-local hudBody = hudTab:Label({})
-
-S.hudWindow:SetSize(UDim2.fromOffset(360, 145))
-S.hudWindow:SetPosition(UDim2.fromOffset(16, 96))
-
-S.hudWindow.SetOpen = function(self, open)
-    if open then
-        S.hudWindow:SetSize(UDim2.fromOffset(360, 145))
-        pcall(function() S.hudWindow.Window.Content.Body.Visible = true end)
-    end
-    self.Open = true
-    return self
-end
-
-local function setHudTitle(text) pcall(function() hudTitle.Text = tostring(text) end) end
-local function setHudBody(text) pcall(function() hudBody.Text = tostring(text) end) end
-setHudTitle("NSMW")
-
-local HUD_COLORS = {
-    Idle    = Color3.fromRGB(120, 220, 255),
-    success = Color3.fromRGB(120, 240, 170),
-    warning = Color3.fromRGB(255, 200, 110),
-    error   = Color3.fromRGB(255, 120, 120),
-    info    = Color3.fromRGB(150, 170, 255),
-}
-
-function S.setHudVisible(v)
-    if S.syncingHud then return S.hudVisible end
-    S.hudVisible = v and true or false
-    if S.hudWindow then pcall(function() S.hudWindow:SetVisible(S.hudVisible) end) end
-    if S.ui and S.ui.hud then
-        S.syncingHud = true
-        pcall(function() S.ui.hud:SetTicked(S.hudVisible) end)
-        S.syncingHud = false
-    end
-    return S.hudVisible
-end
-function S.toggleHud() return S.setHudVisible(not S.hudVisible) end
-
-function S.setWindowVisible(v)
-    S.windowVisible = v and true or false
-    local win = S.mainWindow
-    if win then
-        pcall(function()
-            if S.windowVisible and not win.Open then win:SetOpen(true) end
-            win:SetVisible(S.windowVisible)
-        end)
-    end
-    return S.windowVisible
-end
-function S.toggleWindow() return S.setWindowVisible(not S.windowVisible) end
-
-function S.resetLayout()
-    local win = S.mainWindow
-    if win then
-        pcall(function()
-            win:SetSize(UDim2.fromOffset(680, 560))
-            local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize
-                or Vector2.new(1920, 1080)
-            local w = math.min(680, vp.X - 40)
-            local h = math.min(585, vp.Y - 40)
-            local x = math.max(20, math.floor((vp.X - w) / 2))
-            local y = math.max(20, math.floor((vp.Y - h) / 2))
-            win:SetPosition(UDim2.fromOffset(x, y))
-            win:SetOpen(true)
-            win:SetVisible(true)
-        end)
-    end
-    S.windowVisible = true
-    if S.hudWindow then
-        pcall(function()
-            S.hudWindow:SetSize(UDim2.fromOffset(360, 145))
-            S.hudWindow:SetPosition(UDim2.fromOffset(16, 96))
-            S.hudWindow:SetVisible(true)
-        end)
-    end
-    S.hudVisible = true
-    if S.ui and S.ui.hud then pcall(function() S.ui.hud:SetTicked(true) end) end
-    return true
-end
-
-S.flashToken = 0
-S.flashHud = function(kind)
-    local color = HUD_COLORS[kind] or HUD_COLORS.Idle
-    S.flashToken = (S.flashToken or 0) + 1
-    local token = S.flashToken
-    setHudTitle("NSMW  ·  " .. tostring(kind or "info"))
-    pcall(function() hudTitle.TextColor3 = color end)
-    task.delay(1.1, function()
-        if S.flashToken ~= token then return end
-        setHudTitle("NSMW")
-        pcall(function() hudTitle.TextColor3 = HUD_COLORS.Idle end)
-    end)
-end
-
-S.hudLast = nil
-local rateClock = 0
-local hudClock = 0
-S.hudConn = RunService.Heartbeat:Connect(function()
-    if S.gen ~= MYGEN or not S.hudVisible then return end
-    local now = os.clock()
-    if now - hudClock < 0.25 then return end
-    hudClock = now
-    local t = Farm.target
-    local p = getLP()
-    local hum = p and p.Character and p.Character:FindFirstChildOfClass("Humanoid")
-
-    if now - rateClock > 3 then
-        rateClock = now
-        pcall(sampleRate)
-    end
-
-    local lv = playerLevel()
-    local expNow = tonumber(base("exp")) or 0
-    local need = expToNext(expNow)
-    local perMin = tonumber(S.rate.perMin) or 0
-
-    local eta = "-"
-    if need > 0 and perMin > 1000 then
-        local mins = need / perMin
-        if mins < 60 then
-            eta = string.format("%.0fm", mins)
-        elseif mins < 6000 then
-            eta = string.format("%.1fh", mins / 60)
-        else
-            eta = string.format("%.1fd", mins / 1440)
-        end
-    end
-    local lines = {
-        (S.farmOn and "FARM ON" or "FARM off") .. (S.panic and "   PANIC" or ""),
-        "target " .. (t and t.model.Name or "-")
-            .. (t and string.format("  %.0f/%.0f", t.hum.Health, t.hum.MaxHealth) or ""),
-        "dps " .. fmt0(S.meter.dps) .. "   hits " .. tostring(S.meter.hits),
-        "hp " .. (hum and string.format("%.0f/%.0f", hum.Health, hum.MaxHealth) or "-")
-            .. "   world " .. tostring(base("world")),
-        string.format("lv %d   exp/min %s", lv, fmt(perMin)),
-        string.format("next %s (%s)   pts %d",
-            fmt(need), eta,
-            math.max(0, attrBudget() - attrSpent())),
-    }
-    local text = table.concat(lines, "\n")
-    if text ~= S.hudLast then
-        S.hudLast = text
-        setHudBody(text)
-    end
-end)
-
-S.setHudVisible(S.hudVisible)
-
-local f6 = section(T.Farm, "Interface", false)
-chk(f6, "hud", {
-    Label = "Show HUD",
-    Value = S.hudVisible,
-    Callback = function(_, v)
-        if S.setHudVisible then S.setHudVisible(v) end
-    end,
-})
-btn(f6, "hudToggle", {
-    Text = "Toggle HUD",
-    Callback = function()
-        local on2 = S.toggleHud()
-        say("HUD " .. (on2 and "shown" or "hidden"), "success")
-    end,
-})
-btn(f6, "windowToggle", {
-    Text = "Toggle Window",
-    Callback = function()
-        local on2 = S.toggleWindow()
-        say("window " .. (on2 and "shown" or "hidden"), "success")
-    end,
-})
-btn(f6, "resetLayout", {
-    Text = "Reset Layout",
-    Callback = function()
-        S.resetLayout()
-        say("layout reset", "success")
-    end,
-})
-
-S.keyConn = UserInputService.InputBegan:Connect(function(input, processed)
-    if processed then return end
-    local needCtrl = S.hudNeedsCtrl ~= false
-    local held = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
-        or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
-    if needCtrl and not held then return end
-
-    if input.KeyCode == S.hudKey then
-        S.toggleHud()
-    elseif input.KeyCode == S.windowKey then
-        S.toggleWindow()
-    elseif input.KeyCode == S.layoutKey then
-        S.resetLayout()
-    end
-end)
 
 local EventMgr = getManager("EventMgr")
 local NetMgr   = getManager("NetMgr")
@@ -2178,13 +1078,13 @@ S.gear.last     = S.gear.last or "-"
 S.gear.best     = S.gear.best or {}
 S.gear.hold     = S.gear.hold or {}
 
-local QRANK = { common = 1, elite = 2, epic = 3, legend = 4, myth = 5, devil = 6 }
-local PICK_ITEMS = { "All", "Common +", "Elite +", "Epic +", "Legend +", "Myth +" }
-local PICK_MIN = { ["All"] = 0, ["Common +"] = 1, ["Elite +"] = 2, ["Epic +"] = 3, ["Legend +"] = 4, ["Myth +"] = 5 }
-local SELL_MAX = { ["Common"] = 1, ["Elite"] = 2, ["Epic"] = 3, ["Legend"] = 4, ["Myth"] = 5 }
+local qRank = { common = 1, elite = 2, epic = 3, legend = 4, myth = 5, devil = 6 }
+local pickItems = { "All", "Common +", "Elite +", "Epic +", "Legend +", "Myth +" }
+local pickMin = { ["All"] = 0, ["Common +"] = 1, ["Elite +"] = 2, ["Epic +"] = 3, ["Legend +"] = 4, ["Myth +"] = 5 }
+local sellMax = { ["Common"] = 1, ["Elite"] = 2, ["Epic"] = 3, ["Legend"] = 4, ["Myth"] = 5 }
 
 local function qrank(q)
-    return QRANK[tostring(q)] or 1
+    return qRank[tostring(q)] or 1
 end
 
 local function writeSleepFile()
@@ -2204,7 +1104,7 @@ local function writeSleepFile()
         end
     end
     lines[#lines + 1] = "}"
-    return pcall(writefile, SLEEP_FILE, table.concat(lines, "\n"))
+    return pcall(writefile, sleepFile, table.concat(lines, "\n"))
 end
 
 local function applySleepPreset()
@@ -2238,11 +1138,11 @@ local function applySleepPreset()
 end
 
 local function restoreSafeSpot()
-    if type(SLEEP_SAVED) ~= "table" then return end
-    local sx = tonumber(SLEEP_SAVED.safeX)
-    local sy = tonumber(SLEEP_SAVED.safeY)
-    local sz = tonumber(SLEEP_SAVED.safeZ)
-    local sw = tonumber(SLEEP_SAVED.safeWorld)
+    if type(sleepSaved) ~= "table" then return end
+    local sx = tonumber(sleepSaved.safeX)
+    local sy = tonumber(sleepSaved.safeY)
+    local sz = tonumber(sleepSaved.safeZ)
+    local sw = tonumber(sleepSaved.safeWorld)
 
     local cur = tonumber(S.mapId)
     if sx and sy and sz and (sw == nil or cur == nil or sw == cur) then
@@ -2262,9 +1162,8 @@ function S.setSleepMode(on)
         S.safeHp = 30
     end
     writeSleepFile()
-    pcall(function() if S.refreshSleep then S.refreshSleep() end end)
-    pcall(function() if S.flashHud then S.flashHud(S.sleepMode and "success" or "info") end end)
-    return S.sleepMode
+	pcall(function() if S.refreshSleep then S.refreshSleep() end end)
+	return S.sleepMode
 end
 
 S.saveSleepProfile = function() return writeSleepFile() end
@@ -2299,13 +1198,13 @@ end
 if S.dropConn then pcall(function() S.dropConn:Disconnect() end) end
 if EventMgr then
     S.dropConn = EventMgr:AddEvent("DropItem", function(drop)
-        if S.gen ~= MYGEN or not S.autoPickup then return end
+        if S.gen ~= myGen or not S.autoPickup then return end
         local it = (type(drop) == "table" and drop.item) or nil
         local cfg = (type(drop) == "table" and drop.data) or nil
         local q = (type(it) == "table" and it.quality) or (type(cfg) == "table" and cfg.quality) or "common"
         local name = (type(cfg) == "table" and cfg.name) or tostring(q)
         local stone = S.pickStones and isStone(cfg, name)
-        if not stone and qrank(q) < (PICK_MIN[S.pickMinQuality] or 0) then
+        if not stone and qrank(q) < (pickMin[S.pickMinQuality] or 0) then
             S.loot.skipped += 1
             S.loot.last = "skip " .. tostring(name) .. " (" .. tostring(q) .. ")"
             return
@@ -2313,10 +1212,9 @@ if EventMgr then
         local ok = pcall(function() drop:PickUp() end)
         if ok then
             S.loot.picked += 1
-            if stone then S.loot.stones += 1 end
-            S.loot.last = tostring(name) .. " (" .. tostring(q) .. ")"
-            if S.flashHud then pcall(S.flashHud, "success") end
-        else
+			if stone then S.loot.stones += 1 end
+			S.loot.last = tostring(name) .. " (" .. tostring(q) .. ")"
+		else
             S.loot.last = "fail " .. tostring(name)
         end
     end)
@@ -2325,7 +1223,7 @@ end
 if S.taskConn then pcall(function() S.taskConn:Disconnect() end) end
 if EventMgr then
     S.taskConn = EventMgr:AddEvent("TaskFinish", function(guid)
-        if S.gen ~= MYGEN or guid == nil then return end
+        if S.gen ~= myGen or guid == nil then return end
         if GameMgr then
             pcall(function() GameMgr:ReciveTaskReward(guid) end)
             S.quest.state = "claimed " .. tostring(guid)
@@ -2508,8 +1406,8 @@ local function bagUidSet()
 end
 
 local gearWorth
-local EQUIP_SLOTS = { "main", "helmet", "cuirass", "glove", "boots", "accessory1" }
-local SLOT_OF_TYPE = {
+local equipSlots = { "main", "helmet", "cuirass", "glove", "boots", "accessory1" }
+local slotOfType = {
     Weapon    = "main",
     Helmet    = "helmet",
     Cuirass   = "cuirass",
@@ -2541,7 +1439,7 @@ local function sellJunkOnce()
     if not GameMgr then return 0, 0, 0, 0 end
     local b0 = base("bag")
     if type(b0) ~= "table" or not b0.count then return 0, 0, 0, 0 end
-    local maxRank = SELL_MAX[S.sellMaxQuality] or 1
+    local maxRank = sellMax[S.sellMaxQuality] or 1
     local skip = (S.sellSkipType ~= "None") and S.sellSkipType or nil
     local eqUid = equippedUidSet()
     local idxs, uids = {}, {}
@@ -2556,7 +1454,7 @@ local function sellJunkOnce()
             local it = b0[i]
             if type(it) == "table" and it.uid and it.id and not eqUid[it.uid] then
                 local cfg = itemConfig(it.id)
-                local slot = cfg and SLOT_OF_TYPE[tostring(cfg.type)]
+                local slot = cfg and slotOfType[tostring(cfg.type)]
                 if slot then
                     local w = gearWorth(it)
                     local cur = bestBag[slot]
@@ -2757,7 +1655,7 @@ local function equipBestOnce(apply)
         if type(it) == "table" and it.uid and it.id and not eqUid[it.uid]
             and (tonumber(it.level) or 0) <= maxGearLv then
             local cfg = itemConfig(it.id)
-            local slot = cfg and SLOT_OF_TYPE[tostring(cfg.type)]
+            local slot = cfg and slotOfType[tostring(cfg.type)]
             if slot then
                 local sc = equipScore(it)
                 local cur = best[slot]
@@ -2776,7 +1674,7 @@ local function equipBestOnce(apply)
     local mgWeapon = tonumber(S.equipManualGain) or -1
     local manualMul = (mgWeapon < 0) and math.huge or (1 + mgWeapon / 100)
     local changed, lines, preview = 0, {}, {}
-    for _, slot in ipairs(EQUIP_SLOTS) do
+    for _, slot in ipairs(equipSlots) do
         local cand = best[slot]
         if cand then
             local cur = eq[slot]
@@ -2826,7 +1724,7 @@ function S.releaseHolds()
     return true
 end
 
-local FORT_STONES = { [1001] = 1, [1002] = 2, [1003] = 3 }
+local fortStones = { [1001] = 1, [1002] = 2, [1003] = 3 }
 
 local function equippedUidOf(slot)
     local eq = equippedSlots()
@@ -2850,7 +1748,7 @@ local function findFortStone()
     for i = 1, b.count do
         local it = b[i]
         if type(it) == "table" and it.id then
-            local pri = FORT_STONES[tonumber(it.id)]
+            local pri = fortStones[tonumber(it.id)]
             if pri and (not bestPri or pri < bestPri) then
                 bestIdx, bestPri, bestIt = i, pri, it
             end
@@ -2910,7 +1808,7 @@ function S.reinforceOnce()
     local budget = math.max(1, tonumber(S.reinforcePerTick) or 3)
     local done, lines = 0, {}
 
-    for _, slot in ipairs(EQUIP_SLOTS) do
+    for _, slot in ipairs(equipSlots) do
         if done >= budget then break end
         if (S.reinforceSlots or "All") == "All" or (S.reinforceSlots or ""):lower():find(slot, 1, true) then
             if equippedUidOf(slot) then
@@ -3136,752 +2034,767 @@ function S.furnaceOnce()
     return attempts, S.furnaceStat.last
 end
 
-local ff = section(T.Farm, "Auto Flee")
-chk(ff, "autoFlee", {
-    Label = "Enable Auto Flee",
-    Value = S.autoFlee,
-    Callback = function(_, v) S.autoFlee = v end,
-})
-cmb(ff, "fleeHp", {
-    Label = "Flee below HP %",
-    Placeholder = tostring(S.fleeHp),
-    Items = { "0", "20", "30", "35", "40", "50" },
-    Selected = tostring(S.fleeHp),
-    NoAnimation = true,
-    Callback = function(_, v) S.fleeHp = tonumber(v) or S.fleeHp end,
-})
-btn(ff, "setSafe", {
-    Text = "Set Safe Spot Here",
-    Callback = function()
-        local _, hrp = playerHum()
-        if not hrp then say("no HRP", "warning"); return end
-        local p = hrp.Position
-        S.safePos = { x = p.X, y = p.Y, z = p.Z, world = tonumber(base("world")) }
-        if S.sleepMode and S.saveSleepProfile then pcall(S.saveSleepProfile) end
-        say(string.format("safe spot %.0f, %.0f, %.0f", p.X, p.Y, p.Z), "success")
-    end,
-})
-local _, setFlee = textLabel(ff, "-")
-local function refreshFlee()
-    local hum = playerHum()
-    setFlee(string.format("hp %s%%   safe spot %s",
-        hum and string.format("%.0f", hum.Health / math.max(1, hum.MaxHealth) * 100) or "-",
-        S.safePos and string.format("%.0f, %.0f, %.0f", S.safePos.x, S.safePos.y, S.safePos.z) or "not set"))
+local guiLib = G.NSMW_GUI
+if type(guiLib) ~= "table" then
+	local ok, body = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau") end)
+	if ok and type(body) == "string" then
+		local chunk = loadstring(body)
+		if chunk then local ok2, lib = pcall(chunk); if ok2 and type(lib) == "table" then guiLib = lib end end
+	end
 end
-refreshFlee()
-
-local l1 = section(T.Loot, "Auto Pickup")
-chk(l1, "autoPickup", {
-    Label = "Enable Auto Pickup",
-    Value = S.autoPickup,
-    Callback = function(_, v) S.autoPickup = v end,
-})
-chk(l1, "pickStones", {
-    Label = "Always pick up all Stones (enchant)",
-    Value = S.pickStones,
-    Callback = function(_, v) S.pickStones = v end,
-})
-cmb(l1, "pickMinQuality", {
-    Label = "Pick up from quality",
-    Placeholder = S.pickMinQuality,
-    Items = PICK_ITEMS,
-    Selected = S.pickMinQuality,
-    NoAnimation = true,
-    Callback = function(_, v) if type(v) == "string" then S.pickMinQuality = v end end,
-})
-local _, setLoot = textLabel(l1, "-")
-local function refreshLoot()
-    local b = base("bag")
-    setLoot(string.format(
-        "picked %d   skipped %d   stones %d\nbag %s\nlast %s",
-        S.loot.picked, S.loot.skipped, S.loot.stones,
-        tostring(b and b.count or "?"), tostring(S.loot.last or "-")))
+if type(guiLib) ~= "table" then
+	warn("[nsmw/cursed] ui/lib.luau unavailable (load through loader.luau)")
+	return nil
 end
-refreshLoot()
-btn(l1, "lootRefresh", { Text = "Refresh", Callback = refreshLoot })
-btn(l1, "applyFilter", {
-    Text = "Apply to In-Game Pickup Filter",
-    Callback = function()
-        local DM = getDataMgr()
-        if not DM then say("no DataMgr", "warning"); return end
-        local rank = PICK_MIN[S.pickMinQuality] or 0
-        local val = rank < 1 and 1 or math.clamp(rank, 1, 5)
-        local ok = pcall(function() DM:ChangeSetting("PickFilter", val) end)
-        say(ok and ("game filter = " .. val) or "set failed", ok and "success" or "warning")
-    end,
-})
+G.NSMW_GUI = guiLib
 
-local l4 = section(T.Loot, "Auto Discard")
-chk(l4, "discard", {
-    Label = "Enable Auto Discard",
-    Value = S.discard,
-    Callback = function(_, v) S.discard = v end,
-})
-cmb(l4, "discardReserve", {
-    Label = "Reserve bag space",
-    Placeholder = tostring(S.discardReserve),
-    Items = { "0", "1", "2", "3", "5" },
-    Selected = tostring(S.discardReserve),
-    NoAnimation = true,
-    Callback = function(_, v) S.discardReserve = tonumber(v) or S.discardReserve end,
-})
-local _, setDiscard = textLabel(l4, "-")
-local function refreshDiscard()
-    local d = S.discardStat or {}
-    setDiscard(string.format("discarded %d   last %s", tonumber(d.total) or 0, tostring(d.last or "-")))
-end
-refreshDiscard()
-btn(l4, "discardNow", {
-    Text = "Discard Junk Now",
-    Callback = function()
-        local n = S.discardItem()
-        refreshDiscard()
-        say(string.format("discarded %d", n), n > 0 and "success" or "warning")
-    end,
-})
+local unloading = false
+local ui
+local hudFrame, hudBodyLbl
+local hudConns = {}
+local hudToggles = {}
 
-local l2 = section(T.Loot, "Auto Sell")
-chk(l2, "autoSell", {
-    Label = "Enable Auto Sell Junk",
-    Value = S.autoSell,
-    Callback = function(_, v) S.autoSell = v end,
-})
-cmb(l2, "sellMode", {
-    Label = "Sell rule",
-    Placeholder = S.sellMode,
-    Items = { "Sell", "Upgrade Only" },
-    Selected = S.sellMode,
-    NoAnimation = true,
-    Callback = function(_, v) if type(v) == "string" then S.sellMode = v end end,
-})
-cmb(l2, "sellMaxQuality", {
-    Label = "Sell up to quality (Sell rule)",
-    Placeholder = S.sellMaxQuality,
-    Items = { "Common", "Elite", "Epic", "Legend", "Myth" },
-    Selected = S.sellMaxQuality,
-    NoAnimation = true,
-    Callback = function(_, v) if type(v) == "string" then S.sellMaxQuality = v end end,
-})
-cmb(l2, "sellSkipType", {
-    Label = "Never sell type containing",
-    Placeholder = S.sellSkipType,
-    Items = { "None", "Weapon", "Equip", "Boots", "Helmet", "Glove", "Cuirass" },
-    Selected = S.sellSkipType,
-    NoAnimation = true,
-    Callback = function(_, v) if type(v) == "string" then S.sellSkipType = v end end,
-})
-chk(l2, "sellKeepStones", {
-    Label = "Never sell Stones (enchant)",
-    Value = S.sellKeepStones,
-    Callback = function(_, v) S.sellKeepStones = v end,
-})
-local _, setSell = textLabel(l2, "-")
-local function refreshSell()
-    local b = base("bag")
-    local coin = tonumber(base("coin")) or 0
-    setSell(string.format("sold total %d (+%s coin)\nbag %s   coin %s\nlast %s",
-        S.sell.sold, fmt(S.sell.coin), tostring(b and b.count or "?"),
-        fmt(coin), tostring(S.sell.last or "-")))
-end
-refreshSell()
-btn(l2, "sellJunk", {
-    Text = "Sell Junk Now",
-    Callback = function()
-        local removed, left, targets, gain = sellJunkOnce()
-        refreshSell()
-        say(string.format("sold %d / %d (+%s coin), bag %s",
-            removed or 0, targets or 0, fmt(gain or 0), tostring(left)),
-            (removed or 0) > 0 and "success" or "warning")
-    end,
-})
-
-local l3 = section(T.Loot, "Loot Info", false)
-textLabel(l3,
-    "Drop event versi game: objek drop punya uid + quality.\n" ..
-    "Auto pickup memanggil PickUp() hanya untuk drop yang\n" ..
-    "lolos filter (terbukti jalan).\n\n" ..
-    "Stones (Fort/Enhance/Enchant/Reforge/Extract/Divine/\n" ..
-    "Reroll...) selalu diambil walau filter tinggi, karena\n" ..
-    "semua stone ber-script 'Metal' dan dipakai buat enchant.\n\n" ..
-    "Auto sell memakai jalur yang sama dengan tombol Sell di\n" ..
-    "panel game (SellAllItem dengan daftar index bag), lalu\n" ..
-    "menghitung item yang benar-benar hilang + coin yang masuk.\n" ..
-    "Item yang sedang di-equip, stone, potion, chest, dan\n" ..
-    "item sell=false tidak pernah ikut terjual.\n\n" ..
-    "Auto discard memakai DiscardItem(index) — kebalikannya,\n" ..
-    "membuang item sell=false yang bukan stone/potion/chest.\n" ..
-    "Bag guard membuang junk hanya saat bag menembus kapasitas.")
-
-local g1 = section(T.Gear, "Auto Equip")
-local refreshGear
-chk(g1, "autoEquip", {
-    Label = "Enable Auto Equip Best Gear",
-    Value = S.autoEquip,
-    Callback = function(_, v) S.autoEquip = v end,
-})
-cmb(g1, "equipMinGain", {
-    Label = "Only swap if score gain %",
-    Placeholder = tostring(S.equipMinGain),
-    Items = { "0", "5", "10", "20", "30" },
-    Selected = tostring(S.equipMinGain),
-    NoAnimation = true,
-    Callback = function(_, v) S.equipMinGain = tonumber(v) or S.equipMinGain end,
-})
-chk(g1, "respectManual", {
-    Label = "Keep gear I equipped by hand",
-    Value = S.respectManual,
-    Callback = function(_, v)
-        S.respectManual = v
-        if not v then S.releaseHolds() end
-    end,
-})
-cmb(g1, "equipManualGain", {
-    Label = "Hand-picked gear: replace when +% better",
-    Placeholder = (S.equipManualGain < 0) and "never" or tostring(S.equipManualGain),
-    Items = { "never", "25", "50", "80", "120" },
-    Selected = (S.equipManualGain < 0) and "never" or tostring(S.equipManualGain),
-    NoAnimation = true,
-    Callback = function(_, v)
-        if v == "never" then
-            S.equipManualGain = -1
-        else
-            S.equipManualGain = tonumber(v) or S.equipManualGain
-        end
-    end,
-})
-btn(g1, "releaseHold", {
-    Text = "Release Manual Picks",
-    Callback = function()
-        S.releaseHolds()
-        refreshGear()
-        say("manual gear picks released", "success")
-    end,
-})
-cmb(g1, "equipBasis", {
-    Label = "Score basis",
-    Placeholder = S.equipBasis,
-    Items = { "Combat stats", "Game value" },
-    Selected = S.equipBasis,
-    NoAnimation = true,
-    Callback = function(_, v) if type(v) == "string" then S.equipBasis = v end end,
-})
-local _, setGear = textLabel(g1, "-")
-function refreshGear()
-    local eq = equippedSlots()
-    local lines = {}
-    for _, slot in ipairs(EQUIP_SLOTS) do
-        local it = eq[slot]
-        if it then
-            local cfg = itemConfig(it.id)
-            lines[#lines + 1] = string.format("%-7s %s", slot,
-                cfg and tostring(cfg.name) or tostring(it.id))
-        else
-            lines[#lines + 1] = string.format("%-7s -", slot)
-        end
-    end
-    local best = S.gear.best or {}
-    local ups = {}
-    for slot, cand in pairs(best) do
-        local cur = eq[slot]
-        local curScore = cur and equipScore(cur) or 0
-        if cand.score > curScore then
-            ups[#ups + 1] = string.format("upgrade %s -> %s (%.0f > %.0f)",
-                slot, tostring(cand.name), cand.score, curScore)
-        end
-    end
-    local held = {}
-    for slot, uid in pairs(S.gear.hold or {}) do
-        local it = eq[slot]
-        if it and it.uid == uid then held[#held + 1] = slot end
-    end
-    setGear(string.format("%s\n\nequipped total %d\n%s\nheld %s\nlast %s",
-        table.concat(lines, "\n"), S.gear.equipped,
-        (#ups > 0) and table.concat(ups, "\n") or "no upgrades in bag",
-        (#held > 0) and table.concat(held, ", ") or "-",
-        tostring(S.gear.last or "-")))
-end
-btn(g1, "equipBest", {
-    Text = "Equip Best Now",
-    Callback = function()
-        local n, summary = equipBestOnce(true)
-        refreshGear()
-        say(n > 0 and ("equipped " .. n .. ": " .. summary) or "already best gear",
-            n > 0 and "success" or "info")
-    end,
-})
-btn(g1, "previewBest", {
-    Text = "Preview Best (no changes)",
-    Callback = function()
-        local _, summary, preview = equipBestOnce(false)
-        refreshGear()
-        local lines = {}
-        for _, slot in ipairs(EQUIP_SLOTS) do
-            local p = preview[slot]
-            if p then
-                lines[#lines + 1] = (p.better and "* " or "  ") .. slot .. "\n    now: " ..
-                    (p.cur and statLine(p.cur, itemConfig(p.cur.id)) or "-") ..
-                    "\n    bag: " .. statLine(p.best.item, p.best.cfg)
-            end
-        end
-        say(#lines > 0 and ("gear preview\n" .. table.concat(lines, "\n"))
-            or (summary ~= "" and summary or "no gear in bag"), "info")
-    end,
-})
-btn(g1, "refreshGear", { Text = "Refresh", Callback = refreshGear })
-refreshGear()
-
-local g2 = section(T.Gear, "Auto Forge (reinforce)")
-chk(g2, "reinforce", {
-    Label = "Enable auto-forge with Fort Stones",
-    Value = S.reinforce,
-    Callback = function(_, v) S.reinforce = v end,
-})
-cmb(g2, "reinforceCap", {
-    Label = "Stop at level (0 = no limit)",
-    Placeholder = tostring(S.reinforceCap),
-    Items = { "0", "5", "10", "15", "20", "30", "50" },
-    Selected = tostring(S.reinforceCap),
-    NoAnimation = true,
-    Callback = function(_, v) S.reinforceCap = tonumber(v) or S.reinforceCap end,
-})
-cmb(g2, "reinforcePerTick", {
-    Label = "Stones per pass",
-    Placeholder = tostring(S.reinforcePerTick),
-    Items = { "1", "2", "3", "5", "8" },
-    Selected = tostring(S.reinforcePerTick),
-    NoAnimation = true,
-    Callback = function(_, v) S.reinforcePerTick = tonumber(v) or S.reinforcePerTick end,
-})
-cmb(g2, "reinforceSlots", {
-    Label = "Which slots",
-    Placeholder = S.reinforceSlots,
-    Items = { "All", "main", "helmet", "cuirass", "glove", "boots", "accessory1" },
-    Selected = S.reinforceSlots,
-    NoAnimation = true,
-    Callback = function(_, v) if type(v) == "string" then S.reinforceSlots = v end end,
-})
-local _, setForge = textLabel(g2, "-")
-local function refreshForge()
-    local f = S.forge or {}
-    local eq = equippedSlots()
-    local lv = {}
-    for _, slot in ipairs(EQUIP_SLOTS) do
-        local it = eq[slot]
-        if it then lv[#lv + 1] = slot .. " " .. tostring(it.reinforce or 0) end
-    end
-    setForge(string.format("stones spent %d\nrf  %s\nlast %s",
-        tonumber(f.total) or 0,
-        (#lv > 0) and table.concat(lv, "  ") or "none equipped",
-        tostring(f.last or "-")))
-end
-refreshForge()
-btn(g2, "forgeNow", {
-    Text = "Forge Now (equipped, 1 stone each)",
-    Callback = function()
-        local n, last = S.reinforceOnce()
-        refreshForge()
-        refreshGear()
-        say(n > 0 and ("forged " .. n .. " stone(s): " .. tostring(last)) or tostring(last),
-            n > 0 and "success" or "warning")
-    end,
-})
-
-local g3 = section(T.Gear, "Auto Furnace (merge stones)")
-chk(g3, "furnace", {
-    Label = "Enable auto merge stones",
-    Value = S.furnace,
-    Callback = function(_, v) S.furnace = v end,
-})
-chk(g3, "furnaceStonesOnly", {
-    Label = "Stone recipes only (safe)",
-    Value = S.furnaceStonesOnly,
-    Callback = function(_, v) S.furnaceStonesOnly = v end,
-})
-cmb(g3, "furnaceRecipe", {
-    Label = "Recipe (0 = auto, stone upgrades only)",
-    Placeholder = (S.furnaceRecipe == 0) and "Auto (cheapest first)" or tostring(S.furnaceRecipe),
-    Items = { "0", "1001", "1002", "1003", "1004", "1005", "1006" },
-    Selected = tostring(S.furnaceRecipe),
-    NoAnimation = true,
-    Callback = function(_, v) S.furnaceRecipe = tonumber(v) or 0 end,
-})
-cmb(g3, "furnacePerTick", {
-    Label = "Merges per pass",
-    Placeholder = tostring(S.furnacePerTick),
-    Items = { "1", "2", "3", "5", "10" },
-    Selected = tostring(S.furnacePerTick),
-    NoAnimation = true,
-    Callback = function(_, v) S.furnacePerTick = tonumber(v) or S.furnacePerTick end,
-})
-cmb(g3, "furnaceCoinFloor", {
-    Label = "Keep at least this coin",
-    Placeholder = tostring(S.furnaceCoinFloor),
-    Items = { "0", "100", "1000", "10000", "100000" },
-    Selected = tostring(S.furnaceCoinFloor),
-    NoAnimation = true,
-    Callback = function(_, v) S.furnaceCoinFloor = tonumber(v) or S.furnaceCoinFloor end,
-})
-cmb(g3, "furnaceSurplus", {
-    Label = "Only merge if surplus of stone",
-    Placeholder = tostring(S.furnaceSurplus),
-    Items = { "0", "5", "10", "20", "50" },
-    Selected = tostring(S.furnaceSurplus),
-    NoAnimation = true,
-    Callback = function(_, v) S.furnaceSurplus = tonumber(v) or S.furnaceSurplus end,
-})
-local _, setFurnace = textLabel(g3, "-")
-local function refreshFurnace()
-    local f = S.furnaceStat or {}
-    setFurnace(string.format("merges %d   ok %d   coin spent %s\nlast %s",
-        tonumber(f.attempts) or 0, tonumber(f.wins) or 0,
-        fmt(tonumber(f.coin) or 0), tostring(f.last or "-")))
-end
-refreshFurnace()
-btn(g3, "furnacePreview", {
-    Text = "Preview (what can I merge)",
-    Callback = function()
-        local list = S.furnaceRecipes(true)
-        if not list then say("no furnace data", "warning"); return end
-        local lines, coin = {}, tonumber(base("coin")) or 0
-        for _, r in ipairs(list) do
-            local stoneOnly = S.recipeStoneOnly and S.recipeStoneOnly(r)
-            local ok = S.furnaceAffordable(r, S.furnaceCoinFloor)
-                and ((tonumber(S.furnaceRecipe) or 0) ~= 0 or S.surplusOk(r))
-            local cost = {}
-            for id, amt in pairs(r.cost) do
-                local cfg = itemConfig(tonumber(id))
-                cost[#cost + 1] = string.format("%dx %s", amt, cfg and tostring(cfg.name) or tostring(id))
-            end
-            if r.coin > 0 then cost[#cost + 1] = fmt(r.coin) .. " coin" end
-            local got = {}
-            for _, g in ipairs(r.get) do
-                local cfg = itemConfig(tonumber(g.id))
-                got[#got + 1] = string.format("%dx %s", g.amount, cfg and tostring(cfg.name) or tostring(g.id))
-            end
-            lines[#lines + 1] = string.format("%s  %s\n   cost %s -> %s  (%d%%)%s",
-                (ok and stoneOnly) and "*" or " ", "r" .. r.id,
-                table.concat(cost, " + "), table.concat(got, " + "), r.p,
-                stoneOnly and "" or "  [bukan stone]")
-        end
-        say("furnace " .. fmt(coin) .. " coin\n" .. table.concat(lines, "\n"), "info")
-    end,
-})
-btn(g3, "furnaceNow", {
-    Text = "Merge Now",
-    Callback = function()
-        local n, last = S.furnaceOnce()
-        refreshFurnace()
-        say(n > 0 and ("merged " .. n .. ": " .. tostring(last)) or tostring(last),
-            n > 0 and "success" or "warning")
-    end,
-})
-
-local g4 = section(T.Gear, "How scoring works", false)
-textLabel(g4,
-    "Furnace = merge stone, bukan buang item:\n" ..
-    "- FurnaceItem(recipeId, times), sama dengan panel game.\n" ..
-    "- Contoh r1001: 5x Fort Stone + 100 coin -> 1 Greater\n" ..
-    "  Fort Stone, tapi cuma 15% peluang sukses.\n" ..
-    "- Angka probability di FurnaceData = persen sukses.\n" ..
-    "  Sudah diuji: 5 stone + 100 coin hangus, hasil nol.\n" ..
-    "- Pohon resep juga punya jalur alchemy (mutagen, crystal)\n" ..
-    "  dan chest 'Reforge Stone Treasure' yang script-nya Metal\n" ..
-    "  sama seperti stone. Auto mode cuma menerima resep yang\n" ..
-    "  SEMUA bahannya item bertipe Item dan bernama *Stone.\n" ..
-    "- Merge itu coin sink: 1 Greater Fort = +2 level, padahal\n" ..
-    "  5 Fort Stone = +5 level. Jadi auto mode hanya merge\n" ..
-    "  kalau stok stone memang surplus (lihat setting surplus).\n" ..
-    "- Kalau resep dipilih manual (bukan 0), hub menurutinya.\n" ..
-    "- Hub baca resep langsung dari server tiap Preview,\n" ..
-    "  jadi resep baru ikut kebaca otomatis.\n\n" ..
-    "Forge = ReinforceEquipment(indexEquipDiBag, indexStoneDiBag),\n" ..
-    "jalur yang sama dengan tombol Forge di ForgePanel.\n" ..
-    "Item yang sedang di-equip tidak ada di bag, jadi hub\n" ..
-    "unequip dulu, forge, lalu equip balik (sudah diuji).\n\n" ..
-    "Nilai per stone (diuji live):\n" ..
-    "  Fort Stone        +1 level\n" ..
-    "  Greater Fort      +2 level\n" ..
-    "  Supreme Fort      +5 level\n" ..
-    "  Greater Enhance   +0 (tidak berlaku untuk equip)\n" ..
-    "Makanya cuma keluarga Fort yang dipakai, dari yang\n" ..
-    "paling murah dulu.\n\n" ..
-    "Skor gear:\n" ..
-    "Utility.Tool.GetEquipmentSorce (price x quality x level x\n" ..
-    "reinforce). Slot: Weapon=main, Helmet, Cuirass, Glove, Boots.\n" ..
-    "Equip lewat GameMgr:EquipEquipment(index), sama dengan\n" ..
-    "tombol Equip di EquipTipPanel.")
-
-task.spawn(function()
-    while S.gen == MYGEN do
-        task.wait(3)
-        if S.autoSell and S.gen == MYGEN then
-            pcall(sellJunkOnce)
-            pcall(refreshSell)
-        end
-    end
-end)
-
-task.spawn(function()
-    while S.gen == MYGEN do
-        task.wait(5)
-        if S.autoEquip and S.gen == MYGEN then
-            pcall(function() equipBestOnce(true) end)
-            pcall(refreshGear)
-        end
-    end
-end)
-
-local q1 = section(T.Quest, "Auto Quest")
-chk(q1, "autoQuest", {
-    Label = "Enable Auto Quest",
-    Value = S.autoQuest,
-    Callback = function(_, v) S.autoQuest = v end,
-})
-cmb(q1, "maxActiveTasks", {
-    Label = "Max active tasks",
-    Placeholder = tostring(S.maxActiveTasks),
-    Items = { "1", "2", "3" },
-    Selected = tostring(S.maxActiveTasks),
-    NoAnimation = true,
-    Callback = function(_, v) S.maxActiveTasks = tonumber(v) or S.maxActiveTasks end,
-})
-local _, setQuest = textLabel(q1, "-")
-local function refreshQuest()
-    local m = taskInfoMap()
-    local n = 0
-    if m then for _ in pairs(m) do n += 1 end end
-    setQuest(string.format("active %d   max %d\nstate %s", n, S.maxActiveTasks, tostring(S.quest.state or "-")))
-end
-refreshQuest()
-btn(q1, "claimTasks", {
-    Text = "Claim Finished",
-    Callback = function()
-        local n = claimFinished()
-        refreshQuest()
-        say(n .. " task reward claimed", n > 0 and "success" or "info")
-    end,
-})
-btn(q1, "startTask", {
-    Text = "Start Next Task",
-    Callback = function()
-        local g = startNext()
-        refreshQuest()
-        say(g and ("started " .. tostring(g)) or "no new task", g and "success" or "warning")
-    end,
-})
-btn(q1, "refreshQuest", { Text = "Refresh", Callback = refreshQuest })
-
-task.spawn(function()
-    while S.gen == MYGEN do
-        task.wait(2)
-        if S.autoQuest and S.gen == MYGEN then
-            local claimed = 0
-            pcall(function() claimed = claimFinished() end)
-            local active = 0
-            local m = taskInfoMap()
-            if m then for _ in pairs(m) do active += 1 end end
-            local started = nil
-            if active < S.maxActiveTasks then
-                pcall(function() started = startNext() end)
-            end
-
-            local step = nil
-            if S.questChain then pcall(function() step = S.questChain() end) end
-            S.quest.state = string.format("active %d  claimed %d  %s", active, claimed, tostring(step or started or "-"))
-            pcall(refreshQuest)
-        end
-    end
-end)
-
-task.spawn(function()
-    while S.gen == MYGEN do
-        task.wait(1)
-        pcall(refreshLoot)
-        pcall(refreshSell)
-        pcall(refreshFlee)
-        pcall(refreshGear)
-        pcall(refreshMail)
-        pcall(refreshUse)
-        pcall(refreshDiscard)
-        pcall(refreshForge)
-        pcall(refreshFurnace)
-    end
-end)
-
-task.spawn(function()
-    while S.gen == MYGEN do
-        task.wait(6)
-        if S.furnace and S.gen == MYGEN then
-            pcall(S.furnaceOnce)
-            pcall(refreshFurnace)
-        end
-    end
-end)
-
-task.spawn(function()
-    while S.gen == MYGEN do
-        task.wait(4)
-        if S.discard and S.gen == MYGEN then
-            pcall(S.bagGuard)
-            pcall(refreshDiscard)
-        end
-    end
-end)
-
-task.spawn(function()
-    while S.gen == MYGEN do
-        task.wait(4)
-        if S.autoUse and S.gen == MYGEN then
-            pcall(S.useItemsOnce)
-            pcall(refreshUse)
-        end
-    end
-end)
-
-task.spawn(function()
-    while S.gen == MYGEN do
-        task.wait(4)
-        if S.reinforce and S.gen == MYGEN then
-            pcall(S.reinforceOnce)
-            pcall(refreshForge)
-            pcall(refreshGear)
-        end
-    end
-end)
-
-task.spawn(function()
-    while S.gen == MYGEN do
-        task.wait(6)
-        if S.autoMail and S.gen == MYGEN and #S.mailKeys() > 0 then
-            pcall(S.claimMail)
-            pcall(refreshMail)
-        end
-    end
-end)
-
-task.spawn(function()
-    while S.gen == MYGEN do
-        task.wait(8)
-        if S.autoAttr and S.gen == MYGEN then
-            local ok = pcall(S.spendAttributes)
-            if ok then pcall(refreshAttr) end
-        end
-    end
-end)
-
-task.spawn(function()
-    while S.gen == MYGEN do
-        task.wait(20)
-        if S.autoTalent and S.gen == MYGEN then
-            local ok = pcall(S.spendTalents)
-            if ok then pcall(refreshTalent) end
-        end
-    end
-end)
-
-task.spawn(function()
-    while S.gen == MYGEN do
-        task.wait(math.max(10, S.taskRepopEvery))
-        if S.autoTaskRepop and S.gen == MYGEN and S.farmOn then
-            local ok = pcall(S.repopTask)
-            if ok then pcall(refreshRepop) end
-        end
-    end
-end)
-
-UI.tabs(Window, {
-    { name = "Farm",       tab = T.Farm },
-    { name = "Loot",       tab = T.Loot },
-    { name = "Gear",       tab = T.Gear },
-    { name = "Quest",      tab = T.Quest },
-    { name = "Combat",     tab = T.Combat },
-    { name = "Character",  tab = T.Char },
-    { name = "Data",       tab = T.Data },
-    { name = "Automation", tab = T.Auto },
-    { name = "Info",       tab = T.Info },
-    { name = "Mail",       tab = T.Mail },
-    { name = "Use",        tab = T.Use },
-    { name = "About",      tab = T.About },
-}, Layout)
+function S.unload(fromUi)
+	if unloading then return end
+	unloading = true
+	S.gen = (S.gen or 0) + 1
+	for _, k in ipairs({ "farmConn", "dropConn", "taskConn", "autoConn" }) do
+		if S[k] then pcall(function() S[k]:Disconnect() end); S[k] = nil end
+	end
+	for _, c in ipairs(hudConns) do pcall(function() c:Disconnect() end) end
+	table.clear(hudConns)
+	if hudFrame then pcall(function() hudFrame:Destroy() end); hudFrame = nil end
+	if not fromUi and ui and ui.unload then pcall(function() ui:unload() end) end
+	ui = nil
 end
 
-buildUI()
-BUILDING = false
+ui = guiLib.new({
+	title = "NSMW  ·  Cursed Blade",
+	config_path = "nsmw_cursed",
+	on_unload = function() S.unload(true) end,
+})
+
+local function buildMiniHud()
+	if not ui or not ui._gui then return end
+	local f = Instance.new("Frame")
+	f.Name = "NSMW_CursedHUD"
+	f.Size = UDim2.fromOffset(250, 126)
+	f.Position = UDim2.new(0, 16, 0, 80)
+	f.BackgroundColor3 = Color3.fromRGB(14, 14, 14)
+	f.BackgroundTransparency = 0.08
+	f.BorderSizePixel = 0
+	f.Visible = S.hudVisible == true
+	f.ZIndex = 20
+	f.Parent = ui._gui
+	local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 6); c.Parent = f
+	local st = Instance.new("UIStroke"); st.Color = Color3.fromRGB(36, 36, 36); st.Thickness = 1; st.Parent = f
+	local bar = Instance.new("Frame")
+	bar.Size = UDim2.new(0, 3, 1, -12)
+	bar.Position = UDim2.fromOffset(6, 6)
+	bar.BackgroundColor3 = Color3.fromRGB(168, 85, 247)
+	bar.BorderSizePixel = 0
+	bar.Parent = f
+	local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 2); bc.Parent = bar
+
+	local hdr = Instance.new("TextLabel")
+	hdr.Size = UDim2.new(1, -22, 0, 18)
+	hdr.Position = UDim2.fromOffset(16, 6)
+	hdr.BackgroundTransparency = 1
+	hdr.Font = Enum.Font.GothamBold
+	hdr.TextSize = 11
+	hdr.TextColor3 = Color3.fromRGB(190, 190, 200)
+	hdr.TextXAlignment = Enum.TextXAlignment.Left
+	hdr.Text = "NSMW  ·  CURSED BLADE"
+	hdr.Parent = f
+
+	local body = Instance.new("TextLabel")
+	body.Size = UDim2.new(1, -22, 1, -28)
+	body.Position = UDim2.fromOffset(16, 24)
+	body.BackgroundTransparency = 1
+	body.Font = Enum.Font.Code
+	body.TextSize = 11
+	body.TextColor3 = Color3.fromRGB(235, 235, 242)
+	body.TextXAlignment = Enum.TextXAlignment.Left
+	body.TextYAlignment = Enum.TextYAlignment.Top
+	body.TextWrapped = true
+	body.Text = "-"
+	body.Parent = f
+
+	local dragging, dragStart, startPos = false, nil, nil
+	hudConns[#hudConns + 1] = f.InputBegan:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			dragging, dragStart, startPos = true, inp.Position, f.Position
+		end
+	end)
+	hudConns[#hudConns + 1] = UserInputService.InputChanged:Connect(function(inp)
+		if not dragging then return end
+		if inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch then
+			local d = inp.Position - dragStart
+			f.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end)
+	hudConns[#hudConns + 1] = UserInputService.InputEnded:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then dragging = false end
+	end)
+	hudFrame, hudBodyLbl = f, body
+end
+buildMiniHud()
+
+local function setHudVisible(v)
+	S.hudVisible = v == true
+	if hudFrame then hudFrame.Visible = S.hudVisible end
+	for _, w in ipairs(hudToggles) do pcall(function() w:set_value(S.hudVisible, true) end) end
+end
+
+local R = {}
+
+local function currentMapLabel()
+	for _, row in ipairs(mapList) do
+		if row[1] == S.mapId then return string.format("%d  %s", row[1], row[2]) end
+	end
+	return mapLabels[1]
+end
+
+local function buildFarmTab()
+	local tab = ui:create_tab("Farm", "file:target", "MAIN")
+	local gMaster = tab:create_group("Master", "left")
+	gMaster:create_toggle({ title = "Enable Farm", default = S.farmOn, callback = function(v)
+		S.farmOn = v; S.panic = false; Farm.target = nil
+		say(v and "farm on" or "farm off")
+	end })
+	gMaster:create_toggle({ title = "Sleep Mode (Overnight)", default = S.sleepMode, callback = function(v)
+		local on = S.setSleepMode(v)
+		say(on and "sleep mode ON (farm, map, pickup, equip, mail, quest, flee, sell)" or "sleep mode off")
+	end })
+	local sleepLbl = gMaster:create_label({ title = "Sleep mode status", text = "-" })
+	S.refreshSleep = function()
+		sleepLbl:set_text(S.sleepMode and "ON · farm+map+pickup+equip+mail+quest+flee · sell Common" or "off — turn on before bed")
+	end
+	S.refreshSleep()
+	gMaster:create_toggle({ title = "Auto Enter Map", default = S.autoMap, callback = function(v) S.autoMap = v end })
+	gMaster:create_dropdown({ title = "Farm Map", options = mapLabels, default = currentMapLabel(), callback = function(v)
+		local id = tonumber(tostring(v):match("^(%d+)"))
+		if id then S.mapId = id; writeMapFile(id) end
+	end })
+	gMaster:create_button({ title = "Go to Map (lobby -> load -> respawn)", button_text = "Go", callback = function()
+		local id = tonumber(S.mapId) or 1001
+		if S.requestMap(id) then say(string.format("map %d requested", id)) else say("map request failed", "error") end
+	end })
+	local mapLbl = gMaster:create_label({ title = "Current map", text = "-" })
+	S.refreshMap = function()
+		mapLbl:set_text(string.format("world %s   target map %d   autoMap %s", tostring(base("world")), tonumber(S.mapId) or 0, S.autoMap and "on" or "off"))
+	end
+	S.refreshMap()
+	gMaster:create_dropdown({ title = "Target Mode", options = { "Nearest", "Lowest HP", "Highest HP", "Boss" }, default = S.targetMode, callback = function(v)
+		S.targetMode = v; Farm.target = nil
+	end })
+	gMaster:create_dropdown({ title = "Min Quality", options = { "All", "1+", "2+", "3+", "4 only" }, default = S.minQuality, callback = function(v)
+		S.minQuality = v; Farm.target = nil
+	end })
+
+	local gTime = tab:create_group("Timing", "left")
+	gTime:create_dropdown({ title = "Casts per Tick", options = { "1", "2", "3", "4", "6", "8", "12" }, default = tostring(S.castsPerTick), callback = function(v) S.castsPerTick = tonumber(v) or S.castsPerTick end })
+	gTime:create_dropdown({ title = "Burst Interval (ms)", options = { "0", "50", "80", "100", "150", "200", "300", "500" }, default = tostring(S.burstEvery), callback = function(v) S.burstEvery = tonumber(v) or S.burstEvery end })
+	gTime:create_dropdown({ title = "Blacklist No-HP-Move (ms)", options = { "0", "1000", "1500", "2500", "4000" }, default = tostring(S.immuneMs), callback = function(v) S.immuneMs = tonumber(v) or S.immuneMs end })
+
+	local gSafe = tab:create_group("Safety & Auto Flee", "right")
+	gSafe:create_dropdown({ title = "Stop Casting Below HP %", options = { "0", "15", "25", "30", "40", "50" }, default = tostring(S.safeHp), callback = function(v) S.safeHp = tonumber(v) or S.safeHp end })
+	gSafe:create_toggle({ title = "Also Fire Q/F/R", default = S.extraSkills, callback = function(v) S.extraSkills = v end })
+	gSafe:create_toggle({ title = "Auto Retarget on Death / Phase", default = S.autoRetarget, callback = function(v) S.autoRetarget = v end })
+	gSafe:create_toggle({ title = "Enable Auto Flee", default = S.autoFlee, callback = function(v) S.autoFlee = v end })
+	gSafe:create_dropdown({ title = "Flee Below HP %", options = { "0", "20", "30", "35", "40", "50" }, default = tostring(S.fleeHp), callback = function(v) S.fleeHp = tonumber(v) or S.fleeHp end })
+	gSafe:create_button({ title = "Set Safe Spot Here", button_text = "Set", callback = function()
+		local _, hrp = playerHum()
+		if not hrp then say("no HRP", "warning"); return end
+		local p = hrp.Position
+		S.safePos = { x = p.X, y = p.Y, z = p.Z, world = tonumber(base("world")) }
+		if S.sleepMode and S.saveSleepProfile then pcall(S.saveSleepProfile) end
+		say(string.format("safe spot %.0f, %.0f, %.0f", p.X, p.Y, p.Z))
+	end })
+	local fleeLbl = gSafe:create_label({ title = "Health & safe spot", text = "-" })
+	R.flee = function()
+		local hum = playerHum()
+		fleeLbl:set_text(string.format("hp %s%%   safe spot %s",
+			hum and string.format("%.0f", hum.Health / math.max(1, hum.MaxHealth) * 100) or "-",
+			S.safePos and string.format("%.0f, %.0f, %.0f", S.safePos.x, S.safePos.y, S.safePos.z) or "not set"))
+	end
+
+	local gLive = tab:create_group("Live & Actions", "right")
+	hudToggles[#hudToggles + 1] = gLive:create_toggle({ title = "Show Mini HUD", default = S.hudVisible, callback = setHudVisible })
+	local liveLbl = gLive:create_label({ title = "Farm status", text = "-" })
+	R.farmLive = function()
+		local t = Farm.target
+		liveLbl:set_text(string.format("farm %s   target %s\nhp %s   panic %s\n%d casts / %dms   blacklist %dms",
+			S.farmOn and "ON" or "off", t and t.model.Name or "-",
+			t and string.format("%.0f/%.0f", t.hum.Health, t.hum.MaxHealth) or "-",
+			tostring(S.panic == true), S.castsPerTick, S.burstEvery, S.immuneMs))
+	end
+	gLive:create_button({ title = "Pick Target Now", button_text = "Pick", callback = function()
+		Farm.target = pickTarget()
+		say(Farm.target and ("target " .. Farm.target.model.Name) or "no mob")
+	end })
+	gLive:create_button({ title = "Clear Target", button_text = "Clear", callback = function() Farm.target = nil; say("target cleared") end })
+	gLive:create_button({ title = "Print Entities", button_text = "Print", callback = function()
+		local folder = workspace:FindFirstChild("Entity")
+		local n = 0
+		for _, m in ipairs(folder and folder:GetChildren() or {}) do
+			local t = buildTarget(m)
+			if t then
+				n += 1
+				print(string.format("[nsmw/cursed] %s hp=%.0f/%.0f q=%s", m.Name, t.hum.Health, t.hum.MaxHealth, tostring(t.quality)))
+			end
+		end
+		say(n .. " entities")
+	end })
+
+	local gRaid = tab:create_group("Dungeon & Raid", "right")
+	local raidLbl = gRaid:create_label({ title = "Dungeon passes", text = "-" })
+	R.raid = function()
+		local b, passes = base("bag"), 0
+		if type(b) == "table" and b.count then
+			for i = 1, b.count do
+				local it = b[i]
+				if type(it) == "table" and tonumber(it.id) == 1503 then passes += tonumber(it.amount) or 1 end
+			end
+		end
+		raidLbl:set_text(string.format("world %s   dungeon passes %d", tostring(base("world")), passes))
+	end
+	for _, row in ipairs({ { "Enter Raid", "ChallengeRaid" }, { "Start Raid", "StartRaid" }, { "Replay Raid", "ReplayRaid" } }) do
+		gRaid:create_button({ title = row[1], button_text = row[1]:match("^%S+"), callback = function()
+			local ok, msg = S.raidAction(row[2]); say(msg, ok and "success" or "warning")
+		end })
+	end
+	gRaid:create_button({ title = "Back to Lobby", button_text = "Return", callback = function()
+		writeMapFile(nil)
+		local ok = pcall(function() game:GetService("TeleportService"):Teleport(lobbyPlace, getLP()) end)
+		say(ok and "teleporting to lobby..." or "teleport failed", ok and "info" or "error")
+	end })
+end
+
+local function buildLootTab()
+	local tab = ui:create_tab("Loot", "file:bag", "MAIN")
+	local gPick = tab:create_group("Auto Pickup", "left")
+	gPick:create_toggle({ title = "Enable Auto Pickup", default = S.autoPickup, callback = function(v) S.autoPickup = v end })
+	gPick:create_toggle({ title = "Always Pick Up Stones", default = S.pickStones, callback = function(v) S.pickStones = v end })
+	gPick:create_dropdown({ title = "Pick Up From Quality", options = pickItems, default = S.pickMinQuality, callback = function(v) S.pickMinQuality = v end })
+	local lootLbl = gPick:create_label({ title = "Pickup summary", text = "-" })
+	R.loot = function()
+		local b = base("bag")
+		lootLbl:set_text(string.format("picked %d   skipped %d   stones %d\nbag %s   last %s",
+			S.loot.picked, S.loot.skipped, S.loot.stones, tostring(b and b.count or "?"), tostring(S.loot.last or "-")))
+	end
+	gPick:create_button({ title = "Apply to In-Game Pickup Filter", button_text = "Apply", callback = function()
+		local DM = getDataMgr()
+		if not DM then say("no DataMgr", "warning"); return end
+		local rank = pickMin[S.pickMinQuality] or 0
+		local val = rank < 1 and 1 or math.clamp(rank, 1, 5)
+		local ok = pcall(function() DM:ChangeSetting("PickFilter", val) end)
+		say(ok and ("game filter = " .. val) or "set failed", ok and "success" or "warning")
+	end })
+
+	local gDisc = tab:create_group("Auto Discard", "left")
+	gDisc:create_toggle({ title = "Enable Auto Discard", default = S.discard, callback = function(v) S.discard = v end })
+	gDisc:create_dropdown({ title = "Reserve Bag Space", options = { "0", "1", "2", "3", "5" }, default = tostring(S.discardReserve), callback = function(v) S.discardReserve = tonumber(v) or S.discardReserve end })
+	local discLbl = gDisc:create_label({ title = "Discard summary", text = "-" })
+	R.discard = function()
+		local d = S.discardStat or {}
+		discLbl:set_text(string.format("discarded %d   last %s", tonumber(d.total) or 0, tostring(d.last or "-")))
+	end
+	gDisc:create_button({ title = "Discard Junk Now", button_text = "Discard", callback = function()
+		local n = S.discardItem(); R.discard()
+		say("discarded " .. n, n > 0 and "success" or "warning")
+	end })
+
+	local gSell = tab:create_group("Auto Sell", "right")
+	gSell:create_toggle({ title = "Enable Auto Sell Junk", default = S.autoSell, callback = function(v) S.autoSell = v end })
+	gSell:create_dropdown({ title = "Sell Rule", options = { "Sell", "Upgrade Only" }, default = S.sellMode, callback = function(v) S.sellMode = v end })
+	gSell:create_dropdown({ title = "Sell Up to Quality", options = { "Common", "Elite", "Epic", "Legend", "Myth" }, default = S.sellMaxQuality, callback = function(v) S.sellMaxQuality = v end })
+	gSell:create_dropdown({ title = "Never Sell Type", options = { "None", "Weapon", "Equip", "Boots", "Helmet", "Glove", "Cuirass" }, default = S.sellSkipType, callback = function(v) S.sellSkipType = v end })
+	gSell:create_toggle({ title = "Never Sell Stones", default = S.sellKeepStones, callback = function(v) S.sellKeepStones = v end })
+	local sellLbl = gSell:create_label({ title = "Sales summary", text = "-" })
+	R.sell = function()
+		local b = base("bag")
+		sellLbl:set_text(string.format("sold %d (+%s coin)\nbag %s   coin %s\nlast %s",
+			S.sell.sold, fmt(S.sell.coin), tostring(b and b.count or "?"), fmt(tonumber(base("coin")) or 0), tostring(S.sell.last or "-")))
+	end
+	gSell:create_button({ title = "Sell Junk Now", button_text = "Sell", callback = function()
+		local removed, left, targets, gain = sellJunkOnce(); R.sell()
+		say(string.format("sold %d/%d (+%s coin), bag %s", removed or 0, targets or 0, fmt(gain or 0), tostring(left)), (removed or 0) > 0 and "success" or "warning")
+	end })
+
+	local gNote = tab:create_group("Notes", "right")
+	gNote:create_label("Auto Pickup calls PickUp() on matching drops; Stones (Metal) always bypass quality filter.\nAuto Sell uses SellAllItem and never sells equipped gear, stones, potions, chests, or sell=false items.\nAuto Discard clears unsellable junk only when bag hits capacity.")
+end
+
+local function buildGearTab()
+	local tab = ui:create_tab("Gear", "file:shield", "MAIN")
+	local gEq = tab:create_group("Auto Equip", "left")
+	gEq:create_toggle({ title = "Enable Auto Equip Best Gear", default = S.autoEquip, callback = function(v) S.autoEquip = v end })
+	gEq:create_dropdown({ title = "Min Score Gain %", options = { "0", "5", "10", "20", "30" }, default = tostring(S.equipMinGain), callback = function(v) S.equipMinGain = tonumber(v) or S.equipMinGain end })
+	gEq:create_toggle({ title = "Keep Hand-Picked Gear", default = S.respectManual, callback = function(v) S.respectManual = v; if not v then S.releaseHolds() end end })
+	gEq:create_dropdown({ title = "Replace Hand-Picked At +%", options = { "never", "25", "50", "80", "120" }, default = (S.equipManualGain < 0) and "never" or tostring(S.equipManualGain), callback = function(v)
+		S.equipManualGain = (v == "never") and -1 or (tonumber(v) or S.equipManualGain)
+	end })
+	gEq:create_dropdown({ title = "Score Basis", options = { "Combat stats", "Game value" }, default = S.equipBasis, callback = function(v) S.equipBasis = v end })
+	local gearLbl = gEq:create_label({ title = "Equipped gear", text = "-" })
+	R.gear = function()
+		local eq, lines, ups, held = equippedSlots(), {}, {}, {}
+		for _, slot in ipairs(equipSlots) do
+			local it = eq[slot]
+			local cfg = it and itemConfig(it.id)
+			lines[#lines + 1] = string.format("%-7s %s", slot, it and (cfg and tostring(cfg.name) or tostring(it.id)) or "-")
+		end
+		for slot, cand in pairs(S.gear.best or {}) do
+			local cur = eq[slot]
+			local curScore = cur and equipScore(cur) or 0
+			if cand.score > curScore then ups[#ups + 1] = string.format("%s -> %s (%.0f>%.0f)", slot, tostring(cand.name), cand.score, curScore) end
+		end
+		for slot, uid in pairs(S.gear.hold or {}) do
+			if eq[slot] and eq[slot].uid == uid then held[#held + 1] = slot end
+		end
+		gearLbl:set_text(string.format("%s\nequipped %d   held %s\n%s\nlast %s",
+			table.concat(lines, "\n"), S.gear.equipped, #held > 0 and table.concat(held, ", ") or "-",
+			#ups > 0 and table.concat(ups, "\n") or "no upgrades in bag", tostring(S.gear.last or "-")))
+	end
+	gEq:create_button({ title = "Equip Best Now", button_text = "Equip", callback = function()
+		local n, summary = equipBestOnce(true); R.gear()
+		say(n > 0 and ("equipped " .. n .. ": " .. summary) or "already best gear")
+	end })
+	gEq:create_button({ title = "Preview Best (Console)", button_text = "Preview", callback = function()
+		local _, summary, preview = equipBestOnce(false); R.gear()
+		local lines = {}
+		for _, slot in ipairs(equipSlots) do
+			local p = preview[slot]
+			if p then
+				lines[#lines + 1] = (p.better and "* " or "  ") .. slot .. " | now: " .. (p.cur and statLine(p.cur, itemConfig(p.cur.id)) or "-") .. " | bag: " .. statLine(p.best.item, p.best.cfg)
+			end
+		end
+		say(#lines > 0 and ("gear preview\n" .. table.concat(lines, "\n")) or (summary ~= "" and summary or "no gear in bag"))
+	end })
+	gEq:create_button({ title = "Release Manual Picks", button_text = "Release", callback = function() S.releaseHolds(); R.gear(); say("manual gear picks released") end })
+
+	local gForge = tab:create_group("Auto Forge (Fort Stones)", "right")
+	gForge:create_toggle({ title = "Enable Auto Forge", default = S.reinforce, callback = function(v) S.reinforce = v end })
+	gForge:create_dropdown({ title = "Stop at Level (0 = none)", options = { "0", "5", "10", "15", "20", "30", "50" }, default = tostring(S.reinforceCap), callback = function(v) S.reinforceCap = tonumber(v) or S.reinforceCap end })
+	gForge:create_dropdown({ title = "Stones per Pass", options = { "1", "2", "3", "5", "8" }, default = tostring(S.reinforcePerTick), callback = function(v) S.reinforcePerTick = tonumber(v) or S.reinforcePerTick end })
+	gForge:create_dropdown({ title = "Which Slots", options = { "All", "main", "helmet", "cuirass", "glove", "boots", "accessory1" }, default = S.reinforceSlots, callback = function(v) S.reinforceSlots = v end })
+	local forgeLbl = gForge:create_label({ title = "Forge summary", text = "-" })
+	R.forge = function()
+		local f, eq, lv = S.forge or {}, equippedSlots(), {}
+		for _, slot in ipairs(equipSlots) do
+			if eq[slot] then lv[#lv + 1] = slot .. " " .. tostring(eq[slot].reinforce or 0) end
+		end
+		forgeLbl:set_text(string.format("stones spent %d\nrf  %s\nlast %s", tonumber(f.total) or 0, #lv > 0 and table.concat(lv, "  ") or "none", tostring(f.last or "-")))
+	end
+	gForge:create_button({ title = "Forge Now", button_text = "Forge", callback = function()
+		local n, last = S.reinforceOnce(); R.forge(); R.gear()
+		say(n > 0 and ("forged " .. n .. ": " .. tostring(last)) or tostring(last), n > 0 and "success" or "warning")
+	end })
+
+	local gFurn = tab:create_group("Auto Furnace (Merge Stones)", "right")
+	gFurn:create_toggle({ title = "Enable Auto Merge", default = S.furnace, callback = function(v) S.furnace = v end })
+	gFurn:create_toggle({ title = "Stone Recipes Only (Safe)", default = S.furnaceStonesOnly, callback = function(v) S.furnaceStonesOnly = v end })
+	gFurn:create_dropdown({ title = "Recipe (0 = Auto)", options = { "0", "1001", "1002", "1003", "1004", "1005", "1006" }, default = tostring(S.furnaceRecipe), callback = function(v) S.furnaceRecipe = tonumber(v) or 0 end })
+	gFurn:create_dropdown({ title = "Merges per Pass", options = { "1", "2", "3", "5", "10" }, default = tostring(S.furnacePerTick), callback = function(v) S.furnacePerTick = tonumber(v) or S.furnacePerTick end })
+	gFurn:create_dropdown({ title = "Keep Min Coin", options = { "0", "100", "1000", "10000", "100000" }, default = tostring(S.furnaceCoinFloor), callback = function(v) S.furnaceCoinFloor = tonumber(v) or S.furnaceCoinFloor end })
+	gFurn:create_dropdown({ title = "Stone Surplus Threshold", options = { "0", "5", "10", "20", "50" }, default = tostring(S.furnaceSurplus), callback = function(v) S.furnaceSurplus = tonumber(v) or S.furnaceSurplus end })
+	local furnLbl = gFurn:create_label({ title = "Merge summary", text = "-" })
+	R.furnace = function()
+		local f = S.furnaceStat or {}
+		furnLbl:set_text(string.format("merges %d   ok %d   coin -%s\nlast %s", tonumber(f.attempts) or 0, tonumber(f.wins) or 0, fmt(tonumber(f.coin) or 0), tostring(f.last or "-")))
+	end
+	gFurn:create_button({ title = "Preview Merge (Console)", button_text = "Preview", callback = function()
+		local list = S.furnaceRecipes(true)
+		if not list then say("no furnace data", "warning"); return end
+		local lines = {}
+		for _, r in ipairs(list) do
+			local stoneOnly = S.recipeStoneOnly and S.recipeStoneOnly(r)
+			local ok = S.furnaceAffordable(r, S.furnaceCoinFloor) and ((tonumber(S.furnaceRecipe) or 0) ~= 0 or S.surplusOk(r))
+			local cost, got = {}, {}
+			for id, amt in pairs(r.cost) do local cfg = itemConfig(tonumber(id)); cost[#cost + 1] = string.format("%dx %s", amt, cfg and tostring(cfg.name) or tostring(id)) end
+			if r.coin > 0 then cost[#cost + 1] = fmt(r.coin) .. " coin" end
+			for _, g in ipairs(r.get) do local cfg = itemConfig(tonumber(g.id)); got[#got + 1] = string.format("%dx %s", g.amount, cfg and tostring(cfg.name) or tostring(g.id)) end
+			lines[#lines + 1] = string.format("%s r%d: %s -> %s (%d%%)%s", (ok and stoneOnly) and "*" or " ", r.id, table.concat(cost, " + "), table.concat(got, " + "), r.p, stoneOnly and "" or " [non-stone]")
+		end
+		say("furnace " .. fmt(tonumber(base("coin")) or 0) .. " coin\n" .. table.concat(lines, "\n"))
+	end })
+	gFurn:create_button({ title = "Merge Now", button_text = "Merge", callback = function()
+		local n, last = S.furnaceOnce(); R.furnace()
+		say(n > 0 and ("merged " .. n .. ": " .. tostring(last)) or tostring(last), n > 0 and "success" or "warning")
+	end })
+end
+
+local function buildQuestTab()
+	local tab = ui:create_tab("Quest", "file:scroll", "MAIN")
+	local gQ = tab:create_group("Auto Quest", "left")
+	gQ:create_toggle({ title = "Enable Auto Quest", default = S.autoQuest, callback = function(v) S.autoQuest = v end })
+	gQ:create_dropdown({ title = "Max Active Tasks", options = { "1", "2", "3" }, default = tostring(S.maxActiveTasks), callback = function(v) S.maxActiveTasks = tonumber(v) or S.maxActiveTasks end })
+	local qLbl = gQ:create_label({ title = "Active quests", text = "-" })
+	R.quest = function()
+		local m, n = taskInfoMap(), 0
+		if m then for _ in pairs(m) do n += 1 end end
+		qLbl:set_text(string.format("active %d   max %d\nstate %s", n, S.maxActiveTasks, tostring(S.quest.state or "-")))
+	end
+	gQ:create_button({ title = "Claim Finished", button_text = "Claim", callback = function()
+		local n = claimFinished(); R.quest()
+		say(n .. " task reward claimed")
+	end })
+	gQ:create_button({ title = "Start Next Task", button_text = "Start", callback = function()
+		local g = startNext(); R.quest()
+		say(g and ("started " .. tostring(g)) or "no new task", g and "success" or "warning")
+	end })
+
+	local gWorld = tab:create_group("World Tasks", "left")
+	gWorld:create_button({ title = "Start & Track Next World Task", button_text = "Start", callback = function()
+		local ok, msg = S.startNextTask(); say(msg, ok and "success" or "warning")
+	end })
+	gWorld:create_label("Reads GetWorldTask, picks an inactive guid, then calls StartWorldTask + TrackTask.")
+
+	local gRew = tab:create_group("Rewards & Promo Codes", "right")
+	gRew:create_button({ title = "Claim All Rewards", button_text = "Claim", callback = function()
+		local n, sent, failed = S.claimAll()
+		say(string.format("rewards %d sent [%s] fail [%s]", n, sent or "", failed or ""), n > 0 and "success" or "warning")
+	end })
+	for _, kind in ipairs(rewardKinds) do
+		gRew:create_button({ title = "Claim " .. kind, button_text = "Claim", callback = function()
+			local ok, msg = S.claimReward(kind); say(msg, ok and "success" or "warning")
+		end })
+	end
+	gRew:create_textbox({ title = "Promo Code", placeholder = "enter code...", default = S.codeInput, callback = function(v)
+		if type(v) == "string" then S.codeInput = v end
+	end })
+	gRew:create_button({ title = "Redeem Code", button_text = "Redeem", callback = function()
+		local ok, msg = S.redeemCode(S.codeInput); say(msg, ok and "success" or "warning")
+	end })
+end
+
+local function buildCombatCharTabs()
+	local cTab = ui:create_tab("Combat", "file:combat", "PLAYER")
+	local gDmg = cTab:create_group("Damage Meter", "left")
+	local dmgLbl = gDmg:create_label({ title = "DPS & hits", text = "-" })
+	R.dmg = function()
+		local m, p = S.meter, getLP()
+		local hum = p and p.Character and p.Character:FindFirstChildOfClass("Humanoid")
+		dmgLbl:set_text(string.format("dps %s   hits %d   total %s\npeak %s   taken %s\nplayer hp %s / %s",
+			fmt0(m.dps), m.hits, fmt(m.dmg), fmt0(m.peak), fmt(m.taken),
+			hum and string.format("%.0f", hum.Health) or "-", hum and string.format("%.0f", hum.MaxHealth) or "-"))
+	end
+	gDmg:create_button({ title = "Reset Meter", button_text = "Reset", callback = function()
+		S.meter = { hits = 0, dmg = 0, taken = 0, dps = 0, peak = 0 }
+		Meter.window, Meter.lastHit = {}, 0
+		say("meter reset")
+	end })
+	local gCNote = cTab:create_group("How Damage Works", "right")
+	gCNote:create_label("Per-hit damage is server-side; raising cPlayer.atk or skill.atk locally has no effect.\n1 cast/frame sustains ~13 hits/s; larger per-packet batches are dropped.")
+
+	local chTab = ui:create_tab("Character", "file:player", "PLAYER")
+	local statRows = {
+		{ "exp", "exp" }, { "power", "power" }, { "agile", "agile" },
+		{ "wisdom", "wisdom" }, { "resetPoint", "reset" }, { "world", "world" }, { "team", "team" },
+	}
+	local gData = chTab:create_group("Player Data", "left")
+	local charLbl = gData:create_label({ title = "Character stats", text = "-" })
+	R.char = function()
+		local out = {}
+		for _, row in ipairs(statRows) do
+			local ok, v = pcall(function() return base(row[1]) end)
+			out[#out + 1] = row[2] .. "=" .. (ok and tostring(v) or "?")
+		end
+		local bag, chars = base("bag"), base("characterDic")
+		out[#out + 1] = "bag=" .. tostring(bag and bag.count or "?")
+		out[#out + 1] = "chars=" .. tostring(chars and chars.count or "?")
+		charLbl:set_text(table.concat(out, "   "))
+	end
+	gData:create_button({ title = "Refresh Stats", button_text = "Refresh", callback = R.char })
+
+	local gProg = chTab:create_group("Attributes & Talents", "left")
+	gProg:create_toggle({ title = "Auto Attributes", default = S.autoAttr, callback = function(v) S.autoAttr = v end })
+	gProg:create_dropdown({ title = "Point Split", options = { "All Power", "Power 2/3", "Power/Agile" }, default = S.attrSplit, callback = function(v) S.attrSplit = v end })
+	local attrLbl = gProg:create_label({ title = "Attribute points", text = "-" })
+	R.attr = function()
+		local lv, budget, spent = playerLevel(), attrBudget(), attrSpent()
+		attrLbl:set_text(string.format("lv %d   pts %d/%d   free %d\npow %d  agi %d  wis %d\nnext %s   exp/min %s",
+			lv, spent, budget, math.max(0, budget - spent),
+			tonumber(base("power")) or 0, tonumber(base("agile")) or 0, tonumber(base("wisdom")) or 0,
+			fmt(expToNext(tonumber(base("exp")) or 0)), fmt(S.rate.perMin or 0)))
+	end
+	gProg:create_button({ title = "Spend Attribute Points", button_text = "Spend", callback = function()
+		local n = S.spendAttributes(); R.attr()
+		say(n > 0 and (n .. " attribute points spent") or "nothing to spend")
+	end })
+	gProg:create_toggle({ title = "Auto Talent", default = S.autoTalent, callback = function(v) S.autoTalent = v end })
+	local talLbl = gProg:create_label({ title = "Talent status", text = "-" })
+	R.talent = function()
+		local DM, active, avail, locked = getDataMgr(), 0, 0, 0
+		if DM then
+			local ok, t = pcall(function() return DM:GetTalent() end)
+			if ok and type(t) == "table" then
+				for _, tree in ipairs({ "power", "agile", "wisdom" }) do
+					local tiers = t[tree]
+					if type(tiers) == "table" then
+						for lvl = 1, 5 do
+							local tier = tiers[lvl]
+							if type(tier) == "table" then
+								for _, e in pairs(tier) do
+									local st = type(e) == "table" and e[2] or 1
+									if st == 3 then active += 1 elseif st == 2 then avail += 1 else locked += 1 end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		talLbl:set_text(string.format("active %d   avail %d   locked %d\nlast %s", active, avail, locked, tostring(S.talentStat.last)))
+	end
+	gProg:create_button({ title = "Activate Talents", button_text = "Activate", callback = function()
+		local n = S.spendTalents(); R.talent()
+		say(n > 0 and (n .. " talents activated") or "no talent available")
+	end })
+
+	local gRepop = chTab:create_group("Quest Mob Repop", "right")
+	gRepop:create_toggle({ title = "Keep Quest Mobs Spawning", default = S.autoTaskRepop, callback = function(v) S.autoTaskRepop = v end })
+	gRepop:create_dropdown({ title = "Re-arm Interval (s)", options = { "10", "15", "20", "25", "30", "45", "60" }, default = tostring(S.taskRepopEvery), callback = function(v) local n = tonumber(v); if n then S.taskRepopEvery = math.floor(n) end end })
+	local repopLbl = gRepop:create_label({ title = "Repop status", text = "-" })
+	R.repop = function() repopLbl:set_text(string.format("repops %d   every %ds\nlast %s", S.taskStat.repops, S.taskRepopEvery, tostring(S.taskStat.last))) end
+	gRepop:create_button({ title = "Re-arm Task Now", button_text = "Re-arm", callback = function()
+		local ok = S.repopTask(); R.repop()
+		say(ok and "task re-armed" or "no task to re-arm", ok and "success" or "warning")
+	end })
+
+	local gTitle = chTab:create_group("Titles", "right")
+	gTitle:create_toggle({ title = "Auto Best Title", default = S.autoTitle, callback = function(v) S.autoTitle = v end })
+	gTitle:create_dropdown({ title = "Title Priority", options = { "Damage", "Luck", "All" }, default = S.titleGoal, callback = function(v) S.titleGoal = v end })
+	local titleLbl = gTitle:create_label({ title = "Equipped title", text = "-" })
+	R.title = function() titleLbl:set_text(string.format("equipped #%s   goal %s\n%s", tostring(base("title") or "-"), tostring(S.titleGoal), tostring(S.titleStat.last or "-"))) end
+	gTitle:create_button({ title = "Equip Best Title Now", button_text = "Equip", callback = function()
+		local best, n, msg = S.bestTitle(true); R.title()
+		say(best and (msg .. " (" .. n .. " owned)") or msg, best and "success" or "warning")
+	end })
+	gTitle:create_button({ title = "Print Owned Titles", button_text = "Print", callback = function()
+		local _, n, _, rows = S.bestTitle(false)
+		for _, r in ipairs(rows or {}) do print(string.format("[nsmw/cursed] title #%d %s  score=%s (%s)", r.id, r.name, tostring(r.score), r.desc)) end
+		R.title(); say(tostring(n) .. " owned titles (see console)")
+	end })
+end
+
+local function buildBagInfoSettingsTabs()
+	local bTab = ui:create_tab("Bag & Mail", "file:mail", "PLAYER")
+	local gMail = bTab:create_group("Mailbox", "left")
+	gMail:create_toggle({ title = "Enable Auto-Claim Mail", default = S.autoMail, callback = function(v) S.autoMail = v end })
+	local mailLbl = gMail:create_label({ title = "Mail summary", text = "-" })
+	R.mail = function() local m = S.mail or {}; mailLbl:set_text(string.format("claimed %d   last %s", tonumber(m.claimed) or 0, tostring(m.last or "-"))) end
+	gMail:create_button({ title = "Claim Mail Now", button_text = "Claim", callback = function()
+		local sent, _, _, last = S.claimMail(); R.mail()
+		say(last, (sent or 0) > 0 and "success" or "info")
+	end })
+
+	local gUse = bTab:create_group("Item Use", "right")
+	gUse:create_toggle({ title = "Enable Auto-Use Item", default = S.autoUse, callback = function(v) S.autoUse = v end })
+	gUse:create_toggle({ title = "Use Chest", default = S.useChest, callback = function(v) S.useChest = v end })
+	gUse:create_toggle({ title = "Use Potion", default = S.usePotion, callback = function(v) S.usePotion = v end })
+	gUse:create_dropdown({ title = "Max Use per Tick", options = { "1", "2", "3", "5", "8", "10" }, default = tostring(S.useMaxPerTick), callback = function(v) S.useMaxPerTick = tonumber(v) or S.useMaxPerTick end })
+	local useLbl = gUse:create_label({ title = "Items used", text = "-" })
+	R.use = function() local u = S.use or {}; useLbl:set_text(string.format("used %d   last %s", tonumber(u.total) or 0, tostring(u.last or "-"))) end
+	gUse:create_button({ title = "Use Now", button_text = "Use", callback = function() local n = S.useItemsOnce(); R.use(); say("used " .. n .. " item(s)") end })
+
+	local iTab = ui:create_tab("Info & Data", "file:info", "SYSTEM")
+	local gInfo = iTab:create_group("Live Status", "left")
+	local infoLbl = gInfo:create_label({ title = "Server & player", text = "-" })
+	local chainLbl = gInfo:create_label({ title = "Quest chain", text = "-" })
+	R.info = function()
+		local me, ent, mobs = getCP(), workspace:FindFirstChild("Entity"), 0
+		if ent then for _, m in ipairs(ent:GetChildren()) do if buildTarget(m) then mobs += 1 end end end
+		infoLbl:set_text(string.format("place %d   players %d   mobs %d\ncPlayer %s   skill101 %s\ntarget %s   minQ %s\nworld %s   team %s   exp %s",
+			game.PlaceId, #Players:GetPlayers(), mobs, me and "ok" or "nil",
+			(me and me.skillList and me.skillList[101] and me.skillList[101].skill) and "ok" or "nil",
+			S.targetMode, S.minQuality, tostring(base("world")), tostring(base("team")), tostring(base("exp"))))
+		local step = S.questType
+		local kind = step == 1001 and "kill (farm)" or step == 1002 and "talk (auto)" or step == 1003 and "enter map" or "?"
+		chainLbl:set_text(string.format("quest %s   type %s (%s)\nchain %s   map %s",
+			tostring(S.questId or "-"), tostring(step or "-"), kind, tostring(S.quest.state or "-"), tostring(S.mapId)))
+	end
+	gInfo:create_button({ title = "Re-hook cPlayer & Managers", button_text = "Re-hook", callback = function()
+		CPmod, mgrCache, DataMgrCached, Farm.hookedMe = nil, {}, nil, nil
+		say("re-hooked " .. tostring(getCP() and "ok" or "nil"))
+	end })
+
+	local gData = iTab:create_group("Config & Managers", "right")
+	local selectedCfg = "WorldData"
+	gData:create_dropdown({ title = "Config Module", options = configList, default = selectedCfg, callback = function(v) selectedCfg = v end })
+	local cfgLbl = gData:create_label({ title = "Module summary", text = "Pick a module and press Count." })
+	gData:create_button({ title = "Count Entries", button_text = "Count", callback = function()
+		local n = countConfig(selectedCfg)
+		local msg = selectedCfg .. " = " .. tostring(n or "missing")
+		cfgLbl:set_text(msg); say(msg)
+	end })
+	local taskLbl = gData:create_label({ title = "Task IDs", text = "-" })
+	gData:create_button({ title = "Dump Task IDs", button_text = "Dump", callback = function() local ids = taskIds(); taskLbl:set_text(ids); say(ids) end })
+	gData:create_button({ title = "Check Managers", button_text = "Check", callback = function()
+		local out = {}
+		for _, name in ipairs({ "DataMgr", "GameMgr", "NetMgr", "EventMgr", "InputMgr" }) do
+			out[#out + 1] = name .. "=" .. (getManager(name) and "ok" or "nil")
+		end
+		say(table.concat(out, "  "))
+	end })
+
+	local controls = ui:create_settings({
+		version = "v2",
+		description = "Farm, Loot, Gear, Quest, Combat & Progression.",
+		notes = "Per-hit damage is server-side; no trade or account-state mutations.",
+		reset_hud = function() if hudFrame then hudFrame.Position = UDim2.new(0, 16, 0, 80) end end,
+	})
+	hudToggles[#hudToggles + 1] = controls:create_toggle({ title = "Show Mini HUD", default = S.hudVisible, callback = setHudVisible })
+end
+
+buildFarmTab()
+buildLootTab()
+buildGearTab()
+buildQuestTab()
+buildCombatCharTabs()
+buildBagInfoSettingsTabs()
+
+for _, fn in pairs(R) do pcall(fn) end
+
+local function updateHudText()
+	if not hudBodyLbl or not S.hudVisible then return end
+	local t, p = Farm.target, getLP()
+	local hum = p and p.Character and p.Character:FindFirstChildOfClass("Humanoid")
+	local lv, expNow = playerLevel(), tonumber(base("exp")) or 0
+	local need, perMin = expToNext(expNow), tonumber(S.rate.perMin) or 0
+	local eta = "-"
+	if need > 0 and perMin > 1000 then
+		local mins = need / perMin
+		eta = mins < 60 and string.format("%.0fm", mins) or mins < 6000 and string.format("%.1fh", mins / 60) or string.format("%.1fd", mins / 1440)
+	end
+	local text = table.concat({
+		(S.farmOn and "FARM ON" or "FARM off") .. (S.panic and "   PANIC" or ""),
+		"target " .. (t and (t.model.Name .. string.format("  %.0f/%.0f", t.hum.Health, t.hum.MaxHealth)) or "-"),
+		"dps " .. fmt0(S.meter.dps) .. "   hits " .. tostring(S.meter.hits),
+		"hp " .. (hum and string.format("%.0f/%.0f", hum.Health, hum.MaxHealth) or "-") .. "   world " .. tostring(base("world")),
+		string.format("lv %d   exp/min %s", lv, fmt(perMin)),
+		string.format("next %s (%s)   pts %d", fmt(need), eta, math.max(0, attrBudget() - attrSpent())),
+	}, "\n")
+	if text ~= S.hudLast then S.hudLast = text; hudBodyLbl.Text = text end
+end
+
+task.spawn(function()
+	local lastFast, lastSlow, lastRate = 0, 0, 0
+	while S.gen == myGen do
+		task.wait(0.25)
+		if S.gen ~= myGen then break end
+		local now = os.clock()
+		if now - lastRate >= 3 then lastRate = now; pcall(sampleRate) end
+		if S.hudVisible then pcall(updateHudText) end
+		if now - lastFast >= 0.5 then
+			lastFast = now
+			pcall(R.farmLive); pcall(R.dmg); pcall(R.info)
+		end
+		if now - lastSlow >= 1.2 then
+			lastSlow = now
+			for _, k in ipairs({ "flee", "raid", "loot", "sell", "discard", "gear", "forge", "furnace", "quest", "mail", "use", "attr", "talent", "repop", "title" }) do
+				pcall(R[k])
+			end
+			if S.refreshMap then pcall(S.refreshMap) end
+		end
+	end
+end)
+
+task.spawn(function()
+	local clocks = {}
+	local function due(key, sec)
+		local now = os.clock()
+		if now - (clocks[key] or 0) < sec then return false end
+		clocks[key] = now
+		return true
+	end
+	while S.gen == myGen do
+		task.wait(1)
+		if S.gen ~= myGen then break end
+		if S.autoQuest and due("quest", 2) then
+			local claimed, active, started, step = 0, 0, nil, nil
+			pcall(function() claimed = claimFinished() end)
+			local m = taskInfoMap()
+			if m then for _ in pairs(m) do active += 1 end end
+			if active < S.maxActiveTasks then pcall(function() started = startNext() end) end
+			if S.questChain then pcall(function() step = S.questChain() end) end
+			S.quest.state = string.format("active %d  claimed %d  %s", active, claimed, tostring(step or started or "-"))
+		end
+		if S.autoSell and due("sell", 3) then pcall(sellJunkOnce) end
+		if S.discard and due("discard", 4) then pcall(S.bagGuard) end
+		if S.autoUse and due("use", 4) then pcall(S.useItemsOnce) end
+		if S.reinforce and due("forge", 4) then pcall(S.reinforceOnce) end
+		if S.autoEquip and due("equip", 5) then pcall(function() equipBestOnce(true) end) end
+		if S.furnace and due("furnace", 6) then pcall(S.furnaceOnce) end
+		if S.autoMail and due("mail", 6) and #S.mailKeys() > 0 then pcall(S.claimMail) end
+		if S.autoAttr and due("attr", 8) then pcall(S.spendAttributes) end
+		if S.autoTaskRepop and S.farmOn and due("repop", math.max(10, S.taskRepopEvery)) then pcall(S.repopTask) end
+		if S.autoTalent and due("talent", 20) then pcall(S.spendTalents) end
+		if S.autoTitle and due("title", 30) then pcall(function() S.bestTitle(true) end) end
+	end
+end)
 
 local function bodyWatch()
-    local w = tonumber(base("world"))
-    if not w or w == 1000 then return end
-    local lp = getLP()
-    local ch = lp and lp.Character
-    local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-    local alive = hum and hum.Health > 0
-    if alive then
-        Boot.bodyTry = 0
-    else
-        local now = os.clock()
-        if now - (Boot.bodyAt or 0) >= 8 then
-            Boot.bodyAt = now
-            Boot.bodyTry = (Boot.bodyTry or 0) + 1
-            local GM = getManager("GameMgr")
-            if GM and (ch == nil or Boot.bodyTry >= 2) then
-                pcall(function() GM:PlayerRespawn({}) end)
-                say(string.format("body missing on map %d — respawning", w), "warning")
-                Boot.bodyTry = 0
-            end
-        end
-    end
-
-    local me = getCP()
-    if not me then return end
-    local hasAtk = me.skillList and me.skillList[101] ~= nil
-    if hasAtk then
-        Boot.repairAt = 0
-        Boot.repairFails = 0
-        return
-    end
-    local now2 = os.clock()
-    if now2 - (Boot.repairAt or 0) < 10 then return end
-    Boot.repairAt = now2
-    local okEv = pcall(function() me:TrigerEvent("FinishLoad") end)
-    local okEq = pcall(function() me:EquipItem("main") end)
-    if okEv or okEq then
-        say(string.format("map %d: attack skill unbound — rebuilt bag/equip", w), "warning")
-    end
-
-    Boot.repairFails = (Boot.repairFails or 0) + 1
-    if Boot.repairFails >= 3 then
-        Boot.repairFails = 0
-
-        local back = tonumber(Boot.lastGoodMap) or 1002
-        if w ~= back then
-            S.mapId = back
-            say(string.format("map %d cannot bind attack — falling back to %d", w, back), "warning")
-            pcall(function() S.requestMap(back) end)
-        end
-    end
+	local w = tonumber(base("world"))
+	if not w or w == 1000 then return end
+	local lp = getLP()
+	local ch = lp and lp.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if hum and hum.Health > 0 then
+		Boot.bodyTry = 0
+	else
+		local now = os.clock()
+		if now - (Boot.bodyAt or 0) >= 8 then
+			Boot.bodyAt, Boot.bodyTry = now, (Boot.bodyTry or 0) + 1
+			local GM = getManager("GameMgr")
+			if GM and (ch == nil or Boot.bodyTry >= 2) then
+				pcall(function() GM:PlayerRespawn({}) end)
+				say(string.format("body missing on map %d — respawning", w), "warning")
+				Boot.bodyTry = 0
+			end
+		end
+	end
+	local me = getCP()
+	if not me then return end
+	if me.skillList and me.skillList[101] ~= nil then
+		Boot.repairAt, Boot.repairFails = 0, 0
+		return
+	end
+	local now2 = os.clock()
+	if now2 - (Boot.repairAt or 0) < 10 then return end
+	Boot.repairAt = now2
+	local okEv = pcall(function() me:TrigerEvent("FinishLoad") end)
+	local okEq = pcall(function() me:EquipItem("main") end)
+	if okEv or okEq then say(string.format("map %d: attack skill unbound — rebuilt bag/equip", w), "warning") end
+	Boot.repairFails = (Boot.repairFails or 0) + 1
+	if Boot.repairFails >= 3 then
+		Boot.repairFails = 0
+		local back = tonumber(Boot.lastGoodMap) or 1002
+		if w ~= back then
+			S.mapId = back
+			say(string.format("map %d cannot bind attack — falling back to %d", w, back), "warning")
+			pcall(function() S.requestMap(back) end)
+		end
+	end
 end
 
 S.farmConn = RunService.Heartbeat:Connect(function()
-    if S.gen ~= MYGEN then return end
-    pcall(ensureMeterHooks)
-    pcall(farmTick)
-    pcall(decayMeter)
-    if S.autoFleeTick then pcall(S.autoFleeTick) end
-    if S.farmOn then
-        local now = os.clock()
-        if now - Boot.lastTry > 2 then
-            Boot.lastTry = now
-            pcall(autoMapTick)
-            if not getCP() then pcall(buildClientPlayer) end
-        end
-        pcall(bodyWatch)
-    end
+	if S.gen ~= myGen then return end
+	pcall(ensureMeterHooks)
+	pcall(farmTick)
+	pcall(decayMeter)
+	if S.autoFleeTick then pcall(S.autoFleeTick) end
+	if S.farmOn then
+		local now = os.clock()
+		if now - Boot.lastTry > 2 then
+			Boot.lastTry = now
+			pcall(autoMapTick)
+			if not getCP() then pcall(buildClientPlayer) end
+		end
+		pcall(bodyWatch)
+	end
 end)
 
-S.windowVisible = true
-S.setWindowVisible(true)
+say(string.format("online — farm %s | target %s | %d casts / %dms", S.farmOn and "on" or "off", S.targetMode, S.castsPerTick, S.burstEvery))
 
-say(string.format("online — farm %s | target %s | %d casts / %dms",
-    S.farmOn and "on" or "off", S.targetMode, S.castsPerTick, S.burstEvery))
-
-return "NSMW CURSED READY"
+return { version = "cursed-v2", unload = S.unload }

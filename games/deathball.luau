@@ -1,222 +1,162 @@
--- NSMW · Death Ball
+-- NSMW | Death Ball
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ReplicatedFirst = game:GetService("ReplicatedFirst")
 local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
+
 local lp = Players.LocalPlayer
-local G = getgenv()
+local env = getgenv()
+local headless = env.DBAP_HEADLESS == true
+local cfgFile = "nsmw_deathball.luau"
 
-local HEADLESS = G.DBAP_HEADLESS == true
-
-local DEFAULTS = {
-    enabled = true,
-    pressMode = "Predictive",
-    inputPath = "Input",
-    targetOnly = false,
-    triggerDistance = 12,
-    triggerTime = 0.05,
-    minClosing = 8,
-    emergencyDist = 6,
-    maxDistance = 120,
-    cooldownOverrideMs = 0,
-    jitter = 0.006,
-    minReactionMs = 0,
-    skipChance = 0.0,
-    logSize = 200,
+local defaults = {
+    enabled = true, pressMode = "Predictive", inputPath = "Input", targetOnly = false,
+    triggerDistance = 12, triggerTime = 0.05, minClosing = 8, emergencyDist = 6,
+    maxDistance = 120, cooldownOverrideMs = 0, jitter = 0.006, minReactionMs = 0,
+    skipChance = 0.0, logSize = 200,
 }
-
-local CFG_FILE = "nsmw_deathball.luau"
 
 local function loadConfigFile()
     if type(readfile) ~= "function" or type(loadstring) ~= "function" then return nil end
-    local ok, src = pcall(readfile, CFG_FILE)
+    local ok, src = pcall(readfile, cfgFile)
     if not ok or type(src) ~= "string" or src == "" then return nil end
     local fn = loadstring(src)
     if not fn then return nil end
-    local ok2, t = pcall(fn)
-    if ok2 and type(t) == "table" then return t end
-    return nil
+    local ok2, tbl = pcall(fn)
+    return (ok2 and type(tbl) == "table") and tbl or nil
 end
 
-local C = G.DBAP_CFG
-if type(C) ~= "table" then
-    C = {}
-    G.DBAP_CFG = C
+local cfg = env.DBAP_CFG
+if type(cfg) ~= "table" then
+    cfg = {}
+    env.DBAP_CFG = cfg
     local saved = loadConfigFile()
     if saved then
         for k, v in pairs(saved) do
-            if DEFAULTS[k] ~= nil and type(v) == type(DEFAULTS[k]) then
-                C[k] = v
-            end
+            if defaults[k] ~= nil and type(v) == type(defaults[k]) then cfg[k] = v end
         end
     end
 end
-for k, v in pairs(DEFAULTS) do
-    if C[k] == nil then C[k] = v end
-end
+for k, v in pairs(defaults) do if cfg[k] == nil then cfg[k] = v end end
 
 local function saveConfigFile()
     if type(writefile) ~= "function" then return false, "writefile unavailable" end
-    local lines = { "return {" }
-    local keys = {}
-    for k in pairs(DEFAULTS) do keys[#keys + 1] = k end
+    local lines, keys = { "return {" }, {}
+    for k in pairs(defaults) do keys[#keys + 1] = k end
     table.sort(keys)
     for _, k in ipairs(keys) do
-        local v = C[k]
-        if type(v) == "boolean" then
-            lines[#lines + 1] = string.format("  %s = %s,", k, v and "true" or "false")
-        elseif type(v) == "number" then
-            lines[#lines + 1] = string.format("  %s = %s,", k, tostring(v))
-        elseif type(v) == "string" then
-            lines[#lines + 1] = string.format("  %s = %q,", k, v)
-        end
+        local v, t = cfg[k], type(cfg[k])
+        if t == "boolean" then lines[#lines + 1] = string.format("  %s = %s,", k, v and "true" or "false")
+        elseif t == "number" then lines[#lines + 1] = string.format("  %s = %s,", k, tostring(v))
+        elseif t == "string" then lines[#lines + 1] = string.format("  %s = %q,", k, v) end
     end
     lines[#lines + 1] = "}"
-    local ok, err = pcall(writefile, CFG_FILE, table.concat(lines, "\n") .. "\n")
+    local ok, err = pcall(writefile, cfgFile, table.concat(lines, "\n") .. "\n")
     return ok, ok and "config saved" or tostring(err)
 end
 
 local function resetConfigDefaults()
-    for k, v in pairs(DEFAULTS) do C[k] = v end
-    if type(delfile) == "function" then pcall(delfile, CFG_FILE) end
+    for k, v in pairs(defaults) do cfg[k] = v end
+    if type(delfile) == "function" then pcall(delfile, cfgFile) end
     return true, "defaults restored"
 end
 
-local ST = {
+local st = {
     press = 0, deflect = 0, fail = 0, rejected = 0,
     ping = 0, cooldown = 0, balls = 0,
     dist = 0, closing = 0, ttr = 0, targeted = false,
     state = "idle", last = "-",
 }
 
-local LOG = G.DBAP_LOG or {}
-G.DBAP_LOG = LOG
-local function L(s)
-    LOG[#LOG + 1] = string.format("%.2f %s", os.clock() % 10000, s)
-    local cap = math.clamp(math.floor(C.logSize or 200), 20, 500)
-    while #LOG > cap do table.remove(LOG, 1) end
-    ST.last = s
+local log = env.DBAP_LOG or {}
+env.DBAP_LOG = log
+local function logLine(s)
+    log[#log + 1] = string.format("%.2f %s", os.clock() % 10000, s)
+    local cap = math.clamp(math.floor(cfg.logSize or 200), 20, 500)
+    while #log > cap do table.remove(log, 1) end
+    st.last = s
 end
-local function clearLog()
-    table.clear(LOG)
-    ST.last = "-"
-end
+local function clearLog() table.clear(log); st.last = "-" end
 
-local CONNS = {}
-local function track(conn)
-    if conn then CONNS[#CONNS + 1] = conn end
-    return conn
-end
+local conns = {}
+local function track(c) if c then conns[#conns + 1] = c end; return c end
 
-local OLD = G.DBAP
-if OLD and type(OLD.unload) == "function" then pcall(OLD.unload) end
-if G.DBAP_CONN then
-    pcall(function() G.DBAP_CONN:Disconnect() end)
-    G.DBAP_CONN = nil
-end
+local old = env.DBAP
+if old and type(old.unload) == "function" then pcall(old.unload) end
+if env.DBAP_CONN then pcall(function() env.DBAP_CONN:Disconnect() end); env.DBAP_CONN = nil end
 
-local Inputs, Actions, RoundSettings
+local inputsMod, actionsMod, roundSettingsMod
 local function getInputSignal()
-    if not Inputs then pcall(function() Inputs = require(ReplicatedFirst.Core.Inputs) end) end
-    local reg = Inputs and Inputs.Deflect
+    if not inputsMod then pcall(function() inputsMod = require(ReplicatedFirst.Core.Inputs) end) end
+    local reg = inputsMod and inputsMod.Deflect
     local inp = reg and reg.Input
     return inp and inp.Pressed
 end
 local function getActions()
-    if not Actions then pcall(function() Actions = require(ReplicatedStorage.Actions) end) end
-    return Actions
+    if not actionsMod then pcall(function() actionsMod = require(ReplicatedStorage.Actions) end) end
+    return actionsMod
 end
-local function getRoundSettings()
-    if not RoundSettings then pcall(function() RoundSettings = require(ReplicatedStorage.RoundSettings) end) end
-    return RoundSettings
+local function readRoundSetting(key, fallback)
+    if not roundSettingsMod then pcall(function() roundSettingsMod = require(ReplicatedStorage.RoundSettings) end) end
+    local ok, v = pcall(function() return roundSettingsMod[key]:Get() end)
+    return (ok and type(v) == "number" and v > 0) and v or fallback
 end
 local function gameCooldown()
-    if C.cooldownOverrideMs and C.cooldownOverrideMs > 0 then
-        return C.cooldownOverrideMs / 1000
-    end
-    local rs = getRoundSettings()
-    local ok, v = pcall(function() return rs.BallDeflectCooldown:Get() end)
-    if ok and type(v) == "number" and v > 0 then return v end
-    return 1.3
+    if cfg.cooldownOverrideMs and cfg.cooldownOverrideMs > 0 then return cfg.cooldownOverrideMs / 1000 end
+    return readRoundSetting("BallDeflectCooldown", 1.3)
 end
-local function gameBlockTime()
-    local rs = getRoundSettings()
-    local ok, v = pcall(function() return rs.BallDeflectBlockTime:Get() end)
-    if ok and type(v) == "number" and v > 0 then return v end
-    return 0.7
-end
+local function gameBlockTime() return readRoundSetting("BallDeflectBlockTime", 0.7) end
 
 local function fireInput()
     local sig = getInputSignal()
-    if sig and type(sig.Fire) == "function" then
-        local ok = pcall(function() sig:Fire() end)
-        if ok then return true, "Input" end
-    end
+    if sig and type(sig.Fire) == "function" and pcall(function() sig:Fire() end) then return true, "Input" end
     return false, "no input"
 end
 local function fireAction()
     local acts = getActions()
     local act = acts and acts.USE_DEFLECT
-    if act and type(act.Fire) == "function" then
-        local ok = pcall(function() act:Fire(1, 2, 3, 4) end)
-        if ok then return true, "Action" end
-    end
+    if act and type(act.Fire) == "function" and pcall(function() act:Fire(1, 2, 3, 4) end) then return true, "Action" end
     return false, "no action"
 end
 local function firePress()
-    if C.inputPath == "Action" then
-        local ok, how = fireAction()
-        if ok then return ok, how end
-        return fireInput()
-    end
-    local ok, how = fireInput()
+    local first, second = cfg.inputPath == "Action" and fireAction or fireInput, cfg.inputPath == "Action" and fireInput or fireAction
+    local ok, how = first()
     if ok then return ok, how end
-    return fireAction()
+    return second()
 end
 
-local pendingPress = nil
-local localLockedUntil = 0
-local lastAttemptAt = 0
-local acceptedAt = 0
-local lastFrame = 0
-local pingMs = 0
-local latency = 0.036
-local pingSamples = {}
+local pendingPress, localLockedUntil, lastAttemptAt, acceptedAt, lastFrame = nil, 0, 0, 0, 0
+local pingMs, latency, pingSamples = 0, 0.036, {}
+local balls = {}
+local function resetBall(b) b.approaching, b.skipped, b.scheduledAt = false, false, nil end
 
 local function onReady(now)
     acceptedAt = now
     localLockedUntil = math.max(localLockedUntil, now + gameCooldown())
     if pendingPress and not pendingPress.accepted then
-        pendingPress.accepted = true
-        pendingPress.acceptedAt = now
-        ST.last = "swing accepted"
-        L("READY accepted")
+        pendingPress.accepted, pendingPress.acceptedAt = true, now
+        st.last = "swing accepted"
+        logLine("READY accepted")
     elseif not pendingPress then
-        L("READY external")
+        logLine("READY external")
     end
 end
 
 local function onResult(flag, now)
-    local success = not flag
-    if success then
-        ST.deflect = ST.deflect + 1
+    if not flag then
+        st.deflect += 1
         localLockedUntil = now + 0.10
         local dt = pendingPress and (now - pendingPress.at) or 0
-        ST.last = string.format("deflect ok %.0fms", dt * 1000)
-        L(string.format("RESULT ok dt=%.0fms", dt * 1000))
-        for _, b in pairs(G.__DBAP_BALLS or {}) do
-            b.approaching = false
-            b.skipped = false
-            b.scheduledAt = nil
-        end
+        st.last = string.format("deflect ok %.0fms", dt * 1000)
+        logLine(string.format("RESULT ok dt=%.0fms", dt * 1000))
+        for _, b in pairs(balls) do resetBall(b) end
     else
-        ST.fail = ST.fail + 1
-        local cd = gameCooldown()
+        st.fail += 1
         local base = acceptedAt > 0 and acceptedAt or now
-        localLockedUntil = math.max(localLockedUntil, base + cd + 0.02)
-        ST.last = "deflect fail"
-        L(string.format("RESULT fail lock=%.2fs", math.max(0, localLockedUntil - now)))
+        localLockedUntil = math.max(localLockedUntil, base + gameCooldown() + 0.02)
+        st.last = "deflect fail"
+        logLine(string.format("RESULT fail lock=%.2fs", math.max(0, localLockedUntil - now)))
     end
     pendingPress = nil
 end
@@ -224,39 +164,26 @@ end
 local function manualPress()
     local now = os.clock()
     if pendingPress then return false, "busy" end
-    pendingPress = { at = now, accepted = false }
-    lastAttemptAt = now
+    pendingPress, lastAttemptAt = { at = now, accepted = false }, now
     local ok, how = firePress()
     if not ok then
-        pendingPress = nil
-        localLockedUntil = now + 0.1
-        ST.last = "press failed: " .. tostring(how)
+        pendingPress, localLockedUntil = nil, now + 0.1
+        st.last = "press failed: " .. tostring(how)
         return false, how
     end
-    ST.press = ST.press + 1
-    ST.last = "manual press " .. how
-    L(ST.last)
+    st.press += 1
+    st.last = "manual press " .. how
+    logLine(st.last)
     return true, how
 end
 
 do
     local acts = getActions()
     if acts then
-        if acts.DEFLECT_READY then
-            pcall(function()
-                track(acts.DEFLECT_READY:Connect(function() onReady(os.clock()) end))
-            end)
-        end
-        if acts.DEFLECT_RESULT then
-            pcall(function()
-                track(acts.DEFLECT_RESULT:Connect(function(flag) onResult(flag, os.clock()) end))
-            end)
-        end
+        if acts.DEFLECT_READY then pcall(function() track(acts.DEFLECT_READY:Connect(function() onReady(os.clock()) end)) end) end
+        if acts.DEFLECT_RESULT then pcall(function() track(acts.DEFLECT_RESULT:Connect(function(flag) onResult(flag, os.clock()) end)) end) end
     end
 end
-
-local balls = {}
-G.__DBAP_BALLS = balls
 
 local function isBallPart(inst)
     return inst:IsA("BasePart")
@@ -267,22 +194,13 @@ end
 local function addBall(inst)
     if balls[inst] then return end
     balls[inst] = {
-        pos = inst.Position,
-        vel = Vector3.zero,
-        approaching = false,
-        skipped = false,
-        scheduledAt = nil,
+        pos = inst.Position, vel = Vector3.zero, highlight = inst:FindFirstChildOfClass("Highlight"),
+        approaching = false, skipped = false, scheduledAt = nil,
     }
 end
-for _, inst in ipairs(workspace:GetChildren()) do
-    if isBallPart(inst) then addBall(inst) end
-end
-track(workspace.ChildAdded:Connect(function(inst)
-    if isBallPart(inst) then addBall(inst) end
-end))
-track(workspace.ChildRemoved:Connect(function(inst)
-    balls[inst] = nil
-end))
+for _, inst in ipairs(workspace:GetChildren()) do if isBallPart(inst) then addBall(inst) end end
+track(workspace.ChildAdded:Connect(function(inst) if isBallPart(inst) then addBall(inst) end end))
+track(workspace.ChildRemoved:Connect(function(inst) balls[inst] = nil end))
 
 local function root()
     local ch = lp.Character
@@ -290,30 +208,21 @@ local function root()
     local hrp = ch:FindFirstChild("HumanoidRootPart")
     if not hrp then return nil end
     local hum = ch:FindFirstChildOfClass("Humanoid")
-    if hum and hum.Health <= 0 then return nil end
-    return hrp
-end
-
-local function ballTargeted(inst)
-    local hl = inst:FindFirstChildOfClass("Highlight")
-    if not hl then return false end
-    return hl.FillTransparency <= 0.25
+    return (not hum or hum.Health > 0) and hrp or nil
 end
 
 local function updatePing(now)
-    if now - (ST._pingAt or 0) < 0.5 then return end
-    ST._pingAt = now
-    local ok, p = pcall(function()
-        return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
-    end)
+    if now - (st._pingAt or 0) < 0.5 then return end
+    st._pingAt = now
+    local ok, p = pcall(function() return Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
     if ok and type(p) == "number" and p > 0 then
         pingSamples[#pingSamples + 1] = p
         if #pingSamples > 10 then table.remove(pingSamples, 1) end
-        local s = table.clone(pingSamples)
-        table.sort(s)
-        pingMs = s[math.clamp(math.ceil(#s * 0.75), 1, #s)] or p
+        local sorted = table.clone(pingSamples)
+        table.sort(sorted)
+        pingMs = sorted[math.clamp(math.ceil(#sorted * 0.75), 1, #sorted)] or p
     end
-    ST.ping = pingMs
+    st.ping = pingMs
     latency = math.clamp(pingMs * 0.001, 0.012, 0.40)
 end
 
@@ -325,45 +234,36 @@ local function onFrame()
 
     if pendingPress and not pendingPress.accepted and now - pendingPress.at > 0.2 then
         pendingPress = nil
-        ST.rejected = ST.rejected + 1
-        if acceptedAt > 0 and now < acceptedAt + gameCooldown() then
-            localLockedUntil = math.max(localLockedUntil, acceptedAt + gameCooldown() + 0.02)
-        else
-            localLockedUntil = math.max(localLockedUntil, now + 0.1)
-        end
-        ST.last = "press rejected"
-        L("REJECTED (sword busy)")
+        st.rejected += 1
+        local cd = gameCooldown()
+        localLockedUntil = (acceptedAt > 0 and now < acceptedAt + cd)
+            and math.max(localLockedUntil, acceptedAt + cd + 0.02)
+            or math.max(localLockedUntil, now + 0.1)
+        st.last = "press rejected"
+        logLine("REJECTED (sword busy)")
     end
-    if pendingPress and pendingPress.accepted
-        and (now >= localLockedUntil + 0.05
-            or now - pendingPress.acceptedAt > gameCooldown() + gameBlockTime() + 0.5) then
+    if pendingPress and pendingPress.accepted and (now >= localLockedUntil + 0.05 or now - pendingPress.acceptedAt > gameCooldown() + gameBlockTime() + 0.5) then
         pendingPress = nil
     end
 
     local hrp = root()
     local me = hrp and hrp.Position or nil
-    ST.cooldown = math.max(0, localLockedUntil - now)
+    st.cooldown = math.max(0, localLockedUntil - now)
 
     local count = 0
     local bestDist, bestClosing, bestTtr, bestTargeted = math.huge, 0, math.huge, false
-    local triggerBall, triggerInfo = nil, nil
+    local trigBall, trigDist, trigClosing, trigTtr, trigTargeted = nil, math.huge, 0, 0, false
 
     for inst, b in pairs(balls) do
         if not inst.Parent then
             balls[inst] = nil
         else
-            count = count + 1
+            count += 1
             local pos = inst.Position
             if dt > 0 and dt < 0.5 then
                 local rawVel = (pos - b.pos) / dt
-                if rawVel.Magnitude > 600 then
-                    rawVel = Vector3.zero
-                    b.approaching = false
-                    b.skipped = false
-                    b.scheduledAt = nil
-                end
-                local alpha = 1 - math.exp(-dt / 0.04)
-                b.vel = b.vel:Lerp(rawVel, alpha)
+                if rawVel.Magnitude > 600 then rawVel = Vector3.zero; resetBall(b) end
+                b.vel = b.vel:Lerp(rawVel, 1 - math.exp(-dt / 0.04))
                 if b.vel.Magnitude < 0.5 then b.vel = Vector3.zero end
             end
             b.pos = pos
@@ -371,49 +271,36 @@ local function onFrame()
             if me then
                 local rel = pos - me
                 local d = rel.Magnitude
-                local closing = 0
-                if d > 0.01 then closing = -rel.Unit:Dot(b.vel) end
+                local closing = d > 0.01 and -rel.Unit:Dot(b.vel) or 0
                 local ttr = (closing > 0.5 and d > 0) and (d / closing) or math.huge
-                local targeted = ballTargeted(inst)
-                if d < bestDist then
-                    bestDist, bestClosing, bestTtr, bestTargeted = d, closing, ttr, targeted
-                end
+                local hl = b.highlight
+                if not hl or hl.Parent ~= inst then hl = inst:FindFirstChildOfClass("Highlight"); b.highlight = hl end
+                local targeted = hl ~= nil and hl.FillTransparency <= 0.25
 
-                local approaching = closing >= C.minClosing or (targeted and closing > 1)
-                if not approaching then
-                    b.approaching = false
-                    b.skipped = false
-                    b.scheduledAt = nil
+                if d < bestDist then bestDist, bestClosing, bestTtr, bestTargeted = d, closing, ttr, targeted end
+
+                if not (closing >= cfg.minClosing or (targeted and closing > 1)) then
+                    resetBall(b)
                 else
                     if not b.approaching then
                         b.approaching = true
-                        b.skipped = C.skipChance > 0 and math.random() < C.skipChance
+                        b.skipped = cfg.skipChance > 0 and math.random() < cfg.skipChance
                         b.scheduledAt = nil
                     end
                     if not b.skipped then
-                        local lead = latency + C.triggerTime + 0.048
-                        local ppos = pos + b.vel * lead
-                        local pd = (ppos - me).Magnitude
-                        local fireNow
-                        if C.pressMode == "Reactive" then
-                            fireNow = d <= C.triggerDistance
-                        else
-                            fireNow = pd <= C.triggerDistance
-                                or (d <= C.emergencyDist and closing > 0)
-                        end
-                        if d > C.maxDistance and d > C.emergencyDist then fireNow = false end
-                        if C.targetOnly and not targeted then fireNow = false end
+                        local pd = (pos + b.vel * (latency + cfg.triggerTime + 0.048) - me).Magnitude
+                        local fireNow = cfg.pressMode == "Reactive"
+                            and (d <= cfg.triggerDistance)
+                            or (pd <= cfg.triggerDistance or (d <= cfg.emergencyDist and closing > 0))
+                        if d > cfg.maxDistance and d > cfg.emergencyDist then fireNow = false end
+                        if cfg.targetOnly and not targeted then fireNow = false end
                         if fireNow then
                             if not b.scheduledAt then
-                                local jitter = C.jitter > 0 and ((math.random() * 2 - 1) * C.jitter) or 0
-                                local delay = math.max(0, C.minReactionMs / 1000 + jitter)
-                                b.scheduledAt = now + delay
+                                local jit = cfg.jitter > 0 and ((math.random() * 2 - 1) * cfg.jitter) or 0
+                                b.scheduledAt = now + math.max(0, cfg.minReactionMs / 1000 + jit)
                             end
-                            if now >= b.scheduledAt then
-                                if not triggerInfo or d < triggerInfo.d then
-                                    triggerBall = b
-                                    triggerInfo = { d = d, closing = closing, ttr = ttr, targeted = targeted }
-                                end
+                            if now >= b.scheduledAt and d < trigDist then
+                                trigBall, trigDist, trigClosing, trigTtr, trigTargeted = b, d, closing, ttr, targeted
                             end
                         else
                             b.scheduledAt = nil
@@ -424,495 +311,201 @@ local function onFrame()
         end
     end
 
-    ST.balls = count
+    st.balls = count
     if me then
-        ST.dist = bestDist == math.huge and 0 or bestDist
-        ST.closing = bestClosing
-        ST.ttr = bestTtr == math.huge and 0 or bestTtr
-        ST.targeted = bestTargeted
+        st.dist, st.closing, st.ttr, st.targeted = bestDist == math.huge and 0 or bestDist, bestClosing, bestTtr == math.huge and 0 or bestTtr, bestTargeted
     else
-        ST.dist, ST.closing, ST.ttr, ST.targeted = 0, 0, 0, false
+        st.dist, st.closing, st.ttr, st.targeted = 0, 0, 0, false
     end
 
-    if not C.enabled then
-        ST.state = "off"
-    elseif not hrp then
-        ST.state = "no character"
-    elseif count == 0 then
-        ST.state = "no ball"
-    elseif pendingPress then
-        ST.state = pendingPress.accepted and "swinging" or "sending"
-    elseif now < localLockedUntil then
-        ST.state = "cooldown"
-    else
-        ST.state = "armed"
-    end
+    st.state = (not cfg.enabled and "off")
+        or (not hrp and "no character")
+        or (count == 0 and "no ball")
+        or (pendingPress and (pendingPress.accepted and "swinging" or "sending"))
+        or (now < localLockedUntil and "cooldown")
+        or "armed"
 
-    if C.enabled and hrp and triggerBall and triggerInfo and not pendingPress
-        and now >= localLockedUntil and now - lastAttemptAt >= 0.12 then
-        lastAttemptAt = now
-        pendingPress = { at = now, accepted = false }
+    if cfg.enabled and hrp and trigBall and not pendingPress and now >= localLockedUntil and now - lastAttemptAt >= 0.12 then
+        lastAttemptAt, pendingPress = now, { at = now, accepted = false }
         local ok, how = firePress()
         if ok then
-            ST.press = ST.press + 1
-            triggerBall.scheduledAt = nil
-            ST.last = string.format("press %s d=%.0f ttr=%.2f", how, triggerInfo.d, triggerInfo.ttr)
-            L(string.format("PRESS[%s] d=%.0f closing=%.0f ttr=%.2f tgt=%s",
-                how, triggerInfo.d, triggerInfo.closing, triggerInfo.ttr, tostring(triggerInfo.targeted)))
+            st.press += 1
+            trigBall.scheduledAt = nil
+            st.last = string.format("press %s d=%.0f ttr=%.2f", how, trigDist, trigTtr)
+            logLine(string.format("PRESS[%s] d=%.0f closing=%.0f ttr=%.2f tgt=%s", how, trigDist, trigClosing, trigTtr, tostring(trigTargeted)))
         else
-            pendingPress = nil
-            localLockedUntil = now + 0.15
-            ST.last = "press failed: " .. tostring(how)
-            L(ST.last)
+            pendingPress, localLockedUntil = nil, now + 0.15
+            st.last = "press failed: " .. tostring(how)
+            logLine(st.last)
         end
     end
 end
 
-G.DBAP_CONN = RunService.RenderStepped:Connect(onFrame)
+env.DBAP_CONN = RunService.RenderStepped:Connect(onFrame)
 
 local api = {
-    version = "v1",
-    build = "r1",
-    cfg = C,
-    st = ST,
-    log = LOG,
-    clearLog = clearLog,
-    saveConfig = saveConfigFile,
-    resetConfig = resetConfigDefaults,
-    press = manualPress,
-    firePress = firePress,
-    logLine = L,
+    version = "v1", build = "r1",
+    cfg = cfg, st = st, log = log,
+    clearLog = clearLog, saveConfig = saveConfigFile, resetConfig = resetConfigDefaults,
+    press = manualPress, firePress = firePress, logLine = logLine,
     debug = {
-        gameCooldown = gameCooldown,
-        gameBlockTime = gameBlockTime,
-        latency = function() return latency end,
-        balls = function() return balls end,
-        inputSignal = function() return getInputSignal() end,
+        gameCooldown = gameCooldown, gameBlockTime = gameBlockTime,
+        latency = function() return latency end, balls = function() return balls end,
+        inputSignal = getInputSignal,
     },
 }
 
 function api.unload()
-    ST._stopped = true
-    if G.DBAP_CONN then
-        pcall(function() G.DBAP_CONN:Disconnect() end)
-        G.DBAP_CONN = nil
-    end
-    for _, c in ipairs(CONNS) do pcall(function() c:Disconnect() end) end
-    table.clear(CONNS)
+    if st._stopped then return end
+    st._stopped = true
+    if env.DBAP_CONN then pcall(function() env.DBAP_CONN:Disconnect() end); env.DBAP_CONN = nil end
+    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+    table.clear(conns)
+    table.clear(balls)
     if api.removeUI then pcall(api.removeUI) end
-    if G.DBAP == api then G.DBAP = nil end
+    if env.DBAP == api then env.DBAP = nil end
 end
 
-G.DBAP = api
+env.DBAP = api
+if headless then return api end
 
-if HEADLESS then return api end
-
-local IURL = "https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua"
-local IURL2 = "https://github.com/RiseBlox/Depthso-Roblox-ImGui/raw/main/ImGui.lua"
-
-local function fetchImGui()
-    for _, url in ipairs({ IURL, IURL2 }) do
-        local ok, body = pcall(function() return game:HttpGet(url) end)
-        if ok and type(body) == "string" and #body > 2000 then
-            local chunk = loadstring(body)
-            if chunk then
-                local ok2, lib = pcall(chunk)
-                if ok2 and type(lib) == "table" then return lib end
-            end
-        end
-    end
-    return nil
-end
-
-local ImGui = G.ImGui
-if type(ImGui) ~= "table" then ImGui = fetchImGui() end
-if type(ImGui) ~= "table" then
-    warn("[nsmw] could not load the ImGui library - autoparry keeps running headless.")
-    return api
-end
-G.ImGui = ImGui
-
-local UI = G.NSMW_UI
-if type(UI) ~= "table" then
-    local okB, body = pcall(function()
-        return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/init.luau")
-    end)
+local guiLib = env.NSMW_GUI
+if type(guiLib) ~= "table" then
+    local okB, body = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau") end)
     if okB and type(body) == "string" then
-        local chunk = loadstring(body)
+        local chunk = loadstring(body, "=nsmw-gui")
         if chunk then
-            local okU, u = pcall(chunk)
-            if okU and type(u) == "table" then UI = u end
+            local okU, mod = pcall(chunk)
+            if okU and type(mod) == "table" then guiLib = mod end
         end
     end
 end
-if type(UI) ~= "table" then
-    warn("[nsmw] ui/init.luau unavailable - autoparry keeps running headless.")
+if type(guiLib) ~= "table" then
+    warn("[nsmw/deathball] ui/lib.luau unavailable - autoparry keeps running headless.")
     return api
 end
-G.NSMW_UI = UI
+env.NSMW_GUI = guiLib
 
-if G.DBAP_WINDOW then pcall(function() G.DBAP_WINDOW:Remove() end) end
-for k in pairs(ImGui.Windows or {}) do ImGui.Windows[k] = nil end
+if env.DBAP_WINDOW then pcall(function() env.DBAP_WINDOW:unload() end) end
 
-pcall(function()
-    local pg = lp:FindFirstChild("PlayerGui")
-    local old = pg and pg:FindFirstChild("DepsoImGui")
-    if old and old ~= ImGui.ScreenGui then old:Destroy() end
-    if pg and ImGui.ScreenGui.Parent ~= pg then ImGui.ScreenGui.Parent = pg end
-end)
-
-local Window, Layout = UI.window(ImGui, {
-    game = "Death Ball",
-    width = 620,
-    height = 540,
+local ui = guiLib.new({
+    title = "NSMW  ·  Death Ball",
+    config_path = "NSMW_UI/deathball_ui.json",
+    on_unload = function() api.unload() end,
 })
-G.DBAP_WINDOW = Window
-api.window = Window
-api.removeUI = function() pcall(function() Window:Remove() end) end
+env.DBAP_WINDOW = ui
+api.window = ui
+api.removeUI = function() pcall(function() ui:unload() end) end
 
-local T = {
-    Parry = Window:CreateTab({ Name = "Parry" }),
-    Live = Window:CreateTab({ Name = "Live" }),
-    About = Window:CreateTab({ Name = "About" }),
-}
+local uiMap, controls = {}, {}
+local function toast(msg) if msg and msg ~= "" then ui:notify({ title = "Death Ball", text = tostring(msg), duration = 2.2 }) end end
 
-local S = { ui = {}, controls = {} }
-
-UI.tabs(Window, {
-    { name = "Parry", tab = T.Parry },
-    { name = "Live", tab = T.Live },
-    { name = "About", tab = T.About },
-}, Layout)
-
-local BUILDING = true
-
-local function section(tab, title, open)
-    return tab:CollapsingHeader({ Title = title, Open = open ~= false })
-end
-
-local function textLabel(parent, initial)
-    local instance
-    local lbl = parent:Label({
-        Text = tostring(initial or ""),
-        NewInstanceCallback = function(label) instance = label end,
-    })
-    local set = function(text)
-        pcall(function() (instance or lbl).Text = tostring(text) end)
-    end
-    return lbl, set
-end
-
-local function chk(parent, key, cfg)
-    local cb = cfg.Callback
-    if cb then
-        cfg.Callback = function(_, v)
-            if BUILDING then return end
-            return cb(_, v)
-        end
-    end
-    local w = parent:Checkbox(cfg)
-    S.ui[key] = w
-    return w
-end
-
-local function sld(parent, key, cfg)
-    cfg.MinValue = cfg.MinValue or 0
-    cfg.MaxValue = cfg.MaxValue or 1
-    cfg.Format = cfg.Format or "%.2f"
-    local cb = cfg.Callback
-    cfg.Callback = function(_, v)
-        if BUILDING then return end
-        return cb(_, v)
-    end
-    local w = parent:Slider(cfg)
-    S.ui[key] = w
-    return w
-end
-
-local function cmb(parent, key, cfg)
-    local cb = cfg.Callback
-    cfg.Callback = function(_, v)
-        if BUILDING then return end
-        return cb(_, v)
-    end
-    local w = parent:Combo(cfg)
-    S.ui[key] = w
-    return w
-end
-
-local function btn(parent, key, cfg)
-    local cb = cfg.Callback
-    cfg.Callback = function(...)
-        if BUILDING then return end
-        return cb(...)
-    end
-    local w = parent:Button(cfg)
-    S.controls[key] = function() return cb() end
-    return w
-end
-
-local PRESETS = {
-    OP = { triggerDistance = 14, triggerTime = 0.04, minClosing = 6, emergencyDist = 8,
-        jitter = 0.0, minReactionMs = 0, skipChance = 0.0, cooldownOverrideMs = 0 },
-    Safe = { triggerDistance = 10, triggerTime = 0.03, minClosing = 10, emergencyDist = 5,
-        jitter = 0.0, minReactionMs = 0, skipChance = 0.0, cooldownOverrideMs = 0 },
-    Balanced = { triggerDistance = 12, triggerTime = 0.05, minClosing = 8, emergencyDist = 6,
-        jitter = 0.006, minReactionMs = 0, skipChance = 0.0, cooldownOverrideMs = 0 },
-    Human = { triggerDistance = 10, triggerTime = 0.04, minClosing = 8, emergencyDist = 5,
-        jitter = 0.015, minReactionMs = 90, skipChance = 0.02, cooldownOverrideMs = 0 },
+local presets = {
+    OP = { triggerDistance = 14, triggerTime = 0.04, minClosing = 6, emergencyDist = 8, jitter = 0.0, minReactionMs = 0, skipChance = 0.0, cooldownOverrideMs = 0 },
+    Safe = { triggerDistance = 10, triggerTime = 0.03, minClosing = 10, emergencyDist = 5, jitter = 0.0, minReactionMs = 0, skipChance = 0.0, cooldownOverrideMs = 0 },
+    Balanced = { triggerDistance = 12, triggerTime = 0.05, minClosing = 8, emergencyDist = 6, jitter = 0.006, minReactionMs = 0, skipChance = 0.0, cooldownOverrideMs = 0 },
+    Human = { triggerDistance = 10, triggerTime = 0.04, minClosing = 8, emergencyDist = 5, jitter = 0.015, minReactionMs = 90, skipChance = 0.02, cooldownOverrideMs = 0 },
 }
 
 local function applyPreset(name)
-    local p = PRESETS[name]
+    local p = presets[name]
     if not p then return false end
-    for k, v in pairs(p) do C[k] = v end
-    ST.last = "preset " .. name
+    for k, v in pairs(p) do cfg[k] = v end
+    st.last = "preset " .. name
     return true
 end
 
 local function repaint(presetName)
     local map = {
-        triggerDistance = C.triggerDistance,
-        triggerTimeMs = C.triggerTime * 1000,
-        minClosing = C.minClosing,
-        emergencyDist = C.emergencyDist,
-        maxDistance = C.maxDistance,
-        cooldownOverrideMs = C.cooldownOverrideMs,
-        minReactionMs = C.minReactionMs,
-        jitterMs = C.jitter * 1000,
-        skipPct = C.skipChance * 100,
+        triggerDistance = cfg.triggerDistance, triggerTimeMs = cfg.triggerTime * 1000,
+        minClosing = cfg.minClosing, emergencyDist = cfg.emergencyDist,
+        maxDistance = cfg.maxDistance, cooldownOverrideMs = cfg.cooldownOverrideMs,
+        minReactionMs = cfg.minReactionMs, jitterMs = cfg.jitter * 1000, skipPct = cfg.skipChance * 100,
     }
     for k, v in pairs(map) do
-        local w = S.ui[k]
-        if w and w.SetValue then pcall(function() w:SetValue(v) end) end
+        local w = uiMap[k]
+        if w and w.set_value then pcall(function() w:set_value(v, true) end) end
     end
-    local combo = S.ui.preset
-    if combo and combo.SetValue then pcall(function() combo:SetValue(presetName or "Custom") end) end
+    local combo = uiMap.preset
+    if combo and combo.set_value then pcall(function() combo:set_value(presetName or "Custom", true) end) end
 end
 api.repaint = repaint
 
-T.Parry:Separator({ Text = "NSMW  ·  Death Ball" })
-textLabel(T.Parry, "Default path fires the game's own Deflect input (Inputs.Deflect.Input.Pressed).\nTiming uses the ball's live position and velocity, plus the game's cooldown and result events.")
+local parryTab = ui:create_tab("Parry", "file:combat", "Main")
+local liveTab = ui:create_tab("Live", "file:chart", "Main")
 
-local p1 = section(T.Parry, "Auto Parry", true)
+local gParry = parryTab:create_group("Auto Parry", "left")
+uiMap.enabled = gParry:create_toggle(nil, { title = "Enable Auto Parry", default = cfg.enabled, callback = function(v) cfg.enabled = v; st.last = "autoparry " .. (v and "on" or "off") end })
+uiMap.pressMode = gParry:create_dropdown(nil, { title = "Press Mode", options = { "Predictive", "Reactive" }, default = cfg.pressMode, callback = function(v) if v == "Predictive" or v == "Reactive" then cfg.pressMode = v end end })
+uiMap.inputPath = gParry:create_dropdown(nil, { title = "Input Path", options = { "Input", "Action" }, default = cfg.inputPath, callback = function(v) if v == "Input" or v == "Action" then cfg.inputPath = v end end })
+uiMap.targetOnly = gParry:create_toggle(nil, { title = "Target Highlight Only", default = cfg.targetOnly, callback = function(v) cfg.targetOnly = v end })
+uiMap.triggerDistance = gParry:create_slider(nil, { title = "Trigger Distance", minimum = 4, maximum = 30, default = cfg.triggerDistance, increment = 0.5, suffix = " st", callback = function(v) cfg.triggerDistance = v end })
+uiMap.triggerTimeMs = gParry:create_slider(nil, { title = "Lead Time", minimum = 0, maximum = 300, default = cfg.triggerTime * 1000, rounding = true, suffix = " ms", callback = function(v) cfg.triggerTime = v / 1000 end })
+uiMap.minClosing = gParry:create_slider(nil, { title = "Min Closing Speed", minimum = 0, maximum = 80, default = cfg.minClosing, rounding = true, callback = function(v) cfg.minClosing = v end })
+uiMap.emergencyDist = gParry:create_slider(nil, { title = "Point-blank Distance", minimum = 2, maximum = 15, default = cfg.emergencyDist, increment = 0.5, suffix = " st", callback = function(v) cfg.emergencyDist = v end })
+uiMap.maxDistance = gParry:create_slider(nil, { title = "Max Trigger Distance", minimum = 40, maximum = 200, default = cfg.maxDistance, rounding = true, suffix = " st", callback = function(v) cfg.maxDistance = v end })
+uiMap.cooldownOverrideMs = gParry:create_slider(nil, { title = "Cooldown Override", minimum = 0, maximum = 3000, default = cfg.cooldownOverrideMs, rounding = true, suffix = " ms", description = "0 = use game cooldown", callback = function(v) cfg.cooldownOverrideMs = v end })
 
-chk(p1, "enabled", {
-    Label = "Enable Auto Parry",
-    Value = C.enabled,
-    Callback = function(_, v)
-        C.enabled = v
-        ST.last = "autoparry " .. (v and "on" or "off")
-    end,
+local gHuman = parryTab:create_group("Humanize", "right")
+uiMap.minReactionMs = gHuman:create_slider(nil, { title = "Min Reaction", minimum = 0, maximum = 400, default = cfg.minReactionMs, rounding = true, suffix = " ms", callback = function(v) cfg.minReactionMs = v end })
+uiMap.jitterMs = gHuman:create_slider(nil, { title = "Timing Jitter", minimum = 0, maximum = 50, default = cfg.jitter * 1000, rounding = true, suffix = " ms", callback = function(v) cfg.jitter = v / 1000 end })
+uiMap.skipPct = gHuman:create_slider(nil, { title = "Skip Chance", minimum = 0, maximum = 20, default = cfg.skipChance * 100, rounding = true, suffix = "%", callback = function(v) cfg.skipChance = v / 100 end })
+
+local gPreset = parryTab:create_group("Preset", "right")
+uiMap.preset = gPreset:create_dropdown(nil, { title = "Apply Preset", options = { "OP", "Safe", "Balanced", "Human" }, default = "Balanced", callback = function(v)
+    if type(v) == "string" and applyPreset(v) then repaint(v); toast("Preset: " .. v) end
+end })
+gPreset:create_label(nil, { title = "Profiles", text = "OP: fastest window, zero jitter\nSafe: tighter distance, no humanize\nBalanced: small timing jitter\nHuman: 90ms floor, 2% skip" })
+
+local gCfg = parryTab:create_group("Config", "right")
+local function bindBtn(group, key, title, btnText, fn)
+    controls[key] = fn
+    group:create_button(nil, { title = title, button_text = btnText, callback = fn })
+end
+bindBtn(gCfg, "testPress", "Test Press (swing now)", "Swing", function()
+    local ok, how = manualPress()
+    if not ok then logLine("manual press failed: " .. tostring(how)); toast("Press failed: " .. tostring(how)) end
+end)
+bindBtn(gCfg, "saveConfig", "Save Config", "Save", function() local _, msg = saveConfigFile(); logLine(msg); toast(msg) end)
+bindBtn(gCfg, "resetConfig", "Reset to Defaults", "Reset", function() local _, msg = resetConfigDefaults(); repaint("Balanced"); logLine(msg); toast(msg) end)
+
+local gLive = liveTab:create_group("Live Readout", "left")
+local lblStatus = gLive:create_label(nil, { title = "State", text = "state idle" })
+local lblBall = gLive:create_label(nil, { title = "Ball", text = "nearest -" })
+local lblStats = gLive:create_label(nil, { title = "Stats", text = "press 0 | deflect 0 | fail 0 | rejected 0" })
+bindBtn(gLive, "resetStats", "Reset Stats & Log", "Reset", function()
+    st.press, st.deflect, st.fail, st.rejected = 0, 0, 0, 0
+    clearLog()
+    toast("Stats & log reset")
+end)
+
+local gLog = liveTab:create_group("Event Log", "right")
+local lblLog = gLog:create_label(nil, { title = "Recent Events", text = "-" })
+
+ui:create_settings({
+    version = api.version .. " " .. api.build,
+    description = "Deflect autoparry driven by Inputs.Deflect.Input.Pressed (or USE_DEFLECT action). Reads native cooldown and result events.",
+    notes = "No ball or sword internals are touched. DWYOR — automation carries account risk.",
 })
-
-cmb(p1, "pressMode", {
-    Label = "Press Mode",
-    Items = { "Predictive", "Reactive" },
-    Selected = C.pressMode,
-    NoAnimation = true,
-    Callback = function(_, v)
-        if v == "Predictive" or v == "Reactive" then C.pressMode = v end
-    end,
-})
-
-cmb(p1, "inputPath", {
-    Label = "Input Path",
-    Items = { "Input", "Action" },
-    Selected = C.inputPath,
-    NoAnimation = true,
-    Callback = function(_, v)
-        if v == "Input" or v == "Action" then C.inputPath = v end
-    end,
-})
-
-chk(p1, "targetOnly", {
-    Label = "Only When Highlight Targets Me",
-    Value = C.targetOnly,
-    Callback = function(_, v) C.targetOnly = v end,
-})
-
-sld(p1, "triggerDistance", {
-    Label = "Trigger Distance (studs)",
-    Value = C.triggerDistance,
-    MinValue = 4,
-    MaxValue = 30,
-    Format = "%.1f",
-    Callback = function(_, v) C.triggerDistance = v end,
-})
-
-sld(p1, "triggerTimeMs", {
-    Label = "Lead Time (ms)",
-    Value = C.triggerTime * 1000,
-    MinValue = 0,
-    MaxValue = 300,
-    Format = "%.0f ms",
-    Callback = function(_, v) C.triggerTime = v / 1000 end,
-})
-
-sld(p1, "minClosing", {
-    Label = "Min Closing Speed (studs/s)",
-    Value = C.minClosing,
-    MinValue = 0,
-    MaxValue = 80,
-    Format = "%.0f",
-    Callback = function(_, v) C.minClosing = v end,
-})
-
-sld(p1, "emergencyDist", {
-    Label = "Point-blank Distance (studs)",
-    Value = C.emergencyDist,
-    MinValue = 2,
-    MaxValue = 15,
-    Format = "%.1f",
-    Callback = function(_, v) C.emergencyDist = v end,
-})
-
-sld(p1, "maxDistance", {
-    Label = "Max Trigger Distance (studs)",
-    Value = C.maxDistance,
-    MinValue = 40,
-    MaxValue = 200,
-    Format = "%.0f",
-    Callback = function(_, v) C.maxDistance = v end,
-})
-
-sld(p1, "cooldownOverrideMs", {
-    Label = "Cooldown Override (ms, 0 = game)",
-    Value = C.cooldownOverrideMs,
-    MinValue = 0,
-    MaxValue = 3000,
-    Format = "%.0f ms",
-    Callback = function(_, v) C.cooldownOverrideMs = v end,
-})
-
-textLabel(p1, "Predictive presses when the ball's predicted position at server arrival\n(lead + interpolation) is inside trigger distance. Reactive presses\nwhen current distance is inside trigger distance.")
-
-local p2 = section(T.Parry, "Humanize", false)
-
-sld(p2, "minReactionMs", {
-    Label = "Min Reaction (ms)",
-    Value = C.minReactionMs,
-    MinValue = 0,
-    MaxValue = 400,
-    Format = "%.0f ms",
-    Callback = function(_, v) C.minReactionMs = v end,
-})
-
-sld(p2, "jitterMs", {
-    Label = "Timing Jitter (± ms)",
-    Value = C.jitter * 1000,
-    MinValue = 0,
-    MaxValue = 50,
-    Format = "%.0f ms",
-    Callback = function(_, v) C.jitter = v / 1000 end,
-})
-
-sld(p2, "skipPct", {
-    Label = "Skip Chance (%)",
-    Value = C.skipChance * 100,
-    MinValue = 0,
-    MaxValue = 20,
-    Format = "%.0f%%",
-    Callback = function(_, v) C.skipChance = v / 100 end,
-})
-
-local p3 = section(T.Parry, "Preset", true)
-
-cmb(p3, "preset", {
-    Label = "Apply Preset",
-    Items = { "OP", "Safe", "Balanced", "Human" },
-    Selected = "Balanced",
-    NoAnimation = true,
-    Callback = function(_, v)
-        if type(v) ~= "string" then return end
-        if applyPreset(v) then repaint(v) end
-    end,
-})
-
-textLabel(p3, "OP        fastest window, zero jitter\nSafe      tighter distance, no humanisation\nBalanced  small timing jitter\nHuman     bigger jitter, 90 ms reaction floor, 2% skip")
-
-local p4 = section(T.Parry, "Config", true)
-
-btn(p4, "testPress", {
-    Text = "Test Press (swing now)",
-    Callback = function()
-        local ok, how = manualPress()
-        if not ok then L("manual press failed: " .. tostring(how)) end
-    end,
-})
-
-btn(p4, "saveConfig", {
-    Text = "Save Config (persist across rejoins)",
-    Callback = function()
-        local _, msg = saveConfigFile()
-        L(msg)
-    end,
-})
-
-btn(p4, "resetConfig", {
-    Text = "Reset Config to Defaults",
-    Callback = function()
-        local _, msg = resetConfigDefaults()
-        repaint("Balanced")
-        L(msg)
-    end,
-})
-
-T.Live:Separator({ Text = "Live Readout" })
-local _, setStatus = textLabel(T.Live, "state idle")
-local _, setBall = textLabel(T.Live, "nearest -")
-local _, setStats = textLabel(T.Live, "press 0 | deflect 0 | fail 0 | rejected 0")
-local _, setLog = textLabel(T.Live, "-")
-
-btn(T.Live, "resetStats", {
-    Text = "Reset Stats & Log",
-    Callback = function()
-        ST.press, ST.deflect, ST.fail, ST.rejected = 0, 0, 0, 0
-        clearLog()
-    end,
-})
-
-UI.about(T.About, {
-    game = "Death Ball",
-    tagline = "Deflect autoparry driven by the game's own deflect input.",
-    build = "v1 r1  ·  placeId 71000936793663",
-    what = {
-        "Predicts ball contact from the live ball position and velocity and fires the game's deflect input when the ball enters range.",
-        "Reads the game's own deflect cooldown/block timers and confirms results from the native deflect events.",
-        "Configurable trigger distance, lead time, closing speed, target-only, jitter, reaction floor, skip chance, and presets.",
-        "Live readout for ball distance, closing speed, time-to-contact, target highlight, cooldown, and deflect stats.",
-    },
-    notes = {
-        "Uses the game's deflect input path (Inputs.Deflect.Input.Pressed) by default; Action path fires USE_DEFLECT with its required arguments.",
-        "No ball or sword internals are touched and game Actions are never modified.",
-        "DWYOR - do with your own risk. Automating can get the account banned; that account is your responsibility.",
-    },
-    controls = "Ctrl+U  show / hide window",
-})
-
-BUILDING = false
 
 task.spawn(function()
-    while not ST._stopped and Window.Window and Window.Window.Parent do
+    while not st._stopped and not ui._unloaded do
         task.wait(0.25)
         pcall(function()
-            setStatus(string.format("state %s | balls %d | cooldown %.2fs | ping %.0fms (lat %.0fms)",
-                ST.state, ST.balls, ST.cooldown, ST.ping, latency * 1000))
-            setBall(string.format("nearest %.1f studs | closing %.0f | ttr %.2fs | targeted %s",
-                ST.dist, ST.closing, ST.ttr, ST.targeted and "yes" or "no"))
-            setStats(string.format("press %d | deflect %d | fail %d | rejected %d",
-                ST.press, ST.deflect, ST.fail, ST.rejected))
-            local tail = {}
-            local first = math.max(1, #LOG - 9)
-            for i = first, #LOG do tail[#tail + 1] = LOG[i] end
-            setLog(#tail > 0 and table.concat(tail, "\n") or "-")
+            lblStatus:set_text(string.format("%s | balls %d | cd %.2fs | ping %.0fms (lat %.0fms)", st.state, st.balls, st.cooldown, st.ping, latency * 1000))
+            lblBall:set_text(string.format("%.1f st | closing %.0f | ttr %.2fs | target %s", st.dist, st.closing, st.ttr, st.targeted and "yes" or "no"))
+            lblStats:set_text(string.format("press %d | deflect %d | fail %d | rejected %d", st.press, st.deflect, st.fail, st.rejected))
+            local tail, first = {}, math.max(1, #log - 9)
+            for i = first, #log do tail[#tail + 1] = log[i] end
+            lblLog:set_text(#tail > 0 and table.concat(tail, "\n") or "-")
         end)
     end
 end)
 
-api.ui = S.ui
-api.controls = S.controls
-api.presets = PRESETS
+api.ui = uiMap
+api.controls = controls
+api.presets = presets
 api.applyPreset = applyPreset
 
+print("[nsmw/deathball] hub ready v1 r1")
 return api

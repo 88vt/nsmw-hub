@@ -105,14 +105,15 @@ local S = {
     orbitOrigType = nil,
 }
 G.NSMW_UNIVERSAL = S
-local MYGEN = S.gen
+local myGen = S.gen
 
 local function say(msg, kind)
-    print((kind == "warn" and "[universal:warn] " or "[universal] ") .. tostring(msg))
+    local out = "[nsmw/universal] " .. tostring(msg)
+    if kind == "warn" then warn(out) else print(out) end
 end
 
 local function alive()
-    return not S.dead and S.gen == MYGEN
+    return not S.dead and S.gen == myGen
 end
 
 local function conn(c)
@@ -126,7 +127,7 @@ local function rootOf(c) return c and (c:FindFirstChild("HumanoidRootPart") or c
 
 -- ── Presets ───────────────────────────────────────────────────────────────────
 
-local COLORS = {
+local colorPalette = {
     { name = "Gold",    c = Color3.fromRGB(255, 210, 70) },
     { name = "Crimson", c = Color3.fromRGB(255, 75, 85) },
     { name = "Cyan",    c = Color3.fromRGB(80, 225, 255) },
@@ -137,12 +138,12 @@ local COLORS = {
 }
 
 local function currentColor(idx)
-    local item = COLORS[idx] or COLORS[1]
+    local item = colorPalette[idx] or colorPalette[1]
     if item.c then return item.c end
     return Color3.fromHSV((os.clock() * 0.25) % 1, 0.85, 1)
 end
 
-local ACC_PRESETS = {
+local accPresets = {
     { name = "Dominus Empyreus",  id = 21070012 },
     { name = "Dominus Frigidus",  id = 48545806 },
     { name = "Dominus Aureus",    id = 138932314 },
@@ -157,7 +158,7 @@ local ACC_PRESETS = {
     { name = "Fiery Horns",       id = 215718515 },
 }
 
-local FACE_PRESETS = {
+local facePresets = {
     { name = "Super Happy",    id = "494290547" },
     { name = "Playful Vamp",   id = "2409281591" },
     { name = "Stitchface",     id = "8329438" },
@@ -166,7 +167,7 @@ local FACE_PRESETS = {
     { name = "Yum!",           id = "26018945" },
 }
 
-local SKIN_PRESETS = {
+local skinPresets = {
     { name = "Light",      c = Color3.fromRGB(245, 205, 175) },
     { name = "Warm",       c = Color3.fromRGB(224, 172, 130) },
     { name = "Tan",        c = Color3.fromRGB(185, 130, 90) },
@@ -175,7 +176,7 @@ local SKIN_PRESETS = {
     { name = "Obsidian",   c = Color3.fromRGB(32, 34, 42) },
 }
 
-local ANIM_PACKS = {
+local animPacks = {
     { name = "Default",    idle = nil },
     { name = "Toy",        idle = "782841498",  walk = "782843345",  run = "782842708",  jump = "782847020",  fall = "782846423" },
     { name = "Ninja",      idle = "656117400",  walk = "656121766",  run = "656118852",  jump = "656117878",  fall = "656115606" },
@@ -190,7 +191,7 @@ local ANIM_PACKS = {
     { name = "Bubbly",     idle = "910004836",  walk = "910034870",  run = "910025107",  jump = "910016857",  fall = "910001910" },
 }
 
-local SHADERS = {
+local shaderPresets = {
     Default = nil,
     Warm = {
         tint = Color3.fromRGB(255, 236, 212), sat = 0.18, contrast = 0.12, bright = 0.03,
@@ -968,7 +969,7 @@ local function applyAnimPack(packName)
     end
 
     local pack = nil
-    for _, p in ipairs(ANIM_PACKS) do
+    for _, p in ipairs(animPacks) do
         if p.name == packName then pack = p; break end
     end
     if not pack or not pack.idle then return false, "unknown pack" end
@@ -1094,7 +1095,7 @@ end
 local function applyShader(name)
     clearShader()
     S.cfg.shader = name or "Default"
-    local p = SHADERS[S.cfg.shader]
+    local p = shaderPresets[S.cfg.shader]
     if not p then return true, "shader: Default" end
     local cc = Instance.new("ColorCorrectionEffect")
     cc.Name = "NSMW_CC"
@@ -1183,7 +1184,7 @@ local function applyCleanShot(on)
     if not pg then return end
     if on then
         for _, g in ipairs(pg:GetChildren()) do
-            if g:IsA("ScreenGui") and g.Name ~= "DepsoImGui" and g.Name ~= "NSMW_Splash" and g.Enabled then
+            if g:IsA("ScreenGui") and g.Name ~= "NSMW_Panel" and g.Name ~= "NSMW_Splash" and g.Enabled then
                 S.hiddenGuis[g] = true
                 pcall(function() g.Enabled = false end)
             end
@@ -1232,21 +1233,21 @@ end
 
 -- ── Config Persistence ────────────────────────────────────────────────────────
 
-local CFG_FILE = "nsmw_universal.json"
+local cfgFile = "nsmw_universal.json"
 
 local function saveConfig()
     if type(writefile) ~= "function" then return false, "writefile unavailable" end
     local ok, encoded = pcall(function() return HttpService:JSONEncode(S.cfg) end)
     if not ok then return false, "encode failed" end
-    local okW, err = pcall(writefile, CFG_FILE, encoded)
+    local okW, err = pcall(writefile, cfgFile, encoded)
     if not okW then return false, tostring(err) end
     return true, "saved"
 end
 
 local function loadConfig()
     if type(readfile) ~= "function" or type(isfile) ~= "function" then return false, "readfile unavailable" end
-    if not isfile(CFG_FILE) then return false, "no saved config" end
-    local okR, raw = pcall(readfile, CFG_FILE)
+    if not isfile(cfgFile) then return false, "no saved config" end
+    local okR, raw = pcall(readfile, cfgFile)
     if not okR or type(raw) ~= "string" then return false, "read failed" end
     local okD, data = pcall(function() return HttpService:JSONDecode(raw) end)
     if not okD or type(data) ~= "table" then return false, "invalid json" end
@@ -1272,141 +1273,76 @@ local function loadConfig()
     return true, "loaded"
 end
 
--- ── UI Bootstrap (NSMW Shell + Depthso ImGui) ─────────────────────────────────
-
-local ImGui = G.ImGui
-if type(ImGui) ~= "table" then
-    local okI, body = pcall(function()
-        return game:HttpGet("https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua")
-    end)
-    if okI and type(body) == "string" then
-        local fn = loadstring(body, "=imgui")
-        if fn then
-            local okM, mod = pcall(fn)
-            if okM and type(mod) == "table" then ImGui = mod end
-        end
-    end
-end
-
-local UI = G.NSMW_UI
-if type(UI) ~= "table" then
-    local okU, body = pcall(function()
-        return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/init.luau")
-    end)
+-- UI bootstrap (NSMW standalone GUI)
+local guiLib = G.NSMW_GUI
+if type(guiLib) ~= "table" then
+    local okU, body = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau") end)
     if okU and type(body) == "string" then
-        local fn = loadstring(body, "=nsmw-ui")
+        local fn = loadstring(body, "=nsmw-gui")
         if fn then
             local okM, mod = pcall(fn)
-            if okM and type(mod) == "table" then UI = mod end
+            if okM and type(mod) == "table" then guiLib = mod end
         end
     end
 end
 
-local Window = nil
-if type(ImGui) == "table" and type(UI) == "table" then
-    G.ImGui = ImGui
-    G.NSMW_UI = UI
-    pcall(function()
-        local pg = LP:FindFirstChildOfClass("PlayerGui")
-        if pg and ImGui.ScreenGui and ImGui.ScreenGui.Parent ~= pg then
-            ImGui.ScreenGui.Parent = pg
-        end
-    end)
-
-    local Layout
-    Window, Layout = UI.window(ImGui, {
-        game = "Universal · LARP",
-        width = 650,
-        height = 550,
+local ui = nil
+if type(guiLib) == "table" then
+    G.NSMW_GUI = guiLib
+    ui = guiLib.new({
+        title = "NSMW  ·  Universal",
+        config_path = "NSMW_UI/universal_ui.json",
+        on_unload = function() if S.unload then S.unload() end end,
     })
-    S.window = Window
+    S.window = ui
 
-    local T = {
-        Avatar  = Window:CreateTab({ Name = "Avatar" }),
-        Persona = Window:CreateTab({ Name = "Persona" }),
-        Anim    = Window:CreateTab({ Name = "Anims" }),
-        Scene   = Window:CreateTab({ Name = "Scene" }),
-        Util    = Window:CreateTab({ Name = "Utility" }),
-        About   = Window:CreateTab({ Name = "About" }),
-    }
-
-    local BUILDING = true
-    local function sec(tab, title, open)
-        return tab:CollapsingHeader({ Title = title, Open = open ~= false })
+    local function toast(msg)
+        if ui and msg and msg ~= "" then ui:notify({ title = "Universal", text = tostring(msg), duration = 2.2 }) end
     end
-    local function lbl(parent, text)
-        local inst
-        local w = parent:Label({ Text = tostring(text or ""), NewInstanceCallback = function(x) inst = x end })
-        return w, function(t) pcall(function() (inst or w).Text = tostring(t) end) end
-    end
-    local function chk(parent, key, cfg)
-        local cb = cfg.Callback
-        cfg.Callback = function(_, v) if not BUILDING and cb then cb(v and true or false) end end
-        local w = parent:Checkbox(cfg)
+    local function toggle(group, key, title, cb, desc)
+        local w = group:create_toggle({ bind_id = key, title = title, description = desc, default = S.cfg[key] == true, callback = cb })
         if key then S.uiChk[key] = w end
         return w
     end
-    local function sld(parent, cfg)
-        local cb = cfg.Callback
-        cfg.Callback = function(_, v) if not BUILDING and cb then cb(v) end end
-        return parent:Slider(cfg)
-    end
-    local function btn(parent, cfg)
-        return parent:Button(cfg)
+    local function slider(group, key, title, mn, mx, inc, rounding, suffix, cb)
+        local w = group:create_slider(nil, { title = title, minimum = mn, maximum = mx, default = S.cfg[key], increment = inc, rounding = rounding, suffix = suffix, callback = cb })
+        if key then S.uiChk[key] = w end
+        return w
     end
 
     syncUiFromCfg = function()
-        BUILDING = true
         for k, w in pairs(S.uiChk) do
-            if S.cfg[k] ~= nil then
-                pcall(function()
-                    if type(w.SetValue) == "function" then w:SetValue(S.cfg[k]) end
-                end)
+            if S.cfg[k] ~= nil and type(w.set_value) == "function" then
+                pcall(function() w:set_value(S.cfg[k], true) end)
             end
         end
-        BUILDING = false
     end
 
-    -- Tab 1: Avatar
-    local function buildAvatarTab()
-        local tab = T.Avatar
-        tab:Separator({ Text = "NSMW  |  Universal Avatar & LARP Cosmetics" })
-        local _, setAvStatus = lbl(tab, "client-side visual cosmetics")
+    local avatarTab = ui:create_tab("Avatar", "file:cosmetics", "Main")
+    local personaTab = ui:create_tab("Persona", "file:player", "Main")
+    local animTab = ui:create_tab("Anims", "file:songs", "Main")
+    local sceneTab = ui:create_tab("Scene", "file:visual", "Visuals")
+    local utilTab = ui:create_tab("Utility", "file:bolt", "Misc")
 
-        local s0 = sec(tab, "1-Click LARP Outfits", true)
-        local oRow = s0:Row()
-        for _, p in ipairs({
-            { label = "Rich OG", key = "RichOG" },
-            { label = "Violet Valk", key = "VioletValk" },
-            { label = "Classic 2012", key = "Classic2012" },
-            { label = "Dev / Admin", key = "DevAdmin" },
-        }) do
-            btn(oRow, { Text = p.label, Callback = function()
-                local _, msg = applyOutfitPreset(p.key); setAvStatus(msg)
-            end })
-        end
+    -- Avatar tab
+    do
+        local gOutfits = avatarTab:create_group("1-Click Outfits", "left")
+        local outfitMap = { ["Rich OG"] = "RichOG", ["Violet Valk"] = "VioletValk", ["Classic 2012"] = "Classic2012", ["Dev / Admin"] = "DevAdmin" }
+        local selOutfit = "Rich OG"
+        gOutfits:create_dropdown(nil, { title = "Outfit Preset", options = { "Rich OG", "Violet Valk", "Classic 2012", "Dev / Admin" }, default = selOutfit, callback = function(v) selOutfit = v end })
+        gOutfits:create_button(nil, { title = "Apply Outfit", button_text = "Apply", callback = function() local _, m = applyOutfitPreset(outfitMap[selOutfit]); toast(m) end })
 
-        local s1 = sec(tab, "Body Cosmetics (Auto-reapply on respawn)", true)
-        chk(s1, "korblox", { Label = "Korblox Right Leg", Value = S.cfg.korblox, Callback = function(v)
-            S.cfg.korblox = v; applyKorblox(v); setAvStatus("Korblox " .. (v and "ON" or "off"))
-        end })
-        chk(s1, "headless", { Label = "Headless Head", Value = S.cfg.headless, Callback = function(v)
-            S.cfg.headless = v; applyHeadless(v); setAvStatus("Headless " .. (v and "ON" or "off"))
-        end })
+        local gBody = avatarTab:create_group("Body Cosmetics", "left")
+        toggle(gBody, "korblox", "Korblox Right Leg", function(v) S.cfg.korblox = v; applyKorblox(v); toast("Korblox " .. (v and "ON" or "off")) end, "Auto-reapplies on respawn")
+        toggle(gBody, "headless", "Headless Head", function(v) S.cfg.headless = v; applyHeadless(v); toast("Headless " .. (v and "ON" or "off")) end, "Auto-reapplies on respawn")
 
-        local s2 = sec(tab, "Avatar Morph / Copy Outfit", true)
+        local gMorph = avatarTab:create_group("Avatar Morph", "left")
         local morphInput = ""
-        s2:InputText({ Label = "Username / UserId", PlaceHolder = "e.g. Builderman or 156", Value = "", Callback = function(_, v)
-            morphInput = tostring(v or "")
-        end })
-        local mRow = s2:Row()
-        btn(mRow, { Text = "Morph Avatar", Callback = function()
-            local ok, msg = morphToUser(morphInput)
-            setAvStatus(msg); say(msg, ok and "info" or "warn")
-        end })
-        btn(mRow, { Text = "Copy Nearest Player", Callback = function()
+        gMorph:create_textbox(nil, { title = "Username / UserId", placeholder = "Builderman or 156", callback = function(v) morphInput = tostring(v or "") end })
+        gMorph:create_button(nil, { title = "Morph Avatar", button_text = "Morph", callback = function() local ok, m = morphToUser(morphInput); toast(m); say(m, ok and "info" or "warn") end })
+        gMorph:create_button(nil, { title = "Copy Nearest Player", button_text = "Copy", callback = function()
             local myRoot = rootOf(char())
-            if not myRoot then setAvStatus("no character"); return end
+            if not myRoot then toast("no character"); return end
             local best, bestD = nil, math.huge
             for _, p in ipairs(Players:GetPlayers()) do
                 if p ~= LP and rootOf(p.Character) then
@@ -1414,374 +1350,185 @@ if type(ImGui) == "table" and type(UI) == "table" then
                     if d < bestD then best, bestD = p, d end
                 end
             end
-            if not best then setAvStatus("no other player nearby"); return end
-            local ok, msg = morphToUser(tostring(best.UserId))
-            setAvStatus(ok and ("copied " .. best.Name) or msg)
+            if not best then toast("no other player nearby"); return end
+            local ok, m = morphToUser(tostring(best.UserId))
+            toast(ok and ("copied " .. best.Name) or m)
         end })
-        btn(mRow, { Text = "Restore Avatar", Callback = function()
-            local _, msg = restoreAvatar(); setAvStatus(msg)
-        end })
+        gMorph:create_button(nil, { title = "Restore Avatar", button_text = "Reset", callback = function() local _, m = restoreAvatar(); toast(m) end })
 
-        local s3 = sec(tab, "Limited / Classic Accessory Equipper", true)
-        local accInput = ""
-        s3:InputText({ Label = "Asset ID", PlaceHolder = "e.g. 21070012", Value = "", Callback = function(_, v)
-            accInput = tostring(v or "")
-        end })
-        local aRow = s3:Row()
-        btn(aRow, { Text = "Equip ID", Callback = function()
-            local ok, msg = equipAssetId(accInput)
-            setAvStatus(msg); say(msg, ok and "info" or "warn")
-        end })
-        btn(aRow, { Text = "Remove Added", Callback = function()
-            local n = clearAddedAccessories()
-            setAvStatus("removed " .. tostring(n) .. " accessories")
-        end })
-        local pRow1, pRow2, pRow3 = s3:Row(), s3:Row(), s3:Row()
-        for i, p in ipairs(ACC_PRESETS) do
-            local r = i <= 4 and pRow1 or (i <= 8 and pRow2 or pRow3)
-            btn(r, { Text = p.name, Callback = function()
-                local _, msg = equipAssetId(p.id); setAvStatus(p.name .. ": " .. msg)
-            end })
-        end
-        sld(s3, { Label = "Last Acc Offset Y", Value = S.cfg.accOffY, MinValue = -2.0, MaxValue = 2.0, Format = "%.2f", Callback = function(v)
-            S.cfg.accOffY = v; applyLastAccOffset()
-        end })
-        sld(s3, { Label = "Last Acc Offset Z", Value = S.cfg.accOffZ, MinValue = -2.0, MaxValue = 2.0, Format = "%.2f", Callback = function(v)
-            S.cfg.accOffZ = v; applyLastAccOffset()
-        end })
-        sld(s3, { Label = "Last Acc Scale", Value = S.cfg.accScale, MinValue = 0.5, MaxValue = 2.0, Format = "%.2fx", Callback = function(v)
-            S.cfg.accScale = v; applyLastAccOffset()
-        end })
-
-        local s4 = sec(tab, "Face, Clothing & Skin Tone", false)
-        local faceIn, shirtIn, pantsIn = "", "", ""
-        local fRow1, fRow2 = s4:Row(), s4:Row()
-        for i, f in ipairs(FACE_PRESETS) do
-            btn(i <= 3 and fRow1 or fRow2, { Text = f.name, Callback = function()
-                local _, msg = applyFace(f.id); setAvStatus(f.name .. " (" .. msg .. ")")
-            end })
-        end
-        s4:InputText({ Label = "Custom Face ID", PlaceHolder = "blank = restore", Value = "", Callback = function(_, v) faceIn = tostring(v or "") end })
-        local fcRow = s4:Row()
-        btn(fcRow, { Text = "Apply Face", Callback = function() local _, m = applyFace(faceIn); setAvStatus(m) end })
-        btn(fcRow, { Text = "Restore Face", Callback = function() local _, m = applyFace(""); setAvStatus(m) end })
-        s4:InputText({ Label = "Shirt Template ID", PlaceHolder = "blank = restore", Value = "", Callback = function(_, v) shirtIn = tostring(v or "") end })
-        s4:InputText({ Label = "Pants Template ID", PlaceHolder = "blank = restore", Value = "", Callback = function(_, v) pantsIn = tostring(v or "") end })
-        local clRow = s4:Row()
-        btn(clRow, { Text = "Apply Shirt", Callback = function() local _, m = applyClothing("Shirt", shirtIn); setAvStatus(m) end })
-        btn(clRow, { Text = "Apply Pants", Callback = function() local _, m = applyClothing("Pants", pantsIn); setAvStatus(m) end })
-        btn(clRow, { Text = "Restore Clothes", Callback = function() applyClothing("Shirt", ""); applyClothing("Pants", ""); setAvStatus("clothes restored") end })
-        local skRow = s4:Row()
-        for _, sk in ipairs(SKIN_PRESETS) do
-            btn(skRow, { Text = sk.name, Callback = function() applySkinTone(sk.c); setAvStatus("skin: " .. sk.name) end })
-        end
-        btn(s4, { Text = "Restore Skin Tone", Callback = function() local _, m = applySkinTone(nil); setAvStatus(m) end })
-
-        local s5 = sec(tab, "R15 Proportions", false)
-        sld(s5, { Label = "Height", Value = S.cfg.scaleH, MinValue = 0.5, MaxValue = 2.0, Format = "%.2f", Callback = function(v)
-            S.cfg.scaleH = v; applyScale()
-        end })
-        sld(s5, { Label = "Width / Depth", Value = S.cfg.scaleW, MinValue = 0.5, MaxValue = 2.0, Format = "%.2f", Callback = function(v)
-            S.cfg.scaleW = v; applyScale()
-        end })
-        sld(s5, { Label = "Head Scale", Value = S.cfg.scaleHead, MinValue = 0.5, MaxValue = 2.5, Format = "%.2f", Callback = function(v)
-            S.cfg.scaleHead = v; applyScale()
-        end })
-        btn(s5, { Text = "Reset Scale", Callback = function()
+        local gScale = avatarTab:create_group("R15 Proportions", "left")
+        slider(gScale, "scaleH", "Height", 0.5, 2.0, 0.05, false, "", function(v) S.cfg.scaleH = v; applyScale() end)
+        slider(gScale, "scaleW", "Width / Depth", 0.5, 2.0, 0.05, false, "", function(v) S.cfg.scaleW = v; applyScale() end)
+        slider(gScale, "scaleHead", "Head Scale", 0.5, 2.5, 0.05, false, "", function(v) S.cfg.scaleHead = v; applyScale() end)
+        gScale:create_button(nil, { title = "Reset Scale", button_text = "Reset", callback = function()
             S.cfg.scaleH, S.cfg.scaleW, S.cfg.scaleHead = 1.0, 1.0, 1.0
-            applyScale(); setAvStatus("scale reset")
+            applyScale(); syncUiFromCfg(); toast("scale reset")
         end })
+
+        local gAcc = avatarTab:create_group("Accessories", "right")
+        local accInput, accNames, accByName = "", {}, {}
+        for _, p in ipairs(accPresets) do accNames[#accNames + 1] = p.name; accByName[p.name] = p.id end
+        local selAcc = accNames[1]
+        gAcc:create_dropdown(nil, { title = "Limited Preset", options = accNames, default = selAcc, callback = function(v) selAcc = v end })
+        gAcc:create_button(nil, { title = "Equip Preset", button_text = "Equip", callback = function() local _, m = equipAssetId(accByName[selAcc]); toast(selAcc .. ": " .. m) end })
+        gAcc:create_textbox(nil, { title = "Custom Asset ID", placeholder = "21070012", callback = function(v) accInput = tostring(v or "") end })
+        gAcc:create_button(nil, { title = "Equip Asset ID", button_text = "Equip", callback = function() local ok, m = equipAssetId(accInput); toast(m); say(m, ok and "info" or "warn") end })
+        gAcc:create_button(nil, { title = "Remove Added", button_text = "Clear", callback = function() toast("removed " .. tostring(clearAddedAccessories()) .. " accessories") end })
+        slider(gAcc, "accOffY", "Last Acc Offset Y", -2.0, 2.0, 0.05, false, "", function(v) S.cfg.accOffY = v; applyLastAccOffset() end)
+        slider(gAcc, "accOffZ", "Last Acc Offset Z", -2.0, 2.0, 0.05, false, "", function(v) S.cfg.accOffZ = v; applyLastAccOffset() end)
+        slider(gAcc, "accScale", "Last Acc Scale", 0.5, 2.0, 0.05, false, "x", function(v) S.cfg.accScale = v; applyLastAccOffset() end)
+
+        local gLook = avatarTab:create_group("Face, Clothing & Skin", "right")
+        local faceNames, faceByName = {}, {}
+        for _, f in ipairs(facePresets) do faceNames[#faceNames + 1] = f.name; faceByName[f.name] = f.id end
+        local faceIn, shirtIn, pantsIn = "", "", ""
+        gLook:create_dropdown(nil, { title = "Face Preset", options = faceNames, default = faceNames[1], callback = function(v) local _, m = applyFace(faceByName[v]); toast(v .. " (" .. m .. ")") end })
+        gLook:create_textbox(nil, { title = "Custom Face ID", placeholder = "blank = restore", callback = function(v) faceIn = tostring(v or "") end })
+        gLook:create_button(nil, { title = "Apply Face", button_text = "Apply", callback = function() local _, m = applyFace(faceIn); toast(m) end })
+        gLook:create_button(nil, { title = "Restore Face", button_text = "Reset", callback = function() local _, m = applyFace(""); toast(m) end })
+        gLook:create_textbox(nil, { title = "Shirt Template ID", placeholder = "blank = restore", callback = function(v) shirtIn = tostring(v or "") end })
+        gLook:create_textbox(nil, { title = "Pants Template ID", placeholder = "blank = restore", callback = function(v) pantsIn = tostring(v or "") end })
+        gLook:create_button(nil, { title = "Apply Shirt", button_text = "Apply", callback = function() local _, m = applyClothing("Shirt", shirtIn); toast(m) end })
+        gLook:create_button(nil, { title = "Apply Pants", button_text = "Apply", callback = function() local _, m = applyClothing("Pants", pantsIn); toast(m) end })
+        gLook:create_button(nil, { title = "Restore Clothes", button_text = "Reset", callback = function() applyClothing("Shirt", ""); applyClothing("Pants", ""); toast("clothes restored") end })
+        local skinNames, skinByName = {}, {}
+        for _, sk in ipairs(skinPresets) do skinNames[#skinNames + 1] = sk.name; skinByName[sk.name] = sk.c end
+        gLook:create_dropdown(nil, { title = "Skin Tone", options = skinNames, default = skinNames[1], callback = function(v) applySkinTone(skinByName[v]); toast("skin: " .. v) end })
+        gLook:create_button(nil, { title = "Restore Skin Tone", button_text = "Reset", callback = function() local _, m = applySkinTone(nil); toast(m) end })
     end
 
-    -- Tab 2: Persona
-    local function buildPersonaTab()
-        local tab = T.Persona
-        tab:Separator({ Text = "NSMW  |  Overhead Titles, Fake Chat, Glow Aura & Stats" })
-        local _, setPStatus = lbl(tab, "client-side persona & screenshot tools")
+    -- Persona tab
+    do
+        local colorNames, colorIdxByName = {}, {}
+        for i, c in ipairs(colorPalette) do colorNames[#colorNames + 1] = c.name; colorIdxByName[c.name] = i end
 
-        local s1 = sec(tab, "Overhead Badge, Verified & DisplayName", true)
-        chk(s1, "tagOn", { Label = "Show Custom Overhead Title", Value = S.cfg.tagOn, Callback = function(v)
-            S.cfg.tagOn = v; syncTag()
+        local gTag = personaTab:create_group("Overhead & DisplayName", "left")
+        toggle(gTag, "tagOn", "Show Overhead Title", function(v) S.cfg.tagOn = v; syncTag() end)
+        toggle(gTag, "verified", "Verified Badge (\u{E000})", function(v) S.cfg.verified = v; syncTag(); applyDisplayName(S.cfg.dispName) end)
+        gTag:create_textbox(nil, { title = "Title Text", default = S.cfg.tagText, placeholder = "[OWNER]", callback = function(v) S.cfg.tagText = tostring(v or ""); syncTag() end })
+        gTag:create_dropdown(nil, { title = "Title Preset", options = { "[OWNER]", "[DEV]", "[ADMIN]", "[VIP]", "[MOD]" }, default = "[OWNER]", callback = function(v)
+            S.cfg.tagText, S.cfg.tagOn = v, true
+            syncTag(); syncUiFromCfg(); toast("tag: " .. v)
         end })
-        chk(s1, "verified", { Label = "Verified Badge (\u{E000}) on Title & DisplayName", Value = S.cfg.verified, Callback = function(v)
-            S.cfg.verified = v; syncTag(); applyDisplayName(S.cfg.dispName)
+        gTag:create_dropdown(nil, { title = "Title Color", options = colorNames, default = colorNames[S.cfg.tagColorIdx] or colorNames[1], callback = function(v)
+            S.cfg.tagColorIdx = colorIdxByName[v] or 1; syncTag(); toast("title color: " .. v)
         end })
-        s1:InputText({ Label = "Title Text", PlaceHolder = "[OWNER]", Value = S.cfg.tagText, Callback = function(_, v)
-            S.cfg.tagText = tostring(v or ""); syncTag()
-        end })
-        local tRow = s1:Row()
-        for _, preset in ipairs({ "[OWNER]", "[DEV]", "[ADMIN]", "[VIP]", "[MOD]" }) do
-            btn(tRow, { Text = preset, Callback = function()
-                S.cfg.tagText = preset; S.cfg.tagOn = true; syncTag(); syncUiFromCfg(); setPStatus("tag: " .. preset)
-            end })
-        end
-        btn(s1, { Text = "Cycle Title Color", Callback = function()
-            S.cfg.tagColorIdx = (S.cfg.tagColorIdx % #COLORS) + 1
-            syncTag(); setPStatus("title color: " .. COLORS[S.cfg.tagColorIdx].name)
-        end })
-        s1:InputText({ Label = "Local DisplayName", PlaceHolder = "blank = restore", Value = "", Callback = function(_, v)
-            S.cfg.dispName = tostring(v or ""); applyDisplayName(S.cfg.dispName)
+        gTag:create_textbox(nil, { title = "Local DisplayName", placeholder = "blank = restore", callback = function(v) S.cfg.dispName = tostring(v or ""); applyDisplayName(S.cfg.dispName) end })
+
+        local gAura = personaTab:create_group("Aura & Trail", "left")
+        toggle(gAura, "auraOn", "Glow Highlight + Aura", function(v) S.cfg.auraOn = v; syncAura() end)
+        toggle(gAura, "trailOn", "Neon Movement Trail", function(v) S.cfg.trailOn = v; syncTrail() end)
+        gAura:create_dropdown(nil, { title = "Aura Color", options = colorNames, default = colorNames[S.cfg.auraColorIdx] or colorNames[1], callback = function(v)
+            S.cfg.auraColorIdx = colorIdxByName[v] or 1; syncAura(); syncTrail(); toast("aura color: " .. v)
         end })
 
-        local sChat = sec(tab, "Fake System Chat & Bubble Chat (Client-Side)", true)
+        local gChat = personaTab:create_group("Fake Chat (Client-Side)", "right")
         local chatMsg = ""
-        sChat:InputText({ Label = "Message", PlaceHolder = "[SYSTEM] message...", Value = "", Callback = function(_, v)
-            chatMsg = tostring(v or "")
+        gChat:create_textbox(nil, { title = "Message", placeholder = "[SYSTEM] message...", callback = function(v) chatMsg = tostring(v or "") end })
+        gChat:create_button(nil, { title = "Send System Chat", button_text = "Send", callback = function() local _, m = sendFakeSystemChat(chatMsg); toast(m) end })
+        gChat:create_button(nil, { title = "Show Bubble Chat", button_text = "Show", callback = function() local _, m = sendFakeBubble(chatMsg); toast(m) end })
+        gChat:create_button(nil, { title = "Preset: Unbox Dominus", button_text = "Send", callback = function()
+            local _, m = sendFakeSystemChat("[SYSTEM] " .. LP.DisplayName .. " unboxed Dominus Empyreus (0.001%)!"); toast(m)
         end })
-        local chRow1 = sChat:Row()
-        btn(chRow1, { Text = "Send System Chat", Callback = function()
-            local _, m = sendFakeSystemChat(chatMsg); setPStatus(m)
-        end })
-        btn(chRow1, { Text = "Show Bubble", Callback = function()
-            local _, m = sendFakeBubble(chatMsg); setPStatus(m)
-        end })
-        local chRow2 = sChat:Row()
-        btn(chRow2, { Text = "Unbox Dominus", Callback = function()
-            local _, m = sendFakeSystemChat("[SYSTEM] " .. LP.DisplayName .. " unboxed Dominus Empyreus (0.001%)!")
-            setPStatus(m)
-        end })
-        btn(chRow2, { Text = "Admin Joined", Callback = function()
-            local _, m = sendFakeSystemChat("[SERVER] Developer " .. LP.DisplayName .. " has joined the server.")
-            setPStatus(m)
+        gChat:create_button(nil, { title = "Preset: Admin Joined", button_text = "Send", callback = function()
+            local _, m = sendFakeSystemChat("[SERVER] Developer " .. LP.DisplayName .. " has joined the server."); toast(m)
         end })
 
-        local s2 = sec(tab, "Character Aura & Trail", true)
-        chk(s2, "auraOn", { Label = "Glow Highlight + Particle Aura", Value = S.cfg.auraOn, Callback = function(v)
-            S.cfg.auraOn = v; syncAura()
-        end })
-        chk(s2, "trailOn", { Label = "Neon Movement Trail", Value = S.cfg.trailOn, Callback = function(v)
-            S.cfg.trailOn = v; syncTrail()
-        end })
-        btn(s2, { Text = "Cycle Aura Color", Callback = function()
-            S.cfg.auraColorIdx = (S.cfg.auraColorIdx % #COLORS) + 1
-            syncAura(); syncTrail(); setPStatus("aura color: " .. COLORS[S.cfg.auraColorIdx].name)
-        end })
-
-        local s3 = sec(tab, "Local Leaderstats Editor (Screenshots)", true)
+        local gStats = personaTab:create_group("Leaderstats Editor", "right")
         local ls = LP:FindFirstChild("leaderstats")
         local avail = {}
-        if ls then
-            for _, ch in ipairs(ls:GetChildren()) do avail[#avail + 1] = ch.Name end
-        end
-        local statName = avail[1] or ""
-        local statVal = ""
-        local _, setSelStat = lbl(s3, #avail > 0 and ("Selected: " .. statName) or "No leaderstats in this game")
+        if ls then for _, ch in ipairs(ls:GetChildren()) do avail[#avail + 1] = ch.Name end end
+        local statName, statVal = avail[1] or "", ""
         if #avail > 0 then
-            local pillRow = s3:Row()
-            for i = 1, math.min(6, #avail) do
-                local nm = avail[i]
-                btn(pillRow, { Text = nm, Callback = function()
-                    statName = nm; setSelStat("Selected: " .. nm)
-                end })
-            end
+            gStats:create_dropdown(nil, { title = "Stat", options = avail, default = statName, callback = function(v) statName = v end })
+        else
+            gStats:create_label(nil, { title = "Leaderstats", text = "No leaderstats found in this game." })
         end
-        s3:InputText({ Label = "Fake Value", PlaceHolder = "99999", Value = "", Callback = function(_, v)
-            statVal = tostring(v or "")
-        end })
-        local lRow = s3:Row()
-        btn(lRow, { Text = "Apply Value", Callback = function()
-            local _, msg = spoofLeaderstat(statName, statVal); setPStatus(msg)
-        end })
-        btn(lRow, { Text = "Restore Real Stats", Callback = function()
-            local n = restoreLeaderstats(); setPStatus("restored " .. tostring(n) .. " stats")
-        end })
+        gStats:create_textbox(nil, { title = "Fake Value", placeholder = "99999", callback = function(v) statVal = tostring(v or "") end })
+        gStats:create_button(nil, { title = "Apply Value", button_text = "Apply", callback = function() local _, m = spoofLeaderstat(statName, statVal); toast(m) end })
+        gStats:create_button(nil, { title = "Restore Real Stats", button_text = "Reset", callback = function() toast("restored " .. tostring(restoreLeaderstats()) .. " stats") end })
     end
 
-    -- Tab 3: Animations
-    local function buildAnimTab()
-        local tab = T.Anim
-        tab:Separator({ Text = "NSMW  |  Animation Packs, Emote Player & Pose Freeze" })
-        local _, setAnStatus = lbl(tab, "pack: Default")
-
-        local s1 = sec(tab, "R15 Animation Packs", true)
-        local r1, r2, r3 = s1:Row(), s1:Row(), s1:Row()
-        for i, p in ipairs(ANIM_PACKS) do
-            local row = i <= 4 and r1 or (i <= 8 and r2 or r3)
-            btn(row, { Text = p.name, Callback = function()
-                local _, msg = applyAnimPack(p.name); setAnStatus(msg)
-            end })
-        end
-
-        local s2 = sec(tab, "Custom Animation Player & Pose Freeze", true)
-        local animId = ""
-        s2:InputText({ Label = "Animation ID", PlaceHolder = "e.g. 507771019", Value = "", Callback = function(_, v)
-            animId = tostring(v or "")
+    -- Animations tab
+    do
+        local gPack = animTab:create_group("R15 Animation Packs", "left")
+        local packNames = {}
+        for _, p in ipairs(animPacks) do packNames[#packNames + 1] = p.name end
+        gPack:create_dropdown(nil, { title = "Animation Pack", options = packNames, default = S.cfg.animPack or "Default", callback = function(v)
+            local _, m = applyAnimPack(v); toast(m)
         end })
-        sld(s2, { Label = "Playback Speed", Value = S.cfg.animSpeed, MinValue = 0.2, MaxValue = 3.0, Format = "%.2fx", Callback = function(v)
+
+        local gAnim = animTab:create_group("Custom Animation & Pose", "right")
+        local animId = ""
+        gAnim:create_textbox(nil, { title = "Animation ID", placeholder = "507771019", callback = function(v) animId = tostring(v or "") end })
+        slider(gAnim, "animSpeed", "Playback Speed", 0.2, 3.0, 0.05, false, "x", function(v)
             S.cfg.animSpeed = v
             if S.animTrack and not S.cfg.poseFreeze then pcall(function() S.animTrack:AdjustSpeed(v) end) end
-        end })
-        local cRow = s2:Row()
-        btn(cRow, { Text = "Play Animation", Callback = function()
-            local _, msg = playCustomAnim(animId); setAnStatus(msg)
-        end })
-        btn(cRow, { Text = "Stop Animation", Callback = function()
-            stopCustomAnim(); syncUiFromCfg(); setAnStatus("stopped")
-        end })
-        chk(s2, "poseFreeze", { Label = "Freeze Pose (pause animation for screenshots)", Value = S.cfg.poseFreeze, Callback = function(v)
-            setPoseFreeze(v); setAnStatus("pose freeze " .. (v and "ON" or "off"))
-        end })
-        sld(s2, { Label = "Frozen Pose Frame", Value = S.cfg.poseFrac, MinValue = 0.0, MaxValue = 1.0, Format = "%.2f", Callback = function(v)
-            updatePoseFrame(v)
-        end })
+        end)
+        gAnim:create_button(nil, { title = "Play Animation", button_text = "Play", callback = function() local _, m = playCustomAnim(animId); toast(m) end })
+        gAnim:create_button(nil, { title = "Stop Animation", button_text = "Stop", callback = function() stopCustomAnim(); syncUiFromCfg(); toast("stopped") end })
+        toggle(gAnim, "poseFreeze", "Freeze Pose", function(v) setPoseFreeze(v); toast("pose freeze " .. (v and "ON" or "off")) end, "Pause animation for screenshots")
+        slider(gAnim, "poseFrac", "Frozen Pose Frame", 0.0, 1.0, 0.02, false, "", function(v) updatePoseFrame(v) end)
     end
 
-    -- Tab 4: Camera & Scene
-    local function buildSceneTab()
-        local tab = T.Scene
-        tab:Separator({ Text = "NSMW  |  Freecam, Orbit Showcase, Shaders & Lighting" })
-        local _, setScStatus = lbl(tab, "shader: Default")
+    -- Scene tab
+    do
+        local gCam = sceneTab:create_group("Freecam & Orbit", "left")
+        toggle(gCam, "freecam", "Freecam (Shift+P)", function(v) setFreecam(v); syncUiFromCfg() end, "WASD + Q/E + Right-Click look")
+        slider(gCam, "freecamSpeed", "Freecam Speed", 10, 160, 1, true, "", function(v) S.cfg.freecamSpeed = v end)
+        toggle(gCam, "orbitCam", "Auto Orbit Showcase", function(v) setOrbitCam(v); syncUiFromCfg() end, "360° camera around avatar")
+        slider(gCam, "orbitSpeed", "Orbit Speed", 0.1, 2.5, 0.05, false, "", function(v) S.cfg.orbitSpeed = v end)
+        slider(gCam, "orbitDist", "Orbit Distance", 5, 24, 1, true, " st", function(v) S.cfg.orbitDist = v end)
 
-        local s1 = sec(tab, "Cinematic Freecam (Shift+P) & Orbit Showcase", true)
-        chk(s1, "freecam", { Label = "Enable Freecam (WASD + Q/E + Right-Click look)", Value = S.cfg.freecam, Callback = function(v)
-            setFreecam(v); syncUiFromCfg()
-        end })
-        sld(s1, { Label = "Freecam Speed", Value = S.cfg.freecamSpeed, MinValue = 10, MaxValue = 160, Format = "%.0f", Callback = function(v)
-            S.cfg.freecamSpeed = v
-        end })
-        chk(s1, "orbitCam", { Label = "Auto Orbit Showcase Camera (360° around avatar)", Value = S.cfg.orbitCam, Callback = function(v)
-            setOrbitCam(v); syncUiFromCfg()
-        end })
-        sld(s1, { Label = "Orbit Speed", Value = S.cfg.orbitSpeed, MinValue = 0.1, MaxValue = 2.5, Format = "%.2f", Callback = function(v)
-            S.cfg.orbitSpeed = v
-        end })
-        sld(s1, { Label = "Orbit Distance", Value = S.cfg.orbitDist, MinValue = 5, MaxValue = 24, Format = "%.0f studs", Callback = function(v)
-            S.cfg.orbitDist = v
+        local gSh = sceneTab:create_group("Shaders", "left")
+        gSh:create_dropdown(nil, { title = "Color Grading", options = { "Default", "Warm", "Cyber", "Moody", "Vibrant", "Vintage" }, default = "Default", callback = function(v)
+            local _, m = applyShader(v); toast(m)
         end })
 
-        local sSh = sec(tab, "Shader / Color Grading Presets", true)
-        local shRow1, shRow2 = sSh:Row(), sSh:Row()
-        for i, nm in ipairs({ "Default", "Warm", "Cyber", "Moody", "Vibrant", "Vintage" }) do
-            btn(i <= 3 and shRow1 or shRow2, { Text = nm, Callback = function()
-                local _, m = applyShader(nm); setScStatus(m)
-            end })
-        end
-
-        local s2 = sec(tab, "Camera & Lighting", true)
-        chk(s2, "fovOn", { Label = "Override FOV", Value = S.cfg.fovOn, Callback = function(v)
-            S.cfg.fovOn = v; applyFov()
-        end })
-        sld(s2, { Label = "FOV", Value = S.cfg.fovVal, MinValue = 40, MaxValue = 120, Format = "%.0f", Callback = function(v)
-            S.cfg.fovVal = math.floor(v + 0.5); if S.cfg.fovOn then applyFov() end
-        end })
-        chk(s2, "fullbright", { Label = "Fullbright", Value = S.cfg.fullbright, Callback = function(v)
-            S.cfg.fullbright = v; applyLighting()
-        end })
-        chk(s2, "noFog", { Label = "No Fog", Value = S.cfg.noFog, Callback = function(v)
-            S.cfg.noFog = v; applyLighting()
-        end })
-        chk(s2, "clockOn", { Label = "Override Time of Day", Value = S.cfg.clockOn, Callback = function(v)
-            S.cfg.clockOn = v; applyLighting()
-        end })
-        sld(s2, { Label = "Time of Day (hours)", Value = S.cfg.clockVal, MinValue = 0, MaxValue = 24, Format = "%.1f", Callback = function(v)
-            S.cfg.clockVal = v; if S.cfg.clockOn then applyLighting() end
-        end })
-        chk(s2, "cleanShot", { Label = "Clean Screenshot Mode (hide game HUDs)", Value = S.cfg.cleanShot, Callback = function(v)
-            S.cfg.cleanShot = v; applyCleanShot(v)
-        end })
+        local gLight = sceneTab:create_group("Camera & Lighting", "right")
+        toggle(gLight, "fovOn", "Override FOV", function(v) S.cfg.fovOn = v; applyFov() end)
+        slider(gLight, "fovVal", "FOV", 40, 120, 1, true, "", function(v) S.cfg.fovVal = math.floor(v + 0.5); if S.cfg.fovOn then applyFov() end end)
+        toggle(gLight, "fullbright", "Fullbright", function(v) S.cfg.fullbright = v; applyLighting() end)
+        toggle(gLight, "noFog", "No Fog", function(v) S.cfg.noFog = v; applyLighting() end)
+        toggle(gLight, "clockOn", "Override Time of Day", function(v) S.cfg.clockOn = v; applyLighting() end)
+        slider(gLight, "clockVal", "Time of Day", 0, 24, 0.5, false, "h", function(v) S.cfg.clockVal = v; if S.cfg.clockOn then applyLighting() end end)
+        toggle(gLight, "cleanShot", "Clean Screenshot Mode", function(v) S.cfg.cleanShot = v; applyCleanShot(v) end, "Hide game HUDs")
     end
 
-    -- Tab 5: Utility
-    local function buildUtilTab()
-        local tab = T.Util
-        tab:Separator({ Text = "NSMW  |  Utility & Config" })
-        local _, setUStatus = lbl(tab, string.format("PlaceId: %d", game.PlaceId))
-
-        local s1 = sec(tab, "Session & Performance", true)
-        chk(s1, "antiAfk", { Label = "Anti-AFK (prevent 20m idle kick)", Value = S.cfg.antiAfk, Callback = function(v)
-            S.cfg.antiAfk = v
+    -- Utility tab
+    do
+        local gSess = utilTab:create_group("Session & Performance", "left")
+        toggle(gSess, "antiAfk", "Anti-AFK", function(v) S.cfg.antiAfk = v end, "Prevent 20m idle kick")
+        local fpsMap = { ["60"] = 60, ["120"] = 120, ["240"] = 240, ["Uncap"] = 0 }
+        gSess:create_dropdown(nil, { title = "FPS Cap", options = { "60", "120", "240", "Uncap" }, default = "Uncap", callback = function(v)
+            if type(setfpscap) == "function" then pcall(setfpscap, fpsMap[v] or 0); toast("FPS cap: " .. v)
+            else toast("setfpscap unavailable") end
         end })
-        local fRow = s1:Row()
-        for _, cap in ipairs({ 60, 120, 240, 0 }) do
-            btn(fRow, { Text = cap == 0 and "FPS: Uncap" or ("FPS: " .. tostring(cap)), Callback = function()
-                if type(setfpscap) == "function" then
-                    pcall(setfpscap, cap)
-                    setUStatus("FPS cap set to " .. (cap == 0 and "unlimited" or tostring(cap)))
-                else
-                    setUStatus("setfpscap unavailable")
-                end
-            end })
-        end
-        local sRow = s1:Row()
-        btn(sRow, { Text = "Copy JobId", Callback = function()
-            if type(setclipboard) == "function" then
-                pcall(setclipboard, tostring(game.JobId))
-                setUStatus("copied JobId")
-            else
-                setUStatus("JobId: " .. tostring(game.JobId))
-            end
+        gSess:create_button(nil, { title = "Copy JobId", button_text = "Copy", callback = function()
+            if type(setclipboard) == "function" then pcall(setclipboard, tostring(game.JobId)); toast("copied JobId")
+            else toast("JobId: " .. tostring(game.JobId)) end
         end })
-        btn(sRow, { Text = "Rejoin Server", Callback = function()
+        gSess:create_button(nil, { title = "Rejoin Server", button_text = "Rejoin", callback = function()
             pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LP) end)
         end })
 
-        local s2 = sec(tab, "Config (nsmw_universal.json)", true)
-        local cRow = s2:Row()
-        btn(cRow, { Text = "Save Config", Callback = function()
-            local _, msg = saveConfig(); setUStatus("config: " .. msg)
-        end })
-        btn(cRow, { Text = "Load Config", Callback = function()
-            local _, msg = loadConfig(); setUStatus("config: " .. msg)
-        end })
-        btn(cRow, { Text = "Unload Hub", Callback = function()
-            if S.unload then S.unload() end
-        end })
+        local gCfg = utilTab:create_group("Config", "right")
+        gCfg:create_button(nil, { title = "Save Config", button_text = "Save", callback = function() local _, m = saveConfig(); toast("config: " .. m) end })
+        gCfg:create_button(nil, { title = "Load Config", button_text = "Load", callback = function() local _, m = loadConfig(); toast("config: " .. m) end })
+        gSess:create_label(nil, { title = "PlaceId", text = tostring(game.PlaceId) })
     end
-
-    buildAvatarTab()
-    buildPersonaTab()
-    buildAnimTab()
-    buildSceneTab()
-    buildUtilTab()
-
-    UI.about(T.About, {
-        game = "Universal (LARP)",
-        tagline = "Client-side avatar, cosmetics, persona, animations, and cinematic showcase tools for any Roblox game.",
-        build = "NSMW hub · universal v2.0",
-        what = {
-            "Avatar: 1-Click LARP Outfits, Korblox, Headless, Morph, 12 Limited Accessories + Offset/Scale, Face/Clothes/Skin, R15 Scale.",
-            "Persona: Overhead Badges + Verified, Fake System/Bubble Chat, Glow Aura & Trail, Clickable Leaderstats Editor.",
-            "Anims: 11 R15 Animation Packs, Custom Animation ID Player, and Pose Freeze.",
-            "Scene: Freecam (Shift+P), 360° Orbit Showcase Camera, 5 Shader Presets, FOV, Lighting, Clean Screenshot Mode.",
-        },
-        notes = {
-            "All cosmetics, titles, auras, chat, and stat edits are 100% client-side visual only.",
-            "Loaded automatically by loader.luau when a game has no dedicated NSMW hub.",
-        },
-        controls = "Ctrl+U  window   |   Shift+P  freecam",
+    ui:create_settings({
+        version = "v" .. S.version:match("[%d.]+$"),
+        description = "Client-side avatar, cosmetics, persona, animations, and cinematic showcase tools for any Roblox game.",
+        notes = "Shift + P toggles freecam. All cosmetics, titles, auras, chat, and stat edits are client-side visuals only.",
     })
-
-    UI.tabs(Window, {
-        { name = "Avatar",  tab = T.Avatar },
-        { name = "Persona", tab = T.Persona },
-        { name = "Anims",   tab = T.Anim },
-        { name = "Scene",   tab = T.Scene },
-        { name = "Utility", tab = T.Util },
-        { name = "About",   tab = T.About },
-    }, Layout)
-
-    BUILDING = false
-    pcall(function()
-        Window:SetOpen(true, true)
-        Window:SetVisible(true)
-    end)
 end
 
--- ── Lifecycle Connections ─────────────────────────────────────────────────────
-
+-- Lifecycle connections
 conn(UserInputService.InputBegan:Connect(function(input, processed)
     if processed or UserInputService:GetFocusedTextBox() then return end
-    local ctrl = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
-        or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
-    local shift = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
-        or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
-    if ctrl and input.KeyCode == Enum.KeyCode.U and Window then
-        S.windowVisible = not S.windowVisible
-        pcall(function()
-            if S.windowVisible and not Window.Open then Window:SetOpen(true) end
-            Window:SetVisible(S.windowVisible)
-        end)
-    elseif shift and input.KeyCode == Enum.KeyCode.P then
+    local shift = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
+    if shift and input.KeyCode == Enum.KeyCode.P then
         setFreecam(not S.cfg.freecam)
         if syncUiFromCfg then syncUiFromCfg() end
     end
@@ -1807,10 +1554,10 @@ end))
 
 conn(RunService.Heartbeat:Connect(function()
     if not alive() then return end
-    if S.cfg.tagOn and COLORS[S.cfg.tagColorIdx] and not COLORS[S.cfg.tagColorIdx].c then
+    if S.cfg.tagOn and colorPalette[S.cfg.tagColorIdx] and not colorPalette[S.cfg.tagColorIdx].c then
         syncTag()
     end
-    if (S.cfg.auraOn or S.cfg.trailOn) and COLORS[S.cfg.auraColorIdx] and not COLORS[S.cfg.auraColorIdx].c then
+    if (S.cfg.auraOn or S.cfg.trailOn) and colorPalette[S.cfg.auraColorIdx] and not colorPalette[S.cfg.auraColorIdx].c then
         if S.cfg.auraOn then syncAura() end
         if S.cfg.trailOn then syncTrail() end
     end
@@ -1842,7 +1589,7 @@ S.unload = function()
     pcall(function() applyCleanShot(false) end)
     for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
     S.conns = {}
-    if Window and Window.Remove then pcall(function() Window:Remove() end) end
+    if ui and ui.unload then pcall(function() ui:unload() end) end
 end
 
 S.api = {
@@ -1873,5 +1620,5 @@ S.api = {
 }
 
 pcall(loadConfig)
-say("hub ready v2.0 (generation " .. tostring(MYGEN) .. ")")
+say("hub ready v2.0 (generation " .. tostring(myGen) .. ")")
 return { version = S.version, unload = S.unload }

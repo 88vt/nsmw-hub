@@ -1,78 +1,62 @@
 -- Shared loader: detects the game, fetches its hub, and replaces any previous session.
-local BASE = "https://raw.githubusercontent.com/88vt/nsmw-hub/main/"
+local base = "https://raw.githubusercontent.com/88vt/nsmw-hub/main/"
 
-local PLACES = {
-    [101348054552567] = { slug = "dance",  name = "Dance Now!" },
-    [15234596844]     = { slug = "bladeball", name = "Blade Ball" },
-    [79389059854988]  = { slug = "anime",  name = "My Anime Mine" },
-    [9872472334]      = { slug = "evade",  name = "Evade" },
-    [10324347967]     = { slug = "evade",  name = "Evade (Social Space)" },
-    [76864623342260]  = { slug = "cursed", name = "Cursed Blade" },
+local places = {
+    [101348054552567] = "dance",
+    [15234596844] = "bladeball",
+    [79389059854988] = "anime",
+    [93978595733734] = "violencedistrict",
 }
 
--- Matches all sub-places of a multi-place experience (e.g. Evade Big Team, Pro, VC, Social Space; Demonology Lobby & Job Sites).
-local UNIVERSES = {
-    [3647333358]  = { slug = "evade",        name = "Evade" },
-    [6170143659]  = { slug = "demonology",   name = "Demonology" },
-    [10776692342] = { slug = "snipeanimals", name = "Snipe For Animals" },
+-- Matches all sub-places of multi-place experiences.
+local universes = {
+    [3647333358] = "evade",
+    [6170143659] = "demonology",
+    [9501409571] = "cursed",
+    [10776692342] = "snipeanimals",
+    [6739698191] = "violencedistrict",
 }
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
-local splashGui, splashBg
+local splashGui
+
+local function make(className, props)
+    local inst = Instance.new(className)
+    for k, v in pairs(props) do if k ~= "Parent" then inst[k] = v end end
+    if props.Parent then inst.Parent = props.Parent end
+    return inst
+end
 
 local function splashText(parent, text, y, size, color)
-    local label = Instance.new("TextLabel")
-    label.AnchorPoint = Vector2.new(0.5, 0.5)
-    label.Position = UDim2.fromScale(0.5, y)
-    label.Size = UDim2.new(0.9, 0, 0, size + 12)
-    label.BackgroundTransparency = 1
-    label.Font = Enum.Font.GothamBold
-    label.Text = text
-    label.TextColor3 = color
-    label.TextSize = size
-    label.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-    label.TextStrokeTransparency = 0.45
-    label.Parent = parent
-    return label
+    return make("TextLabel", {
+        Parent = parent, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, y),
+        Size = UDim2.new(0.9, 0, 0, size + 12), BackgroundTransparency = 1, Font = Enum.Font.GothamBold,
+        Text = text, TextColor3 = color, TextSize = size, TextStrokeColor3 = Color3.new(), TextStrokeTransparency = 0.45,
+    })
 end
 
 local function showSplash()
     local lp = Players.LocalPlayer
     local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
     if not pg then return end
-    local gui = Instance.new("ScreenGui")
-    gui.Name = "NSMW_Splash"
-    gui.IgnoreGuiInset = true
-    gui.ResetOnSpawn = false
-    gui.DisplayOrder = 100
-    local bg = Instance.new("Frame")
-    bg.Size = UDim2.fromScale(1, 1)
-    bg.BackgroundTransparency = 1
-    bg.BorderSizePixel = 0
-    bg.Parent = gui
-
+    local gui = make("ScreenGui", { Name = "NSMW_Splash", IgnoreGuiInset = true, ResetOnSpawn = false, DisplayOrder = 100 })
+    local bg = make("Frame", { Parent = gui, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0 })
     splashText(bg, "discord.gg/nsmw", 0.5, 26, Color3.fromRGB(255, 255, 255))
     splashText(bg, "loading ...", 0.56, 14, Color3.fromRGB(200, 200, 210))
     gui.Parent = pg
-    splashGui, splashBg = gui, bg
+    splashGui = gui
+    pcall(function() getgenv().__NSMW_SPLASH_AT = os.clock() end)
 end
 
 local function hideSplash()
-    if not splashGui then return end
-    local gui, bg = splashGui, splashBg
-    splashGui, splashBg = nil, nil
-    if bg then
-        TweenService:Create(bg, TweenInfo.new(0.35), { BackgroundTransparency = 1 }):Play()
-        for _, d in ipairs(bg:GetDescendants()) do
-            if d:IsA("TextLabel") then
-                TweenService:Create(d, TweenInfo.new(0.3), { TextTransparency = 1 }):Play()
-            end
-        end
+    local gui = splashGui
+    if not gui then return end
+    splashGui = nil
+    for _, d in ipairs(gui:GetDescendants()) do
+        if d:IsA("TextLabel") then TweenService:Create(d, TweenInfo.new(0.3), { TextTransparency = 1 }):Play() end
     end
-    task.delay(0.45, function()
-        pcall(function() gui:Destroy() end)
-    end)
+    task.delay(0.45, function() pcall(function() gui:Destroy() end) end)
 end
 
 local function die(msg)
@@ -81,66 +65,52 @@ local function die(msg)
     return nil
 end
 
-local place = PLACES[game.PlaceId]
-    or UNIVERSES[game.GameId]
-    or { slug = "universal", name = "Universal (LARP)" }
+local slug = places[game.PlaceId] or universes[game.GameId] or "universal"
 
 do
     local missing = {}
-    local function need(ok, name)
-        if not ok then missing[#missing + 1] = name end
-    end
+    local function need(ok, name) if not ok then missing[#missing + 1] = name end end
     need(type(getgenv) == "function", "getgenv")
     need(type(loadstring) == "function", "loadstring")
     need(type(game.HttpGet) == "function", "HttpGet")
-    if place.slug == "dance" then
+    if slug == "dance" then
         need(type(filtergc) == "function", "filtergc")
-        need(type(debug) == "table" and type(debug.getupvalues) == "function",
-            "debug.getupvalues")
-    elseif place.slug == "evade" then
-        need(type(debug) == "table" and type(debug.getupvalue) == "function",
-            "debug.getupvalue")
+        need(type(debug) == "table" and type(debug.getupvalues) == "function", "debug.getupvalues")
+    elseif slug == "evade" then
+        need(type(debug) == "table" and type(debug.getupvalue) == "function", "debug.getupvalue")
     end
-    if #missing > 0 then
-        return die("executor missing: " .. table.concat(missing, ", "))
-    end
+    if #missing > 0 then return die("executor missing: " .. table.concat(missing, ", ")) end
 end
 
 showSplash()
 
-local G = getgenv()
-G.__NSMW = G.__NSMW or {}
+local env = getgenv()
+env.__NSMW = env.__NSMW or {}
 
-local prev = G.__NSMW[place.slug]
+local prev = env.__NSMW[slug]
 if prev and type(prev.unload) == "function" then pcall(prev.unload) end
 
-if BASE == "" or BASE:sub(-1) ~= "/" then
-    return die("invalid BASE — it must end with a slash")
-end
-
 local function fetch(path)
-    local ok, body = pcall(function() return game:HttpGet(BASE .. path) end)
-    if not ok or type(body) ~= "string" or #body < 64 then
-        return nil, tostring(body)
-    end
+    local ok, body = pcall(function() return game:HttpGet(base .. path) end)
+    if not ok or type(body) ~= "string" or #body < 64 then return nil, tostring(body) end
     return body
 end
 
-local src, err = fetch("games/" .. place.slug .. ".luau")
+local src, err = fetch("games/" .. slug .. ".luau")
 if not src then return die("download failed: " .. tostring(err)) end
 
-do
-    local uiSrc = fetch("ui/init.luau")
-    if uiSrc then
-        local uiChunk = loadstring(uiSrc, "=nsmw-ui")
-        if uiChunk then
-            local okUI, ui = pcall(uiChunk)
-            if okUI and type(ui) == "table" then G.NSMW_UI = ui end
-        end
-    end
+local function loadModule(path, chunkName, envKey)
+    local modSrc = fetch(path)
+    if not modSrc then return end
+    local modChunk = loadstring(modSrc, chunkName)
+    if not modChunk then return end
+    local okMod, mod = pcall(modChunk)
+    if okMod and type(mod) == "table" then env[envKey] = mod end
 end
 
-local chunk, parseErr = loadstring(src, "=" .. place.slug)
+loadModule("ui/lib.luau", "=nsmw-gui", "NSMW_GUI")
+
+local chunk, parseErr = loadstring(src, "=" .. slug)
 if not chunk then return die("parse failed: " .. tostring(parseErr)) end
 
 local ok, result = xpcall(chunk, debug.traceback)
@@ -148,18 +118,14 @@ if not ok then return die("runtime: " .. tostring(result)) end
 hideSplash()
 
 local handle = {
-    slug = place.slug,
+    slug = slug,
     version = type(result) == "table" and result.version or tostring(result),
 }
 
 function handle.unload()
-    if type(result) == "table" and type(result.unload) == "function" then
-        pcall(result.unload)
-    end
-    if G.__NSMW and G.__NSMW[place.slug] == handle then
-        G.__NSMW[place.slug] = nil
-    end
+    if type(result) == "table" and type(result.unload) == "function" then pcall(result.unload) end
+    if env.__NSMW and env.__NSMW[slug] == handle then env.__NSMW[slug] = nil end
 end
 
-G.__NSMW[place.slug] = handle
+env.__NSMW[slug] = handle
 return handle

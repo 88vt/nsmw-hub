@@ -22,21 +22,21 @@ G.COLD = G.COLD or {}
 local S = G.COLD
 G.NSMW = S
 
-local SESSION_T = os.clock()
-local SESSION = tostring(SESSION_T) .. "_" .. tostring(math.random(1, 1e9))
+local sessionT = os.clock()
+local SESSION = tostring(sessionT) .. "_" .. tostring(math.random(1, 1e9))
 S.session = SESSION
 G.__coldSession = SESSION
-G.__coldT = SESSION_T
+G.__coldT = sessionT
 
 function S.isOwner()
     if G.COLD ~= S or G.__coldSession ~= SESSION then
         local newer = G.__coldT
-        if type(newer) == "number" and newer > SESSION_T then
+        if type(newer) == "number" and newer > sessionT then
             return false
         end
         G.COLD = S
         G.__coldSession = SESSION
-        G.__coldT = SESSION_T
+        G.__coldT = sessionT
     end
     return true
 end
@@ -200,7 +200,7 @@ local OPP = {
     UpLeft = "DownRight", DownRight = "UpLeft",
     UpRight = "DownLeft", DownLeft = "UpRight",
 }
-local GRADE_NAME = { [0] = "NONE", [1] = "PERFECT", [2] = "COOL", [3] = "BAD", [4] = "MISS", [5] = "GREAT", [6] = "INSANE" }
+local gradeName = { [0] = "NONE", [1] = "PERFECT", [2] = "COOL", [3] = "BAD", [4] = "MISS", [5] = "GREAT", [6] = "INSANE" }
 
 for _, l in ipairs(LABELS) do
     if S.labels[l] == nil then S.labels[l] = l end
@@ -270,7 +270,7 @@ table.insert(S.conns, EV.LiveRating.OnClientEvent:Connect(function(buf)
         if math.abs(buffer.readf64(buf, off) - LP.UserId) < 1 then
             local code = buffer.readu8(buf, off + 8) % 64
             S.myRating = code
-            S.lastWire = GRADE_NAME[code] or tostring(code)
+            S.lastWire = gradeName[code] or tostring(code)
             S.stats.bars = S.stats.bars + 1
         end
     end
@@ -617,7 +617,7 @@ S.planBar = function(arrows, bar)
     end
 end
 
-local BEATUP_KEYS = {
+local beatupKeys = {
     BeatUpLeftUp      = Enum.KeyCode.KeypadSeven,
     BeatUpLeft        = Enum.KeyCode.KeypadFour,
     BeatUpDownLeft    = Enum.KeyCode.KeypadOne,
@@ -627,7 +627,7 @@ local BEATUP_KEYS = {
     BeatUpSpace       = Enum.KeyCode.Space,
 }
 
-local BEATUP_AIM = {
+local beatupAim = {
     INSANE  = 0.001,
     PERFECT = 0.012,
     GREAT   = 0.055,
@@ -772,13 +772,13 @@ function S.installMashRelay()
 end
 
 function S.planNote(laneId, targetTime)
-    local kc = BEATUP_KEYS[laneId]
+    local kc = beatupKeys[laneId]
     if not kc or type(targetTime) ~= "number" then return end
 
     local grade = S.aimGrade()
 
     if grade == "MISS" then return end
-    local aim = BEATUP_AIM[grade] or BEATUP_AIM.PERFECT
+    local aim = beatupAim[grade] or beatupAim.PERFECT
     if S.humanize then aim = aim + (math.random() - 0.5) * math.min(aim, 0.002) end
     aim = math.max(0, aim)
 
@@ -840,7 +840,7 @@ function S.installBeatUpHook()
     return true
 end
 
-local ONETWO_KEYS = {
+local onetwoKeys = {
     Yeah      = Enum.KeyCode.Z,
     Go        = Enum.KeyCode.X,
     Up        = Enum.KeyCode.KeypadEight,
@@ -853,7 +853,7 @@ local ONETWO_KEYS = {
     DownRight = Enum.KeyCode.KeypadThree,
 }
 
-local NOTE_AIM = {
+local noteAim = {
     INSANE  = 0.001,
     PERFECT = 0.008,
     GREAT   = 0.062,
@@ -907,7 +907,7 @@ function S.scanOneTwo()
         local e = player[i]
         if type(e) == "table" and not e.hit and type(e.targetTime) == "number" then
 
-            local kc = ONETWO_KEYS[e.dir]
+            local kc = onetwoKeys[e.dir]
             local t = e.targetTime
             if kc and t - now < 0.9 and t - now > -0.20 then
                 local id = string.format("%d|%s|%.3f", i, tostring(e.dir), t)
@@ -917,7 +917,7 @@ function S.scanOneTwo()
                     local grade = S.aimGrade()
 
                     if grade ~= "MISS" then
-                        local aim = NOTE_AIM[grade] or NOTE_AIM.PERFECT
+                        local aim = noteAim[grade] or noteAim.PERFECT
                         local jitter = 0
                         if S.humanize then jitter = (math.random() - 0.5) * 0.002 end
                         S.queuePress(t + aim + jitter - correction, kc)
@@ -929,7 +929,7 @@ function S.scanOneTwo()
     end
 end
 
-local BEATRUSH_AIM = {
+local beatrushAim = {
     INSANE  = 0.001,
     PERFECT = 0.006,
     GREAT   = 0.030,
@@ -1013,7 +1013,7 @@ function S.scanBeatRush()
                 S.stats.notes = (S.stats.notes or 0) + 1
                 local grade = S.aimGrade()
 
-                local aim = BEATRUSH_AIM[grade] or BEATRUSH_AIM.PERFECT
+                local aim = beatrushAim[grade] or beatrushAim.PERFECT
                 local jitter = 0
                 if S.humanize then jitter = (math.random() - 0.5) * 0.002 end
                 local when = at + aim + jitter - correction
@@ -1027,7 +1027,7 @@ function S.scanBeatRush()
 
                     for k = 1, size do
                         local dir = dirs[k] or dirs[1]
-                        local kc = BEATUP_KEYS[dir] or KEYS[dir]
+                        local kc = beatupKeys[dir] or KEYS[dir]
                         if kc then
                             S.queuePress(when + (k - 1) * 0.022, kc)
                         end
@@ -1083,7 +1083,7 @@ function S.touchHoldFlags()
     return ok
 end
 
-local HOLD_LABELS = { "PERFECT", "GREAT", "COOL", "BAD" }
+local holdLabels = { "PERFECT", "GREAT", "COOL", "BAD" }
 
 function S.holdGradeFor(note, suffix)
 
@@ -1104,11 +1104,11 @@ function S.holdGradeFor(note, suffix)
 
     local w = S.gradeWeights or S.GRADE_PRESETS["Mostly Perfect"]
     local total = 0
-    for _, name in ipairs(HOLD_LABELS) do total = total + (w[name] or 0) end
+    for _, name in ipairs(holdLabels) do total = total + (w[name] or 0) end
     if total <= 0 then g = "PERFECT" else
         local r = math.random() * total
         g = "BAD"
-        for _, name in ipairs(HOLD_LABELS) do
+        for _, name in ipairs(holdLabels) do
             r = r - (w[name] or 0)
             if r <= 0 then g = name break end
         end
@@ -1242,11 +1242,11 @@ function S.scanTouch()
                 else
                     local aim = S.TOUCH_AIM[grade] or S.TOUCH_AIM.PERFECT
 
-                    local COOL_LATE = 0.20
-                    if aim > COOL_LATE and nextT < math.huge then
+                    local coolLate = 0.20
+                    if aim > coolLate and nextT < math.huge then
                         local gap = nextT - pick.t
                         if gap > 0 and gap <= aim * 2 then
-                            aim = math.min(aim, COOL_LATE - 0.005)
+                            aim = math.min(aim, coolLate - 0.005)
                         end
                     end
                     if now - pick.t >= aim then
@@ -1461,7 +1461,7 @@ function S.scanBubble()
         spread = S.bubbleHard and S.GRADE_SPREAD_BUBBLE_HARD or S.GRADE_SPREAD_BUBBLE
     end
 
-    local MIN_GAP = 0.004
+    local minGap = 0.004
     local prevAt = -math.huge
 
     for _, item in ipairs(due) do
@@ -1477,7 +1477,7 @@ function S.scanBubble()
             if grade ~= "MISS" then
 
                 local at = workspace:GetServerTimeNow() + S.rollOffset(grade, spread)
-                if at < prevAt + MIN_GAP then at = prevAt + MIN_GAP end
+                if at < prevAt + minGap then at = prevAt + minGap end
                 prevAt = at
                 task.spawn(function()
 
@@ -1619,7 +1619,7 @@ S.FREESTYLE_PICKS = { "Shortest", "First", "Second", "Third", "Longest", "Random
 S.fsChosen = S.fsChosen or "-"
 S.fsBar = S.fsBar or {}
 
-local FS_KEY = {
+local fsKey = {
     ["1"] = Enum.KeyCode.KeypadOne,   ["2"] = Enum.KeyCode.KeypadTwo,
     ["3"] = Enum.KeyCode.KeypadThree, ["4"] = Enum.KeyCode.KeypadFour,
     ["6"] = Enum.KeyCode.KeypadSix,   ["7"] = Enum.KeyCode.KeypadSeven,
@@ -1758,7 +1758,7 @@ function S.freestyleBar(bar, sess)
         end
         if not target or #typed >= #target then break end
 
-        local kc = FS_KEY[target:sub(#typed + 1, #typed + 1)]
+        local kc = fsKey[target:sub(#typed + 1, #typed + 1)]
         if not kc then break end
         S.pressKey(kc)
         local now = tostring(S.fsVal(7) or "")
@@ -1958,11 +1958,11 @@ local function fmt(n)
 end
 
 local function say(msg, kind)
-
     if S.notify then
         pcall(S.notify, msg, kind or "info")
     else
-        print("[nsmw] " .. tostring(msg))
+        local out = "[nsmw/dance] " .. tostring(msg)
+        if kind == "warning" or kind == "error" then warn(out) else print(out) end
     end
 end
 
@@ -2157,1011 +2157,335 @@ function S.setMode(modeId)
     return false, "mode stayed " .. tostring(Controller.currentMode)
 end
 
-local ImGuiURL = "https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua"
-local ImGuiURLFallback = "https://github.com/RiseBlox/Depthso-Roblox-ImGui/raw/main/ImGui.lua"
-
-local function fetchImGui()
-    local lastErr = "no attempt"
-    for _, url in ipairs({ ImGuiURL, ImGuiURLFallback }) do
-        local ok, body = pcall(function() return game:HttpGet(url) end)
-        if ok and type(body) == "string" and #body > 2000 then
-            local chunk, err = loadstring(body)
-            if chunk then
-                local ok2, lib = pcall(chunk)
-                if ok2 and type(lib) == "table" then return lib end
-                lastErr = "chunk failed: " .. tostring(lib)
-            else
-                lastErr = "loadstring: " .. tostring(err) .. " (got " .. #body .. " bytes)"
-            end
-        else
-            lastErr = "HttpGet failed: " .. tostring(body)
-        end
-    end
-    return nil, lastErr
-end
-
-local ImGui, imguiErr = fetchImGui()
-if not ImGui then
-    warn("[nsmw] could not load the ImGui library — " .. tostring(imguiErr))
-    warn("[nsmw] the hub logic is already installed; only the window is missing.")
-    return "NSMW: ImGui unavailable (see console)"
-end
-G.ImGui = ImGui
-
-local UI = G.NSMW_UI
-if type(UI) ~= "table" then
-    local okBody, uiBody = pcall(function()
-        return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/init.luau")
-    end)
-    if okBody and type(uiBody) == "string" then
-        local uiChunk = loadstring(uiBody)
-        if uiChunk then
-            local okUI, ui = pcall(uiChunk)
-            if okUI and type(ui) == "table" then UI = ui end
+-- UI bootstrap (NSMW standalone GUI + native mini HUD)
+local guiLib = G.NSMW_GUI
+if type(guiLib) ~= "table" then
+    local okB, body = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau") end)
+    if okB and type(body) == "string" then
+        local chunk = loadstring(body, "=nsmw-gui")
+        if chunk then
+            local okU, mod = pcall(chunk)
+            if okU and type(mod) == "table" then guiLib = mod end
         end
     end
 end
-if type(UI) ~= "table" then
-    return "NSMW: ui/init.luau unavailable (load through loader.luau)"
+if type(guiLib) ~= "table" then
+    warn("[nsmw/dance] ui/lib.luau unavailable; hub logic installed without window.")
+    return "nsmw/dance: ui unavailable"
 end
-G.NSMW_UI = UI
+G.NSMW_GUI = guiLib
 
-if S.mainWindow then pcall(function() S.mainWindow:Remove() end) end
-if S.hudWindow then pcall(function() S.hudWindow:Remove() end) end
-if G.Window and G.Window ~= S.mainWindow then pcall(function() G.Window:Remove() end) end
-for k in pairs(ImGui.Windows or {}) do ImGui.Windows[k] = nil end
-pcall(function()
-    local pg = LP:FindFirstChild("PlayerGui")
-    local old = pg and pg:FindFirstChild("DepsoImGui")
-    if old and old ~= ImGui.ScreenGui then old:Destroy() end
-end)
+if S.mainWindow then pcall(function() if S.mainWindow.unload then S.mainWindow:unload() elseif S.mainWindow.Remove then S.mainWindow:Remove() end end) end
+if S.hudFrame then pcall(function() S.hudFrame:Destroy() end); S.hudFrame = nil end
+if S.hudConn then pcall(function() S.hudConn:Disconnect() end); S.hudConn = nil end
+if S.hudKeyConn then pcall(function() S.hudKeyConn:Disconnect() end); S.hudKeyConn = nil end
 
-local BUILDING = true
-
-local function on(fn)
-    return function(_, v)
-        if BUILDING then return end
-        if v == nil then return end
-        fn(v)
-    end
-end
+local ui = guiLib.new({
+    title = "NSMW  ·  Dance Now!",
+    config_path = "NSMW_UI/dance_ui.json",
+    on_unload = function() if S.unload then S.unload() end end,
+})
+S.mainWindow = ui
+S.ui = {}
+S.hudVisible = S.hudVisible == true
 
 S.notify = function(text, kind)
-    print(string.format("[nsmw] %s", tostring(text)))
-
-    if S.flashHud then pcall(S.flashHud, kind) end
+    local out = "[nsmw/dance] " .. tostring(text)
+    if kind == "warning" or kind == "error" then warn(out) else print(out) end
+    if ui and not ui._unloaded then ui:notify({ title = "Dance Now!", text = tostring(text), duration = 2.2 }) end
 end
 
-local Window, Layout = UI.window(ImGui, {
-    game = "Dance Now!",
-    width = 680,
-    height = 560,
-})
-G.Window = Window
-
-S.mainWindow = Window
-
-local T = {
-    Main  = Window:CreateTab({ Name = "Engine" }),
-    Lock  = Window:CreateTab({ Name = "Grade" }),
-    Map   = Window:CreateTab({ Name = "Ratings" }),
-    Auto  = Window:CreateTab({ Name = "Input" }),
-    Score = Window:CreateTab({ Name = "Score" }),
-    Info  = Window:CreateTab({ Name = "Info" }),
-    About = Window:CreateTab({ Name = "About" }),
-}
-
-S.fitBodyScroll = UI.tabs(Window, {
-    { name = "Engine",  tab = T.Main },
-    { name = "Grade",   tab = T.Lock },
-    { name = "Ratings", tab = T.Map },
-    { name = "Input",   tab = T.Auto },
-    { name = "Score",   tab = T.Score },
-    { name = "Info",    tab = T.Info },
-    { name = "About",   tab = T.About },
-}, Layout)
-
-local function section(tab, title, open)
-    return tab:CollapsingHeader({ Title = title, Open = open ~= false })
-end
-
-local function textLabel(parent, initial)
-    local lbl = parent:Label({})
-    local set = function(text)
-        local ok, err = pcall(function() lbl.Text = tostring(text) end)
-        if not ok then print("[nsmw] label update failed: " .. tostring(err)) end
-    end
-    set(initial or "")
-    return lbl, set
-end
-
-local function liveLabel(parent, initial)
-    return textLabel(parent, initial)
-end
-
-S.ui = S.ui or {}
-local function chk(parent, key, cfg)
-
-    local cb = cfg.Callback
-    if cb then
-        cfg.Callback = function(_, v)
-            if BUILDING then return end
-            return cb(_, v)
-        end
-    end
-    local w = parent:Checkbox(cfg)
-    S.ui[key] = w
+local function addToggle(group, key, title, default, cb, desc)
+    local w = group:create_toggle({ bind_id = key, title = title, description = desc, default = default == true, callback = cb })
+    if key then S.ui[key] = w end
     return w
 end
-local function cmb(parent, key, cfg)
-    local w = parent:Combo(cfg)
-    S.ui[key] = w
+local function addDrop(group, key, title, opts, default, cb)
+    local w = group:create_dropdown(nil, { title = title, options = opts, default = default, callback = cb })
+    if key then S.ui[key] = w end
     return w
 end
-
-local function btn(parent, key, cfg)
-    local cb = cfg.Callback
-    cfg.Callback = function(...)
-        if BUILDING then return end
-        return cb(...)
-    end
-    local w = parent:Button(cfg)
-    S.ui["btn_" .. key] = function() return cfg.Callback() end
-    return w
+local function addBtn(group, key, title, btnText, cb)
+    S.ui["btn_" .. key] = cb
+    return group:create_button(nil, { title = title, button_text = btnText, callback = cb })
 end
 
-T.Main:Separator({ Text = "NSMW  ·  natsyn" })
-textLabel(T.Main, "Ctrl+H  HUD      Ctrl+U  window      Ctrl+J  reset layout")
+local engineTab = ui:create_tab("Engine", "file:songs", "Main")
+local gradeTab = ui:create_tab("Grade", "file:target", "Main")
+local ratingsTab = ui:create_tab("Ratings", "file:flame", "Main")
+local inputTab = ui:create_tab("Input", "file:key", "Main")
+local scoreTab = ui:create_tab("Score", "file:chart", "Stats")
+local infoTab = ui:create_tab("Info", "file:info", "Misc")
 
-local e1 = section(T.Main, "Master")
+-- Engine tab
+local gMaster = engineTab:create_group("Master", "left")
+addToggle(gMaster, "enabled", "Enable NSMW", S.enabled, function(v) S.enabled = v end)
+addToggle(gMaster, "ratingMap", "Rating Map", S.mapEnabled, function(v) S.mapEnabled = v end)
+addToggle(gMaster, "selective", "Only Lift (never downgrade)", S.selective, function(v) S.selective = v end)
 
-chk(e1, "enabled", {
-    Label = "Enable NSMW",
-    Value = S.enabled,
-    Callback = on(function(v) S.enabled = v end),
-})
-
-chk(e1, "ratingMap", {
-    Label = "Rating Map",
-    Value = S.mapEnabled,
-    Callback = on(function(v) S.mapEnabled = v end),
-})
-
-chk(e1, "selective", {
-    Label = "Only Lift (never downgrade)",
-    Value = S.selective,
-    Callback = on(function(v) S.selective = v end),
-})
-
-local e2 = section(T.Main, "Match")
-
-btn(e2, "startMatch", {
-    Text = "Create Room + Start",
-    Callback = function()
-        local ok, err = S.startMatch()
-        say(ok and "match running" or tostring(err), ok and "success" or "warning")
-    end,
-})
-
-btn(e2, "rehook", {
-    Text = "Re-hook Mode",
-    Callback = function()
-        local ok = S.rehook(6)
-        say(ok and "mode re-hooked" or "adapter not live yet", ok and "success" or "warning")
-    end,
-})
-
-local e3 = section(T.Main, "Live")
-local _, setLive = liveLabel(e3, "state -")
-
-task.spawn(function()
-    while true do
-        task.wait(0.5)
-        pcall(function()
-            setLive(string.format(
-                "state %s   bar %s\nmode %s\nscore %s\nlast wire %s",
-                tostring(Controller.State),
-                tostring(Controller.liveBarIndex),
-                tostring(Controller.currentMode),
-                fmt(S.myScore),
-                tostring(S.lastWire or "-")
-            ))
-        end)
-    end
+local gMatch = engineTab:create_group("Match", "left")
+addBtn(gMatch, "startMatch", "Create Room + Start", "Start", function()
+    local ok, err = S.startMatch()
+    say(ok and "match running" or tostring(err), ok and "success" or "warning")
+end)
+addBtn(gMatch, "rehook", "Re-hook Mode", "Rehook", function()
+    local ok = S.rehook(6)
+    say(ok and "mode re-hooked" or "adapter not live yet", ok and "success" or "warning")
 end)
 
-T.Main:Separator({})
-local e4 = section(T.Main, "Interface & Keys", false)
+local gLive = engineTab:create_group("Live", "right")
+local lblLive = gLive:create_label(nil, { title = "Status", text = "state -" })
+addToggle(gLive, "hud", "Show Mini HUD", S.hudVisible, function(v)
+    S.hudVisible = v
+    if S.hudFrame then S.hudFrame.Visible = v end
+end, "Draggable compact overlay")
 
-S.hudVisible = S.hudVisible ~= false
-
-S.hudNeedsCtrl = S.hudNeedsCtrl ~= false
-
-chk(e4, "hud", {
-    Label = "Show HUD",
-    Value = S.hudVisible,
-    Callback = on(function(v)
-        if S.setHudVisible then S.setHudVisible(v) end
-    end),
-})
-
-chk(e4, "hudCtrl", {
-    Label = "HUD key needs Ctrl",
-    Value = S.hudNeedsCtrl,
-    Callback = on(function(v) S.hudNeedsCtrl = v end),
-})
-
-local hudKeyText = select(2, textLabel(e4, ""))
-do
-
-    S.hudKey = S.hudKey or Enum.KeyCode.H
-    S.windowKey = S.windowKey or Enum.KeyCode.U
-
-    local function refresh()
-        hudKeyText(string.format(
-            "Ctrl+%s hides the HUD   ·   Ctrl+%s hides this window",
-            S.hudKey.Name, S.windowKey.Name))
-    end
-
-    local kb = e4:Keybind({
-        Label = "Toggle HUD key",
-        Value = S.hudKey,
-        NoAnimation = true,
-        Callback = function(_, key)
-            if BUILDING or typeof(key) ~= "EnumItem" then return end
-            S.hudKey = key
-            refresh()
-        end,
-    })
-    S.ui.hudKey = kb
-    refresh()
-end
-
-btn(e4, "hudToggle", {
-    Text = "Toggle HUD",
-    Callback = function()
-        local on2 = S.toggleHud()
-        say("HUD " .. (on2 and "shown" or "hidden"), "success")
-    end,
-})
-
-btn(e4, "windowToggle", {
-    Text = "Toggle Window",
-    Callback = function()
-        local on2 = S.toggleWindow()
-        say("window " .. (on2 and "shown" or "hidden"), "success")
-    end,
-})
-
-btn(e4, "resetLayout", {
-    Text = "Reset Layout",
-    Callback = function()
-        S.resetLayout()
-        say("layout reset", "success")
-    end,
-})
-
-local g1 = section(T.Lock, "Locked Grade")
-
-textLabel(g1, "The map rewrites the label at the scoring call.\nLock rewrites the verdict one step earlier, at\nmode.ApplyRating, so every grade becomes the one\npicked here.\n\nTouch has no ApplyRating: there the lock is applied\nas an aim offset instead, so the judge itself lands\nin the locked band (hold bodies follow too).")
-
-chk(g1, "gradeLock", {
-    Label = "Grade Lock",
-    Value = S.gradeLock,
-    Callback = function(_, v)
-        if BUILDING then return end
-        S.gradeLock = v
-        if v then
-            S.applyLock()
-        else
-            S.releaseLock()
-        end
-    end,
-})
-
-cmb(g1, "lockGrade", {
-    Label = "Locked Grade",
-    Placeholder = S.lockGrade,
-    Items = LABELS,
-    Selected = S.lockGrade,
-    NoAnimation = true,
-    Callback = function(_, v)
-        if BUILDING or type(v) ~= "string" then return end
-        S.lockGrade = v
-        if S.gradeLock then S.applyLock() end
-        say("every grade now " .. v, "success")
-    end,
-})
-
-local g2 = section(T.Lock, "What the game judged")
-local _, setLock = liveLabel(g2, "judged -")
-
-task.spawn(function()
-    while true do
-        task.wait(0.4)
-        pcall(function()
-            setLock(string.format(
-                "judged %s\nlock %s\nwire %s",
-                tostring(S.lastJudged or "-"),
-                tostring(S.gradeLock and S.lockGrade or "off"),
-                tostring(S.lastWire or "-")
-            ))
-        end)
-    end
+-- Grade tab
+local gLock = gradeTab:create_group("Locked Grade", "left")
+gLock:create_label(nil, { title = "How Grade Lock Works", text = "Rewrites the verdict at mode.ApplyRating so every grade becomes the picked one (Touch applies aim offset)." })
+addToggle(gLock, "gradeLock", "Grade Lock", S.gradeLock, function(v)
+    S.gradeLock = v
+    if v then S.applyLock() else S.releaseLock() end
+end)
+addDrop(gLock, "lockGrade", "Locked Grade", LABELS, S.lockGrade, function(v)
+    S.lockGrade = v
+    if S.gradeLock then S.applyLock() end
+    say("every grade now " .. v, "success")
 end)
 
-btn(g2, "judgeWindows", {
-    Text = "Read Judge Windows",
-    Callback = function()
-        local CJ = require(Shared.ClassicJudge)
-        local ok, win = pcall(CJ.Windows, 120, 0.016)
-        if not ok or type(win) ~= "table" then say("Windows() failed", "error") return end
-        local ks = {}
-        for k, v in pairs(win) do ks[#ks + 1] = k .. " " .. string.format("%.3f", v) .. "s" end
-        table.sort(ks)
-        say(table.concat(ks, " | "), "success")
-    end,
-})
+local gJudged = gradeTab:create_group("Judge Telemetry", "right")
+local lblLock = gJudged:create_label(nil, { title = "Judged", text = "judged -" })
+addBtn(gJudged, "judgeWindows", "Read Judge Windows", "Read", function()
+    local okM, CJ = pcall(require, Shared.ClassicJudge)
+    local ok, win = okM and pcall(CJ.Windows, 120, 0.016)
+    if not ok or type(win) ~= "table" then say("Windows() failed", "error"); return end
+    local ks = {}
+    for k, v in pairs(win) do ks[#ks + 1] = k .. " " .. string.format("%.3f", v) .. "s" end
+    table.sort(ks)
+    say(table.concat(ks, " | "), "success")
+end)
 
-local r1 = section(T.Map, "Per-Grade Redirect", false)
-
-textLabel(r1, "Left column: what the game judged.\nRight: what gets scored. Matching values keep real play.")
-
+-- Ratings tab
+local gMap = ratingsTab:create_group("Per-Grade Redirect", "left")
+local mapDrops = {}
 for _, lbl in ipairs(LABELS) do
-    r1:Combo({
-        Label = lbl .. " becomes",
-        Placeholder = S.labels[lbl],
-        Items = LABELS,
-        Selected = S.labels[lbl],
-        NoAnimation = true,
-        Callback = function(_, v)
-            if BUILDING or type(v) ~= "string" then return end
-            S.labels[lbl] = v
-        end,
-    })
+    mapDrops[lbl] = gMap:create_dropdown(nil, { title = lbl .. " ->", options = LABELS, default = S.labels[lbl], callback = function(v) S.labels[lbl] = v end })
 end
 
-local r2 = section(T.Map, "Presets")
-
-local function setAll(fn)
-    for _, l in ipairs(LABELS) do S.labels[l] = fn(l) end
+local gPres = ratingsTab:create_group("Presets", "right")
+local function syncMapDrops()
+    for _, l in ipairs(LABELS) do if mapDrops[l] then pcall(function() mapDrops[l]:set_value(S.labels[l], true) end) end end
 end
-
-local function preset(fn, msg)
-    if S.gradeLock then
-        say("grade lock is on — turn it off to use presets", "warning")
-        return
-    end
-    fn()
-    say(msg, "success")
+local function setAllLabels(fn) for _, l in ipairs(LABELS) do S.labels[l] = fn(l) end; syncMapDrops() end
+local function runPreset(fn, msg)
+    if S.gradeLock then say("grade lock is on — turn it off to use presets", "warning"); return end
+    fn(); syncMapDrops(); say(msg, "success")
 end
+addBtn(gPres, "allInsane", "All INSANE", "Apply", function() setAllLabels(function() return "INSANE" end); S.mapEnabled, S.selective = true, false; say("every grade now INSANE", "success") end)
+addBtn(gPres, "realPlay", "Real Play", "Apply", function() runPreset(function() setAllLabels(function(l) return l end); S.mapEnabled = false end, "grades untouched") end)
+addBtn(gPres, "looksSkilled", "Looks Skilled", "Apply", function() runPreset(function() S.mapEnabled, S.selective = true, false; S.labels.MISS, S.labels.BAD, S.labels.COOL = "PERFECT", "PERFECT", "GREAT" end, "misses lifted, naturals kept") end)
+addBtn(gPres, "noInsane", "No Insane", "Apply", function() runPreset(function() S.mapEnabled, S.selective = true, false; S.labels.INSANE = "PERFECT" end, "INSANE capped to PERFECT") end)
+addBtn(gPres, "capGreat", "Cap at GREAT", "Apply", function() runPreset(function() setAllLabels(function(l) return l == "MISS" and "MISS" or "GREAT" end); S.mapEnabled, S.selective = true, false end, "nothing above GREAT") end)
 
-btn(r2, "allInsane", { Text = "All INSANE", Callback = function()
-    setAll(function() return "INSANE" end)
-    S.mapEnabled = true S.selective = false
-    say("every grade now INSANE", "success")
-end })
+-- Input tab
+local gArrows = inputTab:create_group("Arrows & Verdicts", "left")
+addToggle(gArrows, "autoKeys", "Auto Key", S.autoKeys, function(v) S.autoKeys = v; if v then S.installRenderHook() end end)
+addToggle(gArrows, "autoSpace", "Auto Space", S.autoSpace, function(v) S.autoSpace = v end)
+addToggle(gArrows, "autoMash", "Auto Rush Mash", S.autoMash, function(v) S.autoMash = v; S.mashBeat = nil; say(v and "Beat Rush finish rush played for you" or "Beat Rush finish rush left to you", v and "success" or "info") end)
+addToggle(gArrows, "mashOneKey", "One-Ctrl Mash", S.mashOneKey, function(v) S.mashOneKey = v; pcall(S.installMashRelay); say(v and "one Ctrl counts as both sides" or "mash sides kept separate", v and "success" or "info") end)
+addDrop(gArrows, "aimFor", "Aim For", LABELS, S.targetGrade, function(v) S.targetGrade = v; say("Space now aims for " .. v, "success") end)
+addToggle(gArrows, "humanize", "Humanize", S.humanize, function(v) S.humanize = v end)
+addToggle(gArrows, "randomGrades", "Random Grades", S.randomGrades, function(v)
+    S.randomGrades, S.rollCount = v, {}
+    if v and not S.warnIfMapRewrites() then return end
+    say(v and ("grades now random (" .. tostring(S.humanLook) .. ")") or "grades fixed again", v and "success" or "info")
+end)
+addDrop(gArrows, "humanLook", "Human Look", S.PRESET_NAMES, S.humanLook, function(v)
+    S.humanLook = v
+    S.gradeWeights = S.GRADE_PRESETS[v] or S.GRADE_PRESETS["Mostly Perfect"]
+    S.rollCount = {}
+    if S.randomGrades then say("distribution: " .. v, "success") end
+end)
+gArrows:create_slider(nil, { title = "Arrow Gap", minimum = 30, maximum = 300, default = S.gapMs, rounding = true, suffix = " ms", callback = function(v) S.gapMs = math.clamp(v, 30, 300) end })
+local lblRolls = gArrows:create_label(nil, { title = "Rolls", text = "rolls -   random grades off" })
 
-btn(r2, "realPlay", { Text = "Real Play", Callback = function() preset(function()
-    setAll(function(l) return l end)
-    S.mapEnabled = false
-end, "grades untouched") end })
+local gFs = inputTab:create_group("Freestyle & Song", "right")
+addDrop(gFs, "freestylePick", "Candidate Row", S.FREESTYLE_PICKS, S.freestylePick, function(v) S.freestylePick = v; say("freestyle takes the " .. v:lower() .. " row", "success") end)
+local lblFs = gFs:create_label(nil, { title = "Freestyle", text = "chosen -" })
+gFs:create_textbox(nil, { title = "Song Name", default = tostring(S.songQuery or ""), placeholder = "empty = random", callback = function(v) S.songQuery, S.songSkipWarned = tostring(v or ""), nil end })
+addBtn(gFs, "rollingStar", "Rolling Star (YUI)", "Pick", function() S.songQuery, S.lastSongId, S.songSkipWarned = "Rolling star", nil, nil; say("next song: Rolling star", "success") end)
+addBtn(gFs, "randomSong", "Random Song", "Clear", function() S.songQuery, S.lastSongId = "", nil; say("next song: random", "success") end)
+local lblSong = gFs:create_label(nil, { title = "Now Playing", text = "-" })
 
-btn(r2, "looksSkilled", { Text = "Looks Skilled", Callback = function() preset(function()
-    S.mapEnabled = true S.selective = false
-    S.labels["MISS"] = "PERFECT"
-    S.labels["BAD"] = "PERFECT"
-    S.labels["COOL"] = "GREAT"
-end, "misses lifted, naturals kept") end })
+local gTime = inputTab:create_group("Timing & Hooks", "right")
+local lblBias = gTime:create_label(nil, { title = "Calibration", text = "calibrating" })
+addBtn(gTime, "resetCal", "Reset Calibration", "Reset", function() S.resetCalibration(); say("calibration reset — presses follow the audio playhead", "info") end)
+addBtn(gTime, "testSpace", "Test Space", "Test", function() local ok = S.pressKey(Enum.KeyCode.Space); say(ok and "Space accepted" or "dispatcher refused", ok and "success" or "error") end)
+addBtn(gTime, "resolveMode", "Resolve Mode", "Resolve", function()
+    S.rehook(4)
+    local n = 0
+    if type(S.idmap) == "table" then for _ in pairs(S.idmap) do n += 1 end end
+    say(string.format("adapter=%s idmap=%d ratingHook=%s", tostring(S.adapter ~= nil), n, tostring(S.ratingFn ~= nil)))
+end)
+addBtn(gTime, "purgeHooks", "Purge Stale Hooks", "Purge", function()
+    local mode = S.getMode()
+    if not mode then say("no mode", "error"); return end
+    local n = S.unwrapRating(mode)
+    S.ratingFn = nil; S.installRatingHook()
+    say("stripped " .. tostring(n) .. " layer(s), now " .. tostring(S.hookDepth()) .. " deep", "success")
+end)
+addBtn(gTime, "hookDepth", "Report Hook Depth", "Check", function() say("ApplyRating chain: " .. tostring(S.hookDepth()) .. " wrapper(s)", "info") end)
 
-btn(r2, "noInsane", { Text = "No Insane", Callback = function() preset(function()
-    S.mapEnabled = true S.selective = false
-    S.labels["INSANE"] = "PERFECT"
-end, "INSANE capped to PERFECT") end })
-
-btn(r2, "capGreat", { Text = "Cap at GREAT", Callback = function() preset(function()
-    setAll(function(l)
-        if l == "MISS" then return "MISS" end
-        return "GREAT"
-    end)
-    S.mapEnabled = true S.selective = false
-end, "nothing above GREAT") end })
-
-local a1 = section(T.Auto, "Arrows")
-
-chk(a1, "autoKeys", {
-    Label = "Auto Key",
-    Value = S.autoKeys,
-    Callback = function(_, v)
-        if BUILDING then return end
-        S.autoKeys = v
-        if v then S.installRenderHook() end
-    end,
-})
-
-chk(a1, "autoSpace", {
-    Label = "Auto Space",
-    Value = S.autoSpace,
-    Callback = on(function(v) S.autoSpace = v end),
-})
-
-chk(a1, "autoMash", {
-    Label = "Auto Rush Mash",
-    Value = S.autoMash,
-    Callback = on(function(v)
-        S.autoMash = v
-        S.mashBeat = nil
-        say(v and "Beat Rush finish rush played for you"
-            or "Beat Rush finish rush left to you", v and "success" or "info")
-    end),
-})
-
-chk(a1, "mashOneKey", {
-    Label = "One-Ctrl Mash",
-    Value = S.mashOneKey,
-    Callback = on(function(v)
-        S.mashOneKey = v
-        pcall(S.installMashRelay)
-        say(v and "one Ctrl counts as both sides" or "mash sides kept separate",
-            v and "success" or "info")
-    end),
-})
-
-cmb(a1, "aimFor", {
-    Label = "Aim For",
-    Placeholder = S.targetGrade,
-    Items = LABELS,
-    Selected = S.targetGrade,
-    NoAnimation = true,
-    Callback = function(_, v)
-        if BUILDING or type(v) ~= "string" then return end
-        S.targetGrade = v
-        say("Space now aims for " .. v, "success")
-    end,
-})
-
-chk(a1, "humanize", {
-    Label = "Humanize",
-    Value = S.humanize,
-    Callback = on(function(v) S.humanize = v end),
-})
-
-a1:Separator({ Text = "Verdicts" })
-chk(a1, "randomGrades", {
-    Label = "Random Grades",
-    Value = S.randomGrades,
-    Callback = on(function(v)
-        S.randomGrades = v
-        S.rollCount = {}
-        if v and not S.warnIfMapRewrites() then return end
-        say(v and ("grades now random (" .. tostring(S.humanLook) .. ")")
-            or "grades fixed again",
-            v and "success" or "info")
-    end),
-})
-
-cmb(a1, "humanLook", {
-    Label = "Human Look",
-    Placeholder = S.humanLook,
-    Items = S.PRESET_NAMES,
-    Selected = S.humanLook,
-    NoAnimation = true,
-    Callback = function(_, v)
-        if BUILDING or type(v) ~= "string" then return end
-        S.humanLook = v
-        S.gradeWeights = S.GRADE_PRESETS[v] or S.GRADE_PRESETS["Mostly Perfect"]
-        S.rollCount = {}
-        if S.randomGrades then say("distribution: " .. v, "success") end
-    end,
-})
-
-local _, setRolls = liveLabel(a1, "rolls  -")
-task.spawn(function()
-    while true do
-        task.wait(0.7)
-        if S.randomGrades then
-            local parts, total = {}, 0
-            for _, g in ipairs(LABELS) do
-                local n = S.rollCount[g] or 0
-                total = total + n
-                if n > 0 then parts[#parts + 1] = string.format("%s %d", g:sub(1, 4), n) end
-            end
-            pcall(setRolls, string.format("rolls  %d   %s",
-                total, #parts > 0 and table.concat(parts, " · ") or "waiting"))
-        else
-            pcall(setRolls, "rolls  -   random grades off")
-        end
-    end
+-- Score tab
+local gSess = scoreTab:create_group("Session", "left")
+local lblSession = gSess:create_label(nil, { title = "Stats", text = "score -" })
+local gProf = scoreTab:create_group("Profile & Bonuses", "right")
+local lblProfile = gProf:create_label(nil, { title = "Player Data", text = "loading player data" })
+addBtn(gProf, "readBonuses", "Read Game Bonuses", "Read", function()
+    local okmod, LevelUtils = pcall(require, Shared.LevelUtils)
+    if not okmod or type(LevelUtils) ~= "table" then say("LevelUtils unavailable", "error"); return end
+    local ok, xp, coin, detail = pcall(LevelUtils.GetMultipliers, LP)
+    if not ok then say("GetMultipliers failed: " .. tostring(xp), "error"); return end
+    detail = type(detail) == "table" and detail or {}
+    local function pct(v) return (type(v) == "number" and v > 1) and string.format("+%d%%", math.floor(v * 100 + 0.5)) or "none" end
+    say(string.format("EXP %s | COIN %s | club %s | VIP %s | party %s", pct(xp), pct(coin), tostring(detail.ClubTier or 0), detail.IsVIP and "yes" or "no", detail.PartyActive and "active" or "off"), "success")
+    for _, boost in ipairs(detail.XpBoosts or {}) do print(string.format("[nsmw/dance] XP  %s +%d%%", tostring(boost.Name), math.floor((boost.Value or 0) * 100 + 0.5))) end
+    for _, boost in ipairs(detail.CoinBoosts or {}) do print(string.format("[nsmw/dance] COIN %s +%d%%", tostring(boost.Name), math.floor((boost.Value or 0) * 100 + 0.5))) end
 end)
 
-a1:InputText({
-    Label = "Arrow Gap (ms)",
-    Value = tostring(S.gapMs),
-    PlaceHolder = "30 - 300",
-    Callback = function(_, v)
-        local n = tonumber(v)
-        if n then S.gapMs = math.clamp(n, 30, 300) end
-    end,
-})
-
-local fsSec = section(T.Auto, "Freestyle")
-
-cmb(fsSec, "freestylePick", {
-    Label = "Candidate Row",
-    Placeholder = S.freestylePick,
-    Items = S.FREESTYLE_PICKS,
-    Selected = S.freestylePick,
-    NoAnimation = true,
-    Callback = function(_, v)
-        if BUILDING or type(v) ~= "string" then return end
-        S.freestylePick = v
-        say("freestyle takes the " .. v:lower() .. " row", "success")
-    end,
-})
-
-textLabel(fsSec, "Freestyle draws three moves per bar and any one of\nthem completes it. The hub types one row, then\npresses Space on the beat — the grade is the real\njudge result, so Random Grades and Grade Lock\nboth apply here too.")
-
-local _, setFs = liveLabel(fsSec, "chosen  -")
-task.spawn(function()
-    while true do
-        task.wait(0.7)
-        pcall(setFs, "chosen  " .. tostring(S.fsChosen or "-")
-            .. (S.freestyleActive and "   (live)" or ""))
-    end
-end)
-
-local songSec = section(T.Auto, "Song", false)
-
-songSec:InputText({
-    Label = "Song Name",
-    Value = tostring(S.songQuery or ""),
-    PlaceHolder = "empty = random each match",
-    Callback = function(_, v)
-        S.songQuery = tostring(v)
-        S.songSkipWarned = nil
-    end,
-})
-
-btn(songSec, "rollingStar", {
-    Text = "Rolling Star (YUI)",
-    Callback = function()
-        S.songQuery = "Rolling star"
-        S.lastSongId = nil
-        S.songSkipWarned = nil
-        say("next song: Rolling star", "success")
-    end,
-})
-
-textLabel(songSec, "A song whose audio will not load makes the match\nstall in the lobby with no error - StartGame just\nwaits for the track forever. Every candidate is\nprobed before it is chosen, so a dead asset is\nskipped and the next playable song is used.")
-
-btn(songSec, "randomSong", {
-    Text = "Random Song",
-    Callback = function()
-        S.songQuery = ""
-        S.lastSongId = nil
-        say("next song: random", "success")
-    end,
-})
-
-local _, setSong = liveLabel(songSec, "now playing: -")
-
-task.spawn(function()
-    while true do
-        task.wait(1)
-        pcall(function()
-            local d = Controller.CurrentSongData
-            setSong("now playing: " .. (d and tostring(d.Name or d.ID) or "-"))
-        end)
-    end
-end)
-
-local a2 = section(T.Auto, "Timing", false)
-
-local _, setBias = liveLabel(a2, "calibrating")
-
-task.spawn(function()
-    while true do
-        task.wait(0.6)
-        pcall(function()
-            local aud = Controller and Controller.audibleServerTime
-            local lag = (type(aud) == "number" and aud > 0)
-                and (workspace:GetServerTimeNow() - aud) or nil
-            setBias(string.format(
-                "audio lag %s\nlast judge err %s\nlast judged %s",
-                lag and string.format("%+.1f ms", lag * 1000) or "-",
-                S.lastJudgeErr and string.format("%+.1f ms", S.lastJudgeErr * 1000) or "-",
-                tostring(S.lastJudged or "-")
-            ))
-        end)
-    end
-end)
-
-btn(a2, "resetCal", {
-    Text = "Reset Calibration",
-    Callback = function()
-        S.resetCalibration()
-        say("calibration reset — presses follow the audio playhead", "info")
-    end,
-})
-
-btn(a2, "testSpace", {
-    Text = "Test Space",
-    Callback = function()
-        local ok = S.pressKey(Enum.KeyCode.Space)
-        say(ok and "Space accepted" or "dispatcher refused", ok and "success" or "error")
-    end,
-})
-
-btn(a2, "resolveMode", {
-    Text = "Resolve Mode",
-    Callback = function()
-        S.rehook(4)
-        local n = 0
-        if type(S.idmap) == "table" then for _ in pairs(S.idmap) do n = n + 1 end end
-        say(string.format("adapter=%s idmap=%d ratingHook=%s",
-            tostring(S.adapter ~= nil), n, tostring(S.ratingFn ~= nil)))
-    end,
-})
-
-btn(a2, "purgeHooks", {
-    Text = "Purge Stale Hooks",
-    Callback = function()
-        local mode = S.getMode()
-        if not mode then say("no mode", "error") return end
-        local n = S.unwrapRating(mode)
-        S.ratingFn = nil
-        S.installRatingHook()
-        say("stripped " .. tostring(n) .. " layer(s), now " .. tostring(S.hookDepth()) .. " deep", "success")
-    end,
-})
-
-btn(a2, "hookDepth", {
-    Text = "Report Hook Depth",
-    Callback = function()
-        say("ApplyRating chain: " .. tostring(S.hookDepth()) .. " wrapper(s)", "info")
-    end,
-})
-
-local s1 = section(T.Score, "Session")
-local _, setSession = liveLabel(s1, "score -")
-
-task.spawn(function()
-    while true do
-        task.wait(0.6)
-        pcall(function()
-            setSession(string.format(
-                "score %s   peak %s\nforced %d   locked %d\nbars %d   keys %d\nlast remap %s",
-                fmt(S.myScore), fmt(S.stats.peak),
-                S.stats.forced, S.stats.locked,
-                S.stats.bars, S.stats.keys,
-                #S.history > 0 and (S.lastIn .. " -> " .. S.lastOut) or "-"
-            ))
-        end)
-    end
-end)
-
-local s2 = section(T.Score, "Profile")
-local _, setProfile = liveLabel(s2, "loading player data")
-
-task.spawn(function()
-    while true do
-        task.wait(1)
-        local pd = Controller.PlayerData
-        if pd then
-            pcall(function()
-                setProfile(string.format(
-                    "LV %s   XP %s\nCOINS %s\nTOTAL SCORE %s",
-                    tostring(pd.Level), fmt(pd.TotalXP or 0),
-                    fmt(pd.Coins or 0), fmt(pd.TotalScore or 0)
-                ))
-            end)
-        end
-    end
-end)
-
-local s3 = section(T.Score, "Bonus (game-side)")
-
-textLabel(s3, "EXP / COIN bonus comes from the game (parties, club\ntier, VIP, events), not from NSMW.")
-
-btn(s3, "readBonuses", {
-    Text = "Read Bonuses",
-    Callback = function()
-        local okmod, LevelUtils = pcall(require, Shared.LevelUtils)
-        if not okmod or type(LevelUtils) ~= "table" then
-            say("LevelUtils unavailable", "error")
-            return
-        end
-        local ok, xp, coin, detail = pcall(LevelUtils.GetMultipliers, LP)
-        if not ok then say("GetMultipliers failed: " .. tostring(xp), "error") return end
-        detail = type(detail) == "table" and detail or {}
-
-        local function pct(v)
-            if type(v) ~= "number" or v <= 1 then return "none" end
-            return string.format("+%d%%", math.floor(v * 100 + 0.5))
-        end
-
-        say(string.format("EXP %s | COIN %s | club %s | VIP %s | party %s",
-            pct(xp), pct(coin),
-            tostring(detail.ClubTier or 0),
-            detail.IsVIP and "yes" or "no",
-            detail.PartyActive and "active" or "off"), "success")
-
-        for _, boost in ipairs(detail.XpBoosts or {}) do
-            print(string.format("[nsmw] XP  %s +%d%%", tostring(boost.Name),
-                math.floor((boost.Value or 0) * 100 + 0.5)))
-        end
-        for _, boost in ipairs(detail.CoinBoosts or {}) do
-            print(string.format("[nsmw] COIN %s +%d%%", tostring(boost.Name),
-                math.floor((boost.Value or 0) * 100 + 0.5)))
-        end
-    end,
-})
-
-T.Info:Separator({ Text = "HOW IT WORKS" })
-textLabel(T.Info, "Tap a topic to expand.")
-
-local function topic(title, text)
-    textLabel(section(T.Info, title, false), text)
-end
-
-topic("Rating Map — all modes", "Every mode client calls DanceUtils.ApplyCoordinationWeight\nbefore it sends a score. Overriding that function rewrites\nthe label on the way out. Covers all 42 mode variants,\nincluding ones with no arrow list.")
-
-topic("Grade Lock — classic family", "ApplyRating resolves its outgoing label as v1 = a9 or a2,\nand a9 is often non-nil, so replacing the verdict alone\ndoes not control it. Lock replaces both. Measured exact for\nBAD, COOL, GREAT, PERFECT and MISS, one call per bar.")
-
-topic("INSANE ceiling", "INSANE is a real code (6) but the public broadcast only\nemits 1-5, so locking INSANE shows PERFECT to everyone else\nwhile the score still pays INSANE. Treat it as a score tier,\nnot a visible label.")
-
-topic("Auto Key", "Each bar renders its expected arrows through UI.RenderArrows.\nArrow ids resolve through the mode's own id table (not\nentry.dir, which is the animation direction) and a real key\nevent goes through the game's input dispatcher.")
-
-topic("One Two", "No spawn hook and no arrow row: each mode keeps its player\nturn list inside the input handler. The head note is pressed\non Z/X (party) or the numpad (arrow variants); a wrong-\ndirection press is scored MISS. Timed against\nController.audibleServerTime, which lags the server clock by\nabout 50 ms and is measured live. Measured: 42 notes, all PERFECT.")
-
-topic("Beat Rush", "Each bar is four pods, each pod a run of 1-3 notes. A pod's\ngrade comes from its FIRST press and drops two tiers per\nwrong-direction press, so every note is pressed with its own\ndirection. First press aimed at the pod's due time, rest one\nframe apart. Scored against GetServerTimeNow() plus\naudioSyncOffset. Measured: 62 hits, all PERFECT, zero MISS.\nGREAT does not exist here.\n\nFinish rush: 11 beats of raw mashing, graded by hit count\n(61+ = Perfect), not by timing. It wants LeftControl and\nRightControl. Auto Rush Mash plays it for you; One-Ctrl Mash\nmakes a single Ctrl count as both sides so one-key keyboards\ntop out at Perfect rush too.")
-
-topic("Beat Up", "Notes spawn through BeatUpUI.SpawnNote(laneId, targetTime),\nso the lane key is pressed at that timestamp. No ApplyRating\nexists, so the grade is chosen by press offset and is\napproximate.")
-
-topic("Groove", "The mode judges presses itself, in its own clock\n(_now = GameStartTime + os.clock offset + audioSyncOffset).\nPressing on the server clock reads one grade low, so every\npress is timed on the mode's clock. The chart sits in an\nupvalue of BuildChart and the press call is the registry\nadapter's OnLanePressed(mode, lane). Windows scale with\ntempo and are read from the live mode. Aimed early for\nPERFECT/GREAT/COOL, late for BAD; a late press is judged\nagainst the nearest note, so BAD falls back to COOL when\nthe lane is packed. Holds are graded at the tail.\nMeasured: 24 notes, all PERFECT; lock GREAT 18/19.")
-
-topic("Random Grades", "Unlike Humanize (a sub-millisecond jitter that never crosses\na window), this draws a target grade from a weighted pool and\naims inside that grade's own window. The scorer is untouched:\nthe label that arrives there is what the timing genuinely\nproduced. Bubble has such wide windows that it uses its own\ntables, and slider heads stay pinned to PERFECT because the\nbody is tracked from the head's timing.")
-
-topic("Timing", "ClassicJudge.Rate grades on distance from the hit time:\n7 ms INSANE, 20 ms PERFECT, 60 ms GREAT, 160 ms COOL,\n250 ms BAD. Client jitter is wider than the top band, so\nlandings are fed back and corrected once, then frozen.")
-
-topic("Rating codes", "PERFECT 1, COOL 2, BAD 3, MISS 4, GREAT 5, INSANE 6.\nThe numeric order is not a ranking. LiveRating packs 11 bytes\nper player; bit 6 of the code marks a hidden rating.")
-
-local diag = section(T.Info, "Diagnostics", true)
-btn(diag, "snapshot", { Text = "Match Snapshot", Callback = function()
-    local lines = {
-        "state=" .. tostring(Controller.State),
-        "mode=" .. tostring(Controller.currentMode),
-        "bar=" .. tostring(Controller.liveBarIndex),
-        "score=" .. tostring(S.myScore),
+-- Info tab
+local gInfoL = infoTab:create_group("Mode Notes", "left")
+gInfoL:create_label(nil, { title = "Supported Families", text = "Classic (4D/8D), One Two Party, Beat Up, Beat Rush (incl. Finish Rush), Bubble (incl. Medium/Hard sliders), Freestyle, Touch, and Groove." })
+gInfoL:create_label(nil, { title = "Rating Map vs Lock", text = "Rating Map overrides DanceUtils.ApplyCoordinationWeight (all 42 modes). Grade Lock rewrites mode.ApplyRating earlier. INSANE (6) broadcasts as PERFECT publicly while paying INSANE score." })
+local gInfoR = infoTab:create_group("Diagnostics", "right")
+gInfoR:create_label(nil, { title = "Timing & Codes", text = "ClassicJudge: 7ms INSANE, 20ms PERFECT, 60ms GREAT, 160ms COOL, 250ms BAD. Codes: 1 PERFECT, 2 COOL, 3 BAD, 4 MISS, 5 GREAT, 6 INSANE." })
+addBtn(gInfoR, "snapshot", "Match Snapshot", "Print", function()
+    for _, l in ipairs({
+        "state=" .. tostring(Controller.State), "mode=" .. tostring(Controller.currentMode),
+        "bar=" .. tostring(Controller.liveBarIndex), "score=" .. tostring(S.myScore),
         "coins=" .. tostring(Controller.PlayerData and Controller.PlayerData.Coins),
-        "forced=" .. tostring(S.stats.forced),
-        "locked=" .. tostring(S.stats.locked),
-        "keys=" .. tostring(S.stats.keys),
-        "judgeErr=" .. string.format("%+.1fms", (S.lastJudgeErr or 0) * 1000),
-    }
-    for _, l in ipairs(lines) do print("[nsmw] " .. l) end
+        "forced=" .. tostring(S.stats.forced), "locked=" .. tostring(S.stats.locked),
+        "keys=" .. tostring(S.stats.keys), "judgeErr=" .. string.format("%+.1fms", (S.lastJudgeErr or 0) * 1000),
+    }) do print("[nsmw/dance] " .. l) end
     say("snapshot printed to console", "success")
-end })
+end)
 
-UI.about(T.About, {
-    game = "Dance Now!",
-    tagline = "Auto play, grade control and timing for the mode families reversed on the live client.",
-    build = "NSMW v5  |  loader build",
-    what = {
-        "Auto play for Classic (4D/8D), One Two Party, Beat Up, Beat Rush, Bubble, Freestyle, Touch and Groove.",
-        "Grade lock, random grades and hold bodies are handled per mode.",
-        "Timing is checked against the game's own judge result, not a local guess.",
-        "HUD badge can be hidden without hiding the main window.",
-    },
-    notes = {
-        "Verified: Classic, One Two Party, Beat Up, Beat Rush, Bubble (incl. Medium/Hard sliders), Freestyle, Touch and Groove.",
-        "Not reversed yet: Piano, Karaoke.",
-        "No trade, gifting or other account-state changes.",
-        "Auto play still runs on server timing; a lag spike can cost a grade.",
-    },
-    controls = "Ctrl+U  window    Ctrl+H  HUD    Ctrl+J  reset layout",
+-- Settings & About tab
+ui:create_settings({
+    version = "v5",
+    description = "Auto play, grade control and timing for Classic, One Two, Beat Up, Beat Rush, Bubble, Freestyle, Touch and Groove.",
+    notes = "Piano and Karaoke are unsupported. No trade/gifting or account-state changes.",
+    reset_hud = function() if S.hudFrame then S.hudFrame.Position = UDim2.fromOffset(16, 96) end end,
 })
 
-if S.hudWindow then pcall(function() S.hudWindow:Remove() end) end
-if S.hudGui then pcall(function() S.hudGui:Destroy() end) end
+-- Compact draggable mini-HUD (toggled from Engine -> Show Mini HUD)
+local hudFrame = Instance.new("Frame")
+hudFrame.Name, hudFrame.Position, hudFrame.Size = "NSMW_DanceHUD", UDim2.fromOffset(16, 96), UDim2.fromOffset(272, 92)
+hudFrame.BackgroundColor3, hudFrame.BackgroundTransparency, hudFrame.BorderSizePixel, hudFrame.ZIndex = Color3.fromRGB(14, 14, 14), 0.1, 0, 180
+hudFrame.Visible = S.hudVisible
+Instance.new("UICorner", hudFrame).CornerRadius = UDim.new(0, 6)
+local hudStroke = Instance.new("UIStroke", hudFrame)
+hudStroke.Color, hudStroke.Thickness = Color3.fromRGB(36, 36, 36), 1
+local hudAccent = Instance.new("Frame", hudFrame)
+hudAccent.Size, hudAccent.BackgroundColor3, hudAccent.BorderSizePixel, hudAccent.ZIndex = UDim2.new(0, 3, 1, 0), Color3.fromRGB(245, 245, 245), 0, 181
+local hudTitle = Instance.new("TextLabel", hudFrame)
+hudTitle.Position, hudTitle.Size, hudTitle.BackgroundTransparency, hudTitle.Font, hudTitle.TextSize = UDim2.fromOffset(12, 6), UDim2.new(1, -20, 0, 16), 1, Enum.Font.GothamBold, 12
+hudTitle.TextColor3, hudTitle.TextXAlignment, hudTitle.Text, hudTitle.ZIndex = Color3.fromRGB(245, 245, 245), Enum.TextXAlignment.Left, "NSMW  •  Dance Now!", 181
+local hudBody = Instance.new("TextLabel", hudFrame)
+hudBody.Position, hudBody.Size, hudBody.BackgroundTransparency, hudBody.Font, hudBody.TextSize = UDim2.fromOffset(12, 24), UDim2.new(1, -20, 1, -28), 1, Enum.Font.GothamMedium, 11
+hudBody.TextColor3, hudBody.TextXAlignment, hudBody.TextYAlignment, hudBody.Text, hudBody.ZIndex = Color3.fromRGB(190, 190, 195), Enum.TextXAlignment.Left, Enum.TextYAlignment.Top, "-", 181
+hudFrame.Parent = ui._gui
+S.hudFrame = hudFrame
 
-S.hudWindow = ImGui:CreateWindow({
-    Title = "NSMW HUD",
-    AutoSize = "Y",
-    NoTitleBar = true,
-    NoClose = true,
-    NoCollapse = true,
-    NoResize = true,
-    TabsBar = false,
-})
-S.hudWindow.Window.Name = "NsmmHudWindow"
-
-local hudTab = S.hudWindow:CreateTab({ Name = "hud", Visible = true })
-
-local hudTitle = hudTab:Label({})
-local hudBody = hudTab:Label({})
-
-S.hudWindow:SetSize(UDim2.fromOffset(340, 118))
-S.hudWindow:SetPosition(UDim2.fromOffset(16, 96))
-
-S.hudWindow.SetOpen = function(self, open, noAnimation)
-    if open then
-        S.hudWindow:SetSize(UDim2.fromOffset(340, 118))
-        pcall(function() S.hudWindow.Window.Content.Body.Visible = true end)
-    end
-    self.Open = true
-    return self
-end
-
-local function setHudTitle(text) pcall(function() hudTitle.Text = tostring(text) end) end
-local function setHudBody(text) pcall(function() hudBody.Text = tostring(text) end) end
-
-local HUD_COLORS = {
-    Idle    = Color3.fromRGB(120, 220, 255),
-    success = Color3.fromRGB(120, 240, 170),
-    warning = Color3.fromRGB(255, 200, 110),
-    error   = Color3.fromRGB(255, 120, 120),
-}
-
-S.hudVisible = S.hudVisible ~= false
-S.windowVisible = true
-
-function S.setHudVisible(v)
-
-    if S.syncingHud then return S.hudVisible end
-    S.hudVisible = v and true or false
-    if S.hudWindow then
-        pcall(function() S.hudWindow:SetVisible(S.hudVisible) end)
-    end
-    if S.ui and S.ui.hud then
-        S.syncingHud = true
-        pcall(function() S.ui.hud:SetTicked(S.hudVisible) end)
-        S.syncingHud = false
-    end
-    return S.hudVisible
-end
-function S.toggleHud()
-    return S.setHudVisible(not S.hudVisible)
-end
-
-S.windowVisible = true
-function S.setWindowVisible(v)
-    S.windowVisible = v and true or false
-    local win = S.mainWindow or G.Window
-    if win then
-        pcall(function()
-
-            if S.windowVisible and not win.Open then
-                win:SetOpen(true)
-            end
-            win:SetVisible(S.windowVisible)
-        end)
-    end
-    return S.windowVisible
-end
-function S.toggleWindow()
-    return S.setWindowVisible(not S.windowVisible)
-end
-
-function S.resetLayout()
-    local win = S.mainWindow or G.Window
-    if win then
-        pcall(function()
-            win:SetSize(UDim2.fromOffset(680, 560))
-            local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1920, 1080)
-            local w = math.min(680, vp.X - 40)
-            local h = math.min(585, vp.Y - 40)
-            local x = math.max(20, math.floor((vp.X - w) / 2))
-            local y = math.max(20, math.floor((vp.Y - h) / 2))
-            win:SetPosition(UDim2.fromOffset(x, y))
-            win:SetOpen(true)
-            win:SetVisible(true)
-        end)
-    end
-    S.windowVisible = true
-
-    if S.hudWindow then
-        pcall(function()
-            S.hudWindow:SetSize(UDim2.fromOffset(340, 118))
-            S.hudWindow:SetPosition(UDim2.fromOffset(16, 96))
-            S.hudWindow:SetVisible(true)
-        end)
-    end
-    S.hudVisible = true
-
-    if S.ui and S.ui.hud then pcall(function() S.ui.hud:SetTicked(true) end) end
-    return true
-end
-
-S.flashToken = 0
-S.flashHud = function(kind)
-    local color = HUD_COLORS[kind] or HUD_COLORS.Idle
-    S.flashToken = (S.flashToken or 0) + 1
-    local token = S.flashToken
-    setHudTitle(("NSMW  ·  %s"):format(tostring(kind or "info")))
-    pcall(function() hudTitle.TextColor3 = color end)
-    task.delay(1.1, function()
-        if S.flashToken ~= token then return end
-        setHudTitle("NSMW")
-        pcall(function() hudTitle.TextColor3 = HUD_COLORS.Idle end)
+do
+    local drag, startIn, startPos = false, nil, nil
+    hudFrame.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            drag, startIn, startPos = true, i.Position, hudFrame.Position
+        end
+    end)
+    S.hudDragConn = UserInputService.InputChanged:Connect(function(i)
+        if drag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - startIn
+            hudFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+    S.hudDragEndConn = UserInputService.InputEnded:Connect(function(i)
+        if drag and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then drag = false end
     end)
 end
 
-S.hudConn = S.hudConn or nil
-if S.hudConn then pcall(function() S.hudConn:Disconnect() end) end
-S.hudLastBody = nil
-S.hudConn = RunService.Heartbeat:Connect(function()
-    if not S.hudVisible then return end
-    local lines = {
-        tostring(Controller.State) .. "  bar " .. tostring(Controller.liveBarIndex),
-        "score " .. fmt(S.myScore),
-        "map " .. (S.mapEnabled and (S.randomGrades and not S.gradeLock and "pass"
-            or (S.selective and "lift" or "on")) or "off") ..
-            "   lock " .. (S.gradeLock and tostring(S.lockGrade) or "off"),
-        "arrows " .. (S.autoKeys and "on" or "off") ..
-            "   space " .. (S.autoSpace
-                and (S.randomGrades and ("rand:" .. tostring(S.lastRoll or "-")) or tostring(S.targetGrade))
-                or "off") ..
-            (S.mashOn and "   RUSH" or ""),
-    }
-
-    if S.freestyleActive then
-        lines[#lines + 1] = "fs " .. tostring(S.fsChosen or "-")
-    end
-    lines[#lines + 1] = tostring(S.lastWire or "-") .. "   err "
-        .. string.format("%+.0fms", (S.lastJudgeErr or 0) * 1000)
-    local text = table.concat(lines, "\n")
-    if text ~= S.hudLastBody then
-        S.hudLastBody = text
-        setHudBody(text)
-    end
-end)
-
-S.setHudVisible(S.hudVisible)
-
-S.hudKey = S.hudKey or Enum.KeyCode.H
-S.hudNeedsCtrl = S.hudNeedsCtrl ~= false
-S.windowKey = S.windowKey or Enum.KeyCode.U
-S.layoutKey = S.layoutKey or Enum.KeyCode.J
-S.hudKeyConn = S.hudKeyConn or nil
-if S.hudKeyConn then pcall(function() S.hudKeyConn:Disconnect() end) end
-S.hudKeyConn = UserInputService.InputBegan:Connect(function(input, processed)
-    if processed then return end
-    local ctrl = S.hudNeedsCtrl ~= false
-    local held = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
-        or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
-
-    if ctrl and not held then return end
-
-    if input.KeyCode == S.hudKey then
-        S.toggleHud()
-    elseif input.KeyCode == S.windowKey then
-        S.toggleWindow()
-    elseif input.KeyCode == S.layoutKey then
-        S.resetLayout()
+-- Single consolidated UI & HUD refresh loop (replaces 8 separate while-true loops + Heartbeat HUD).
+task.spawn(function()
+    local tickN = 0
+    while S.isOwner() and not ui._unloaded do
+        task.wait(0.25)
+        tickN += 1
+        pcall(function()
+            if S.hudVisible and hudBody.Parent then
+                local lines = {
+                    tostring(Controller.State) .. "  bar " .. tostring(Controller.liveBarIndex) .. "  |  score " .. fmt(S.myScore),
+                    "map " .. (S.mapEnabled and (S.randomGrades and not S.gradeLock and "pass" or (S.selective and "lift" or "on")) or "off") .. "  |  lock " .. (S.gradeLock and tostring(S.lockGrade) or "off"),
+                    "arrows " .. (S.autoKeys and "on" or "off") .. "  |  space " .. (S.autoSpace and (S.randomGrades and ("rand:" .. tostring(S.lastRoll or "-")) or tostring(S.targetGrade)) or "off") .. (S.mashOn and "  RUSH" or ""),
+                    tostring(S.lastWire or "-") .. "  |  err " .. string.format("%+.0fms", (S.lastJudgeErr or 0) * 1000) .. (S.freestyleActive and ("  fs " .. tostring(S.fsChosen or "-")) or ""),
+                }
+                local text = table.concat(lines, "\n")
+                if text ~= S.hudLastBody then S.hudLastBody = text; hudBody.Text = text end
+            end
+            if tickN % 2 == 0 then
+                lblLive:set_text(string.format("state %s | bar %s | mode %s\nscore %s | wire %s", tostring(Controller.State), tostring(Controller.liveBarIndex), tostring(Controller.currentMode), fmt(S.myScore), tostring(S.lastWire or "-")))
+                lblLock:set_text(string.format("judged %s | lock %s | wire %s", tostring(S.lastJudged or "-"), tostring(S.gradeLock and S.lockGrade or "off"), tostring(S.lastWire or "-")))
+                local aud = Controller and Controller.audibleServerTime
+                local lag = (type(aud) == "number" and aud > 0) and (workspace:GetServerTimeNow() - aud) or nil
+                lblBias:set_text(string.format("audio lag %s | err %s | judged %s", lag and string.format("%+.1fms", lag * 1000) or "-", S.lastJudgeErr and string.format("%+.1fms", S.lastJudgeErr * 1000) or "-", tostring(S.lastJudged or "-")))
+                lblSession:set_text(string.format("score %s | peak %s\nforced %d | locked %d | bars %d | keys %d\nremap %s", fmt(S.myScore), fmt(S.stats.peak), S.stats.forced, S.stats.locked, S.stats.bars, S.stats.keys, #S.history > 0 and (S.lastIn .. " -> " .. S.lastOut) or "-"))
+            end
+            if tickN % 3 == 0 then
+                if S.randomGrades then
+                    local parts, total = {}, 0
+                    for _, g in ipairs(LABELS) do
+                        local n = S.rollCount[g] or 0
+                        total += n
+                        if n > 0 then parts[#parts + 1] = string.format("%s %d", g:sub(1, 4), n) end
+                    end
+                    lblRolls:set_text(string.format("rolls %d | %s", total, #parts > 0 and table.concat(parts, " · ") or "waiting"))
+                else
+                    lblRolls:set_text("rolls -   random grades off")
+                end
+                lblFs:set_text("chosen " .. tostring(S.fsChosen or "-") .. (S.freestyleActive and " (live)" or ""))
+            end
+            if tickN % 4 == 0 then
+                local d = Controller.CurrentSongData
+                lblSong:set_text(d and tostring(d.Name or d.ID) or "-")
+                local pd = Controller.PlayerData
+                if pd then lblProfile:set_text(string.format("LV %s | XP %s | COINS %s\nTOTAL SCORE %s", tostring(pd.Level), fmt(pd.TotalXP or 0), fmt(pd.Coins or 0), fmt(pd.TotalScore or 0))) end
+            end
+        end)
     end
 end)
 
-BUILDING = false
+function S.unload()
+    if S._unloading then return end
+    S._unloading = true
+    if S.watchdog then pcall(task.cancel, S.watchdog); S.watchdog = nil end
+    for _, k in ipairs({ "hudKeyConn", "hudDragConn", "hudDragEndConn", "hudConn" }) do
+        if S[k] then pcall(function() S[k]:Disconnect() end); S[k] = nil end
+    end
+    if S.hudFrame then pcall(function() S.hudFrame:Destroy() end); S.hudFrame = nil end
+    if ui and not ui._unloaded then pcall(function() ui:unload() end) end
+    S._unloading = nil
+end
 
 if S.watchdog then pcall(task.cancel, S.watchdog) end
 S.watchdog = task.spawn(function()
     local lastState = nil
-    while true do
+    while S.isOwner() do
         task.wait(0.6)
         if not S.isOwner() then return end
-
         S.ensurePump()
         S.ensureMashPump()
-
-        local bu
-        do
-            local ok, mod = pcall(function()
-                return require(ReplicatedStorage.DanceGameSystem.UI.BeatUpUI)
-            end)
-            if ok then bu = mod end
-        end
-        local notesLost = bu and type(bu.SpawnNote) == "function" and bu.SpawnNote ~= S.beatUpFn
+        local okBu, bu = pcall(function() return require(ReplicatedStorage.DanceGameSystem.UI.BeatUpUI) end)
+        local notesLost = okBu and bu and type(bu.SpawnNote) == "function" and bu.SpawnNote ~= S.beatUpFn
         local mode = S.getMode()
         local ratingLost = mode and mode.ApplyRating ~= S.ratingFn
         local stateChanged = Controller.State ~= lastState
@@ -3169,16 +2493,9 @@ S.watchdog = task.spawn(function()
         if stateChanged then
             lastState = Controller.State
             if lastState == "Playing" then
-                S.barsSeen = {}
-                S.noteSeen = {}
-                S.oneTwoSeen = {}
-                S.beatRushSeen = {}
-                S.bubbleSeen = {}
-                S.noteQueue = {}
-                S.verdicts = {}
+                S.barsSeen, S.noteSeen, S.oneTwoSeen, S.beatRushSeen, S.bubbleSeen, S.noteQueue, S.verdicts = {}, {}, {}, {}, {}, {}, {}
                 S.resetCalibration()
             else
-
                 pcall(S.releaseBubbleSliders)
             end
         end
@@ -3191,14 +2508,9 @@ S.watchdog = task.spawn(function()
         if Controller.State == "Playing" and not S.bubbleActive then
             local modeName = tostring(Controller.currentMode or "")
             local m = S.getMode()
-            local BUI = m and m.UI and m.UI.Modules and m.UI.Modules.General
-                and m.UI.Modules.General.BubbleUI
-            if modeName:find("Bubble") ~= nil
-                and type(BUI) == "table" and type(BUI.TryKeyboardHit) == "function"
-            then
-                S.bubbleActive = true
-                S.bubbleModeObj = m
-                S.bubbleSeen = {}
+            local bui = m and m.UI and m.UI.Modules and m.UI.Modules.General and m.UI.Modules.General.BubbleUI
+            if modeName:find("Bubble") ~= nil and type(bui) == "table" and type(bui.TryKeyboardHit) == "function" then
+                S.bubbleActive, S.bubbleModeObj, S.bubbleSeen = true, m, {}
                 S.rehook(1)
             end
         end
@@ -3215,14 +2527,12 @@ S.installMashRelay()
 S.applyLock()
 
 say(string.format("online — map %s | lock %s | arrows %s | notes %s",
-    S.mapEnabled and "on" or "off",
-    S.gradeLock and S.lockGrade or "off",
-    S.autoKeys and "on" or "off",
-    S.beatUpFn and "on" or "off"))
+    S.mapEnabled and "on" or "off", S.gradeLock and S.lockGrade or "off",
+    S.autoKeys and "on" or "off", S.beatUpFn and "on" or "off"))
 
 if S.labelsStale then
     say("stale grade lock cleared (was " .. S.labelsStale .. ")", "warning")
     S.labelsStale = nil
 end
 
-return "NSMW v5 READY"
+return { version = "dance-v5", unload = S.unload }

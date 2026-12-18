@@ -9,9 +9,9 @@ local Stats = game:GetService("Stats")
 local lp = Players.LocalPlayer
 local G = getgenv()
 
-local HEADLESS = G.BBAP_HEADLESS == true
+local headlessMode = G.BBAP_HEADLESS == true
 
-local DEFAULTS = {
+local defaults = {
 
     enabled          = true,
     fpsCap           = 240,
@@ -104,11 +104,11 @@ local DEFAULTS = {
     potatoMode       = false,
 }
 
-local CFG_FILE = "nsmw_bladeball.luau"
+local cfgFile = "nsmw_bladeball.luau"
 
 local function loadConfigFile()
     if type(readfile) ~= "function" or type(loadstring) ~= "function" then return nil end
-    local ok, src = pcall(readfile, CFG_FILE)
+    local ok, src = pcall(readfile, cfgFile)
     if not ok or type(src) ~= "string" or src == "" then return nil end
     local fn = loadstring(src)
     if not fn then return nil end
@@ -124,17 +124,17 @@ if type(C) ~= "table" then
     local saved = loadConfigFile()
     if saved then
         for k, v in pairs(saved) do
-            if DEFAULTS[k] ~= nil then
+            if defaults[k] ~= nil then
                 if k == "manualSpamKey" and type(v) == "string" and Enum.KeyCode[v] then
                     C[k] = Enum.KeyCode[v]
-                elseif type(v) == type(DEFAULTS[k]) then
+                elseif type(v) == type(defaults[k]) then
                     C[k] = v
                 end
             end
         end
     end
 end
-for k, v in pairs(DEFAULTS) do
+for k, v in pairs(defaults) do
     if C[k] == nil then C[k] = v end
 end
 
@@ -142,7 +142,7 @@ local function saveConfigFile()
     if type(writefile) ~= "function" then return false, "writefile unavailable" end
     local lines = { "return {" }
     local keys = {}
-    for k in pairs(DEFAULTS) do keys[#keys + 1] = k end
+    for k in pairs(defaults) do keys[#keys + 1] = k end
     table.sort(keys)
     for _, k in ipairs(keys) do
         local v = C[k]
@@ -157,16 +157,16 @@ local function saveConfigFile()
         end
     end
     lines[#lines + 1] = "}"
-    local ok, err = pcall(writefile, CFG_FILE, table.concat(lines, "\n") .. "\n")
+    local ok, err = pcall(writefile, cfgFile, table.concat(lines, "\n") .. "\n")
     return ok, ok and "config saved" or tostring(err)
 end
 
 local function resetConfigDefaults()
-    for k, v in pairs(DEFAULTS) do C[k] = v end
+    for k, v in pairs(defaults) do C[k] = v end
     if C.parryDistance <= 0 then
         C.parryDistance = workspace:GetAttribute("PARRY_RANGE") or 9.5
     end
-    if type(delfile) == "function" then pcall(delfile, CFG_FILE) end
+    if type(delfile) == "function" then pcall(delfile, cfgFile) end
     return true, "defaults restored"
 end
 if C.parryDistance <= 0 then
@@ -187,7 +187,7 @@ local function bump(reason, field, n)
     t[field] = (t[field] or 0) + (n or 1)
 end
 
-local PERF_FFLAGS = {
+local perfFFlags = {
     FFlagTaskSchedulerLimitTargetFpsTo2402 = "False",
     FIntRenderShadowIntensity = "0",
     FFlagDisablePostFx = "True",
@@ -207,7 +207,7 @@ local function applyPerfFFlags()
     if type(setfflag) ~= "function" then return 0 end
     local applied = 0
     if pcall(setfflag, "DFIntTaskSchedulerTargetFps", tostring(C.fpsCap)) then applied += 1 end
-    for k, v in pairs(PERF_FFLAGS) do
+    for k, v in pairs(perfFFlags) do
         if pcall(setfflag, k, v) then applied += 1 end
     end
     return applied
@@ -251,14 +251,14 @@ local lastPressInfo = nil
 local lastPressPath = nil
 local deathHits = 0
 
-local CONNS = {}
+local conns = {}
 local function track(conn)
-    if conn then CONNS[#CONNS + 1] = conn end
+    if conn then conns[#conns + 1] = conn end
     return conn
 end
 
-local BASE_LAT = 0.036
-local latency = BASE_LAT
+local baseLat = 0.036
+local latency = baseLat
 local pingMs = 0
 local pingJitterSec = 0
 local empLat = nil
@@ -340,9 +340,9 @@ track(lp.CharacterAdded:Connect(function(ch)
 end))
 if lp.Character then hookDeath(lp.Character) end
 
-local REMOTES = ReplicatedStorage:FindFirstChild("Remotes")
-local parryAttemptRemote = REMOTES and REMOTES:FindFirstChild("ParryAttempt")
-local parryButtonPress = REMOTES and REMOTES:FindFirstChild("ParryButtonPress")
+local remotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
+local parryAttemptRemote = remotesFolder and remotesFolder:FindFirstChild("ParryAttempt")
+local parryButtonPress = remotesFolder and remotesFolder:FindFirstChild("ParryButtonPress")
 
 local controllers = ReplicatedStorage:FindFirstChild("Controllers")
 local swordsController = nil
@@ -615,7 +615,7 @@ local function equippedAbility()
     return ok and v or nil
 end
 
-local DEFENSIVE = {
+local defensiveAbilities = {
     ["Raging Deflection"] = true,
     ["Calming Deflection"] = true,
     ["Absolute Confidence"] = true,
@@ -631,7 +631,7 @@ local DEFENSIVE = {
     ["Singularity"] = true,
 }
 
-local P2W = {
+local p2wAbilities = {
     ["Raging Deflection"] = true,
     ["Calming Deflection"] = true,
     ["Absolute Confidence"] = true,
@@ -700,7 +700,7 @@ local function sample(b, d, now)
     return closing, decreasing, net
 end
 
-local COS_STRAIGHT = 0.996
+local cosStraight = 0.996
 local function straightFor(st, relV, now)
     local sp = relV.Magnitude
     if sp < 1 then return 0 end
@@ -710,7 +710,7 @@ local function straightFor(st, relV, now)
         st.dirSince = now
         return 0
     end
-    if st.dir:Dot(u) >= COS_STRAIGHT then
+    if st.dir:Dot(u) >= cosStraight then
         return now - st.dirSince
     end
     st.dir = u
@@ -819,7 +819,7 @@ local function resolve(now, r, h)
     pending = nil
 end
 
-local PRESETS = {
+local presets = {
     OP = {
         ttrLo = 0.05, ttrHi = 0.22, maxPressDist = 90, cooldownMs = 350,
         minReactionMs = 0, jitter = 0.0, skipChance = 0.0, cooldownJitterPct = 0,
@@ -843,7 +843,7 @@ local PRESETS = {
 }
 
 local function applyPreset(name)
-    local p = PRESETS[name]
+    local p = presets[name]
     if not p then return false end
     for k, v in pairs(p) do C[k] = v end
     if name == "Clash" or name == "OP" then
@@ -1036,7 +1036,7 @@ local function hookBallTarget(b)
         local relV3 = v - myVel
         local vec3 = pos - me
         local approachV = vec3.Magnitude > 0.5 and -(vec3.Unit):Dot(relV3) or 0
-        local extraLat = math.max(0, latency - BASE_LAT)
+        local extraLat = math.max(0, latency - baseLat)
         local panicRange = range + C.contactMargin + extraLat * math.min(math.max(0, approachV), 320)
         if not st.handled and (approachV > 0 or d <= range * 0.95) and d <= panicRange then
             if tryPress(now, b, r, h, "panic", d, st, 0.018, 0) then
@@ -1213,7 +1213,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                 -- Guard against Frozen/Infinity/Time Hole stationary balls outside point-blank
                 local ballMoving = v.Magnitude >= 6 or d <= 3.5
                 local straightDur = straightFor(st, relV, now)
-                local extraLat = math.max(0, latency - BASE_LAT)
+                local extraLat = math.max(0, latency - baseLat)
                 local clashDistEff = C.clashDist + extraLat * 100
                 local fromMe = b:GetAttribute("from") == lp.Name
                 local fromOk = (not fromMe) or (d <= 14)
@@ -1282,7 +1282,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                                     local t0 = (d - range) / est0
 
                                     local lead = math.clamp(C.triggerTime + (est0 - 100) / 1200, C.triggerTime, C.shield - 0.25)
-                                    local thr = math.min(C.shield - 0.06, lead + (latency - BASE_LAT) + C.latPad)
+                                    local thr = math.min(C.shield - 0.06, lead + (latency - baseLat) + C.latPad)
                                     if t0 <= thr and t0 >= 0.0
                                         and d <= pressCap(est0, false, thr) and not blocked then
                                         if t0 < candT then
@@ -1340,7 +1340,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
 
                                         -- Universal ping + renderLag compensation (auto-resolves 15ms..500ms ping)
                                         local lagK = math.clamp((est - 120) / 130, 0, 1)
-                                        local shift = (latency - BASE_LAT) + C.renderLag * lagK
+                                        local shift = (latency - baseLat) + C.renderLag * lagK
                                         local lo = math.max(0.015, C.ttrLo + shift)
                                         local hiCap = math.min(0.46, 0.28 + extraLat)
                                         local hi = math.min(hiCap, C.ttrHi + shift)
@@ -1425,7 +1425,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         local toMe = clashBall.Position - r.Position
         local closingV = toMe.Magnitude > 0.5 and -(toMe.Unit):Dot(hv) or 0
         local tc = closingV > C.minClosing and (clashD - range) / closingV or math.huge
-        local maxTc = 0.22 + math.max(0, latency - BASE_LAT)
+        local maxTc = 0.22 + math.max(0, latency - baseLat)
         local clashIv = (clashD <= 14 or enemyNear <= 12)
             and math.clamp(math.min(clashD, enemyNear) / math.max(clashBall.AssemblyLinearVelocity.Magnitude, 90), 0.016, 0.032)
             or 0.036
@@ -1444,7 +1444,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
     if C.autoSpam and not fired and not pending and spamBall and not blocked then
         local spv = (spamBall.AssemblyLinearVelocity - r.AssemblyLinearVelocity).Magnitude
         local spTc = spv > 1 and ((spamD - range) / spv) or math.huge
-        if spTc <= (0.22 + math.max(0, latency - BASE_LAT)) or spamD <= range + 4 then
+        if spTc <= (0.22 + math.max(0, latency - baseLat)) or spamD <= range + 4 then
             tryPress(now, spamBall, r, h, "autospam", spamD, spamSt, math.max(0.018, C.spamIntervalMs / 1000))
         end
     end
@@ -1453,8 +1453,8 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         local speed = abilityBall.AssemblyLinearVelocity.Magnitude
         local eq = equippedAbility() or ""
         local allowed = C.abilityMode == "Any"
-            or (C.abilityMode == "P2W" and P2W[eq] == true)
-            or DEFENSIVE[eq] == true
+            or (C.abilityMode == "P2W" and p2wAbilities[eq] == true)
+            or defensiveAbilities[eq] == true
         if allowed and abilityD <= C.abilityDist and speed >= C.abilityMinSpeed
             and now - lastAbilityAt > 1.0 and abilityReady() then
             lastAbilityAt = now
@@ -1563,7 +1563,7 @@ end
 
 local ballDraw = nil
 local ringLines = nil
-local RING_SEGS = 24
+local ringSegs = 24
 
 local function clearBallAndRing()
     if ballDraw then
@@ -1619,7 +1619,7 @@ local function espTick()
                     local a = plr:GetAttribute("CurrentlyEquippedAbility")
                     if a and #a > 0 then
                         abilText.Text = tostring(a)
-                        abilText.Color = P2W[a] and Color3.fromRGB(255, 90, 90) or Color3.fromRGB(140, 220, 255)
+                        abilText.Color = p2wAbilities[a] and Color3.fromRGB(255, 90, 90) or Color3.fromRGB(140, 220, 255)
                         abilText.Position = Vector2.new(sp.X, sp.Y - 4)
                         abilText.Visible = onScreen
                     else
@@ -1682,7 +1682,7 @@ local function espTick()
     if C.espRangeRing and myRoot then
         if not ringLines then
             ringLines = {}
-            for i = 1, RING_SEGS do
+            for i = 1, ringSegs do
                 ringLines[i] = newDrawing("Line", { Thickness = 1.6, Color = Color3.fromRGB(90, 210, 255) })
             end
         end
@@ -1699,8 +1699,8 @@ local function espTick()
         local col = targeted and Color3.fromRGB(255, 75, 75) or Color3.fromRGB(90, 210, 255)
         local rad = ST.range or C.parryDistance
         local baseY = myPos.Y - 2.6
-        local step = (math.pi * 2) / RING_SEGS
-        for i = 1, RING_SEGS do
+        local step = (math.pi * 2) / ringSegs
+        for i = 1, ringSegs do
             local ln = ringLines[i]
             if ln then
                 local a1 = (i - 1) * step
@@ -1740,8 +1740,8 @@ end
 
 track(Players.PlayerRemoving:Connect(function(plr) espRemove(plr) end))
 
-local KORBLOX_MESH = "rbxassetid://101851696"
-local KORBLOX_TEX = "rbxassetid://115727863"
+local korbloxMesh = "rbxassetid://101851696"
+local korbloxTex = "rbxassetid://115727863"
 
 local COSM = {
     streakConn = nil, streakEnConn = nil, streakGui = nil, streakLabel = nil, streakIcon = nil,
@@ -1754,8 +1754,8 @@ local COSM = {
     emoteList = nil, emoteByLabel = nil, activeEmoteTrack = nil,
 }
 
-local STREAK_FLAME_RED  = "rbxassetid://89658127170771"
-local STREAK_FLAME_BLUE = "rbxassetid://75598166115655"
+local streakFlameRed  = "rbxassetid://89658127170771"
+local streakFlameBlue = "rbxassetid://75598166115655"
 
 local function getSwordMod()
     if COSM.swordMod ~= nil then return COSM.swordMod or nil end
@@ -2217,7 +2217,7 @@ local function applyPotatoMode()
     return n
 end
 
-local WATCHED_ABILITIES = {
+local watchedAbilities = {
     ["Dragon Spirit"] = true,
     ["Encrypted Clone"] = true,
     ["Dribble"] = true,
@@ -2320,8 +2320,8 @@ local function applyKorblox(ch)
         if c:IsA("SpecialMesh") or c:IsA("Mesh") then c:Destroy() end
     end
     local m = Instance.new("SpecialMesh")
-    m.MeshId = KORBLOX_MESH
-    m.TextureId = KORBLOX_TEX
+    m.MeshId = korbloxMesh
+    m.TextureId = korbloxTex
     m.Scale = Vector3.new(1, 1, 1)
     m.Parent = leg
 end
@@ -2330,7 +2330,7 @@ local function removeKorblox(ch)
     local leg = ch and (ch:FindFirstChild("Right Leg") or ch:FindFirstChild("RightLeg"))
     if not leg then return end
     for _, c in ipairs(leg:GetChildren()) do
-        if c:IsA("SpecialMesh") and c.MeshId == KORBLOX_MESH then c:Destroy() end
+        if c:IsA("SpecialMesh") and c.MeshId == korbloxMesh then c:Destroy() end
     end
 end
 
@@ -2404,7 +2404,7 @@ local function hookStreak(ch)
                     pcall(function() COSM.streakGui.Enabled = true end)
                 end
                 if COSM.streakIcon and COSM.streakIcon.Parent then
-                    local wantImg = ((tonumber(C.fakeStreakValue) or 0) >= 10) and STREAK_FLAME_BLUE or STREAK_FLAME_RED
+                    local wantImg = ((tonumber(C.fakeStreakValue) or 0) >= 10) and streakFlameBlue or streakFlameRed
                     pcall(function()
                         COSM.streakIcon.Image = wantImg
                         COSM.streakIcon.ImageColor3 = Color3.new(1, 1, 1)
@@ -2520,8 +2520,8 @@ track(lp.Idled:Connect(function()
     end
 end))
 
-if REMOTES then
-    local psClient = REMOTES:FindFirstChild("ParrySuccessClient")
+if remotesFolder then
+    local psClient = remotesFolder:FindFirstChild("ParrySuccessClient")
     if psClient and psClient:IsA("BindableEvent") then
         track(psClient.Event:Connect(function()
             if C.visualSwordAudio and C.visualSwordName ~= "" then
@@ -2529,7 +2529,7 @@ if REMOTES then
             end
         end))
     end
-    local psRemote = REMOTES:FindFirstChild("ParrySuccess")
+    local psRemote = remotesFolder:FindFirstChild("ParrySuccess")
     if psRemote and psRemote:IsA("RemoteEvent") then
         track(psRemote.OnClientEvent:Connect(function()
             if C.visualSwordAudio and C.visualSwordName ~= "" then
@@ -2537,7 +2537,7 @@ if REMOTES then
             end
         end))
     end
-    local ballExp = REMOTES:FindFirstChild("BallExplode")
+    local ballExp = remotesFolder:FindFirstChild("BallExplode")
     if ballExp and ballExp:IsA("RemoteEvent") then
         track(ballExp.OnClientEvent:Connect(function(pos)
             if C.visualExplosion and C.visualExplosionName ~= "" then
@@ -2553,7 +2553,7 @@ local api = {
     build = "r31",
     cfg = C,
     st = ST,
-    presets = PRESETS,
+    presets = presets,
     applyPreset = applyPreset,
     saveConfig = saveConfigFile,
     resetConfig = resetConfigDefaults,
@@ -2590,1135 +2590,394 @@ local api = {
     },
 }
 
-function api.unload()
-    COSM.stopped = true
-    stopVisualEmote()
-    clearWings()
-    if COSM.fury then
-        COSM.fury:Destroy()
-        COSM.fury = nil
-    end
-    if G.BBAP_CONN then
-        pcall(function() G.BBAP_CONN:Disconnect() end)
-        G.BBAP_CONN = nil
-    end
-    pcall(espStop)
-    pcall(unhookStreak)
-    pcall(unhookVisualSword)
-    for _, c in ipairs(CONNS) do pcall(function() c:Disconnect() end) end
-    table.clear(CONNS)
-    pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
-    if api.removeUI then pcall(api.removeUI) end
-    if G.BBAP == api then G.BBAP = nil end
+function api.unload(fromUi)
+	if COSM.stopped then return end
+	COSM.stopped = true
+	stopVisualEmote()
+	clearWings()
+	if COSM.fury then COSM.fury:Destroy(); COSM.fury = nil end
+	if G.BBAP_CONN then pcall(function() G.BBAP_CONN:Disconnect() end); G.BBAP_CONN = nil end
+	pcall(espStop)
+	pcall(unhookStreak)
+	pcall(unhookVisualSword)
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	table.clear(conns)
+	pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game) end)
+	if not fromUi and api.removeUI then pcall(api.removeUI) end
+	if G.BBAP == api then G.BBAP = nil end
 end
 
 G.BBAP = api
 
-if HEADLESS then return api end
+if headlessMode then return api end
 
-local IURL = "https://raw.githubusercontent.com/RiseBlox/Depthso-Roblox-ImGui/main/ImGui.lua"
-local IURL2 = "https://github.com/RiseBlox/Depthso-Roblox-ImGui/raw/main/ImGui.lua"
-
-local function fetchImGui()
-    for _, url in ipairs({ IURL, IURL2 }) do
-        local ok, body = pcall(function() return game:HttpGet(url) end)
-        if ok and type(body) == "string" and #body > 2000 then
-            local chunk = loadstring(body)
-            if chunk then
-                local ok2, lib = pcall(chunk)
-                if ok2 and type(lib) == "table" then return lib end
-            end
-        end
-    end
-    return nil
+local guiLib = G.NSMW_GUI
+if type(guiLib) ~= "table" then
+	local ok, body = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau") end)
+	if ok and type(body) == "string" then
+		local chunk = loadstring(body)
+		if chunk then local ok2, lib = pcall(chunk); if ok2 and type(lib) == "table" then guiLib = lib end end
+	end
 end
-
-local ImGui = G.ImGui
-if type(ImGui) ~= "table" then ImGui = fetchImGui() end
-if type(ImGui) ~= "table" then
-    warn("[nsmw] could not load the ImGui library - autoparry keeps running headless.")
-    return api
+if type(guiLib) ~= "table" then
+	warn("[nsmw/bladeball] ui/lib.luau unavailable - autoparry keeps running headless.")
+	return api
 end
-G.ImGui = ImGui
+G.NSMW_GUI = guiLib
 
-local UI = G.NSMW_UI
-if type(UI) ~= "table" then
-    local okB, body = pcall(function()
-        return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/init.luau")
-    end)
-    if okB and type(body) == "string" then
-        local chunk = loadstring(body)
-        if chunk then
-            local okU, u = pcall(chunk)
-            if okU and type(u) == "table" then UI = u end
-        end
-    end
-end
-if type(UI) ~= "table" then
-    warn("[nsmw] ui/init.luau unavailable - autoparry keeps running headless.")
-    return api
-end
-G.NSMW_UI = UI
-
-if G.BBAP_WINDOW then pcall(function() G.BBAP_WINDOW:Remove() end) end
-for k in pairs(ImGui.Windows or {}) do ImGui.Windows[k] = nil end
-
-pcall(function()
-    local pg = lp:FindFirstChild("PlayerGui")
-    local old = pg and pg:FindFirstChild("DepsoImGui")
-    if old and old ~= ImGui.ScreenGui then old:Destroy() end
-    if pg and ImGui.ScreenGui.Parent ~= pg then ImGui.ScreenGui.Parent = pg end
-end)
-
-local Window, Layout = UI.window(ImGui, {
-    game = "Blade Ball",
-    width = 660,
-    height = 560,
+local ui = guiLib.new({
+	title = "NSMW  ·  Blade Ball",
+	config_path = "nsmw_bladeball_ui",
+	on_unload = function() api.unload(true) end,
 })
-G.BBAP_WINDOW = Window
-api.window = Window
-api.removeUI = function() pcall(function() Window:Remove() end) end
-
-local T = {
-    Parry    = Window:CreateTab({ Name = "Parry" }),
-    Clash    = Window:CreateTab({ Name = "Clash & Spam" }),
-    Ability  = Window:CreateTab({ Name = "Ability" }),
-    Visuals  = Window:CreateTab({ Name = "Visuals" }),
-    Cosmetics = Window:CreateTab({ Name = "Cosmetics" }),
-    Human    = Window:CreateTab({ Name = "Humanize" }),
-    Live     = Window:CreateTab({ Name = "Live" }),
-    About    = Window:CreateTab({ Name = "About" }),
-}
+api.window = ui
+api.removeUI = function() if ui and ui.unload then pcall(function() ui:unload() end) end; ui = nil end
 
 local S = { ui = {}, controls = {} }
-
-UI.tabs(Window, {
-    { name = "Parry",     tab = T.Parry },
-    { name = "Clash & Spam", tab = T.Clash },
-    { name = "Ability",   tab = T.Ability },
-    { name = "Visuals",   tab = T.Visuals },
-    { name = "Cosmetics", tab = T.Cosmetics },
-    { name = "Humanize",  tab = T.Human },
-    { name = "Live",      tab = T.Live },
-    { name = "About",     tab = T.About },
-}, Layout)
-
-local BUILDING = true
-
-local function section(tab, title, open)
-    return tab:CollapsingHeader({ Title = title, Open = open ~= false })
-end
-
-local function textLabel(parent, initial)
-    local instance
-    local lbl = parent:Label({
-        Text = tostring(initial or ""),
-        NewInstanceCallback = function(label) instance = label end,
-    })
-    local set = function(text)
-        pcall(function() (instance or lbl).Text = tostring(text) end)
-    end
-    return lbl, set
-end
-
-local function chk(parent, key, cfg)
-    local cb = cfg.Callback
-    if cb then
-        cfg.Callback = function(_, v)
-            if BUILDING then return end
-            return cb(_, v)
-        end
-    end
-    local w = parent:Checkbox(cfg)
-    S.ui[key] = w
-    return w
-end
-
-local function sld(parent, key, cfg)
-    cfg.MinValue = cfg.MinValue or 0
-    cfg.MaxValue = cfg.MaxValue or 1
-    cfg.Format = cfg.Format or "%.2f"
-    local cb = cfg.Callback
-    cfg.Callback = function(_, v)
-        if BUILDING then return end
-        return cb(_, v)
-    end
-    local w = parent:Slider(cfg)
-    S.ui[key] = w
-    return w
-end
-
-local function cmb(parent, key, cfg)
-    local cb = cfg.Callback
-    cfg.Callback = function(_, v)
-        if BUILDING then return end
-        return cb(_, v)
-    end
-    local w = parent:Combo(cfg)
-    S.ui[key] = w
-    return w
-end
-
-local function btn(parent, key, cfg)
-    local cb = cfg.Callback
-    cfg.Callback = function(...)
-        if BUILDING then return end
-        return cb(...)
-    end
-    local w = parent:Button(cfg)
-    S.controls[key] = function() return cb() end
-    return w
-end
-
-local function keybind(parent, key, cfg)
-    local cb = cfg.Callback
-    cfg.Callback = function(_, k)
-        if BUILDING then return end
-        return cb(_, k)
-    end
-    local w = parent:Keybind(cfg)
-    S.ui[key] = w
-    return w
-end
-
-local function repaint(presetName)
-    local map = {
-        parryDistance = C.parryDistance,
-        cooldownMs = C.cooldownMs,
-        minReactionMs = C.minReactionMs,
-        jitterMs = C.jitter * 1000,
-        cooldownJitterPct = C.cooldownJitterPct,
-        whiffPct = C.skipChance * 100,
-        clashDist = C.clashDist,
-        autoSpamDist = C.autoSpamDist,
-        abilityDist = C.abilityDist,
-        maxPressDist = C.maxPressDist,
-        ttrHi = C.ttrHi,
-    }
-    for k, v in pairs(map) do
-        local w = S.ui[k]
-        if w and w.SetValue then pcall(function() w:SetValue(v) end) end
-    end
-    local combo = S.ui.preset
-    if combo and combo.SetValue then pcall(function() combo:SetValue(presetName or "Custom") end) end
-end
-api.repaint = repaint
-
-T.Parry:Separator({ Text = "NSMW  ·  Blade Ball" })
-textLabel(T.Parry, "Default path is Keypress (real F via VirtualInputManager) for full native telemetry.\nAdaptive ping, hitbox-edge distance, instant deflect reset, and clash protection are active.")
-
-local p1 = section(T.Parry, "Auto Parry", true)
-
-chk(p1, "enabled", {
-    Label = "Enable Auto Parry",
-    Value = C.enabled,
-    Callback = function(_, v)
-        C.enabled = v
-        ST.last = "autoparry " .. (v and "on" or "off")
-    end,
-})
-
-cmb(p1, "pressMode", {
-    Label = "Press Mode",
-    Items = { "Predictive", "Reactive" },
-    Selected = C.pressMode,
-    NoAnimation = true,
-    Callback = function(_, v)
-        if v == "Predictive" or v == "Reactive" then C.pressMode = v end
-    end,
-})
-
-cmb(p1, "inputPath", {
-    Label = "Input Path",
-    Items = { "Keypress", "DirectSwing", "DirectSwing+Telemetry", "BlockPressInput", "ParryAttempt" },
-    Selected = C.inputPath,
-    NoAnimation = true,
-    Callback = function(_, v)
-        if v == "DirectSwing" or v == "DirectSwing+Telemetry" or v == "Keypress" or v == "BlockPressInput" or v == "ParryAttempt" then
-            C.inputPath = v
-        end
-    end,
-})
-
-cmb(p1, "curveDir", {
-    Label = "Curve Aim (Keypress + DirectSwing*)",
-    Items = { "Camera", "Nearest", "Farthest", "Up", "Backwards" },
-    Selected = C.curveDir,
-    NoAnimation = true,
-    Callback = function(_, v)
-        if type(v) == "string" then C.curveDir = v end
-    end,
-})
-
-sld(p1, "parryDistance", {
-    Label = "Parry Distance (studs)",
-    Value = C.parryDistance,
-    MinValue = 5,
-    MaxValue = 20,
-    Format = "%.1f",
-    Callback = function(_, v) C.parryDistance = v end,
-})
-
-sld(p1, "cooldownMs", {
-    Label = "Cooldown (ms)",
-    Value = C.cooldownMs,
-    MinValue = 100,
-    MaxValue = 2000,
-    Format = "%.0f ms",
-    Callback = function(_, v) C.cooldownMs = v end,
-})
-
-chk(p1, "cooldownGuard", {
-    Label = "Cooldown Protection (read parry slot)",
-    Value = C.cooldownGuard,
-    Callback = function(_, v) C.cooldownGuard = v end,
-})
-
-sld(p1, "minReactionMs", {
-    Label = "Min Reaction (ms)",
-    Value = C.minReactionMs,
-    MinValue = 0,
-    MaxValue = 400,
-    Format = "%.0f ms",
-    Callback = function(_, v) C.minReactionMs = v end,
-})
-
-textLabel(p1, "Predictive presses when the ball will reach parry range in\n80-180 ms, using the least-squares slope of distance.\nReactive (triggerbot) presses when the time-to-contact enters\nthe shield window, so fast balls are pressed by TIME, not by a\nfixed distance. Both modes use the same real F key path.")
-
-sld(p1, "triggerTime", {
-    Label = "Triggerbot Lead (ms)",
-    Value = C.triggerTime * 1000,
-    MinValue = 0,
-    MaxValue = 200,
-    Format = "%.0f ms",
-    Callback = function(_, v) C.triggerTime = v / 1000 end,
-})
-
-local p2 = section(T.Parry, "Preset", true)
-
-local PRESET_ITEMS = { "OP", "Safe", "Balanced", "Human", "Clash" }
-cmb(p2, "preset", {
-    Label = "Apply Preset",
-    Items = PRESET_ITEMS,
-    Selected = "Balanced",
-    NoAnimation = true,
-    Callback = function(_, v)
-        if type(v) ~= "string" then return end
-        if v == "Custom" then return end
-        if applyPreset(v) then repaint(v) end
-    end,
-})
-
-textLabel(p2, "OP       fastest window, zero jitter, aggressive clash\nSafe     tighter window, no humanisation, 45 stud cap\nBalanced small timing jitter, 10% cooldown jitter\nHuman    bigger jitter + 2% whiff + 90 ms reaction floor\nClash    fast window for close-range duels")
-
-local p3 = section(T.Parry, "Network", false)
-
-sld(p3, "pingOverride", {
-    Label = "Ping Override (ms, 0 = auto)",
-    Value = C.pingOverride,
-    MinValue = 0,
-    MaxValue = 300,
-    Format = "%.0f ms",
-    Callback = function(_, v) C.pingOverride = v end,
-})
-
-local _, setPing = textLabel(p3, "ping -")
-task.spawn(function()
-    while not COSM.stopped and Window.Window and Window.Window.Parent do
-        task.wait(0.5)
-        pcall(function()
-            setPing(string.format(
-                "measured %s  jitter +%.0fms  eff %.0fms\nwindow %.3f - %.3f s",
-                string.format("%.0f ms", ST.ping),
-                pingJitterSec * 1000,
-                latency * 1000,
-                math.max(0.015, C.ttrLo + (latency - BASE_LAT) + C.latPad),
-                math.min(0.46, C.ttrHi + (latency - BASE_LAT) + C.latPad)
-            ))
-        end)
-    end
-end)
-
-do
-local c1 = section(T.Clash, "Clash", true)
-textLabel(T.Clash, "Clash is not a special mechanic. The wiki defines it as two\nplayers very close spamming parry, and the live client confirms\nit: Standoff is only a SHOWDOWN banner, there is no clash mode.\nSo the counter is honest close-range spam.")
-
-chk(c1, "clashSpam", {
-    Label = "Close-range Clash Spam",
-    Value = C.clashSpam,
-    Callback = function(_, v) C.clashSpam = v end,
-})
-
-chk(c1, "clashSpacing", {
-    Label = "Smart Micro-Kite & Strafe (keep 10-13 studs)",
-    Value = C.clashSpacing,
-    Callback = function(_, v) C.clashSpacing = v end,
-})
-
-chk(c1, "clashCurve", {
-    Label = "Auto Clash Curve Flick (break enemy spam rhythm)",
-    Value = C.clashCurve,
-    Callback = function(_, v) C.clashCurve = v end,
-})
-
-cmb(c1, "clashCurveDir", {
-    Label = "Clash Curve Direction",
-    Items = { "Up", "Random", "Backwards", "Left", "Right" },
-    Selected = C.clashCurveDir,
-    Callback = function(_, v)
-        if type(v) == "string" and v ~= "" then C.clashCurveDir = v end
-    end,
-})
-
-chk(c1, "clashAbility", {
-    Label = "Lethal-RTT Auto Ability (auto Q when d/v <= ping)",
-    Value = C.clashAbility,
-    Callback = function(_, v) C.clashAbility = v end,
-})
-
-chk(c1, "dualBindSpam", {
-    Label = "Dual-Bind Keypress (alternate F + Click on clash/spam)",
-    Value = C.dualBindSpam,
-    Callback = function(_, v) C.dualBindSpam = v end,
-})
-
-sld(c1, "clashDist", {
-    Label = "Clash Distance (studs)",
-    Value = C.clashDist,
-    MinValue = 10,
-    MaxValue = 45,
-    Format = "%.0f",
-    Callback = function(_, v) C.clashDist = v end,
-})
-
-local c2 = section(T.Clash, "Spam", true)
-
-keybind(c2, "manualSpamKey", {
-    Label = "Manual Spam Key (hold)",
-    Value = C.manualSpamKey,
-    NullKey = Enum.KeyCode.Backspace,
-    Callback = function(_, key)
-        if key then C.manualSpamKey = key end
-    end,
-})
-
-chk(c2, "autoSpam", {
-    Label = "Auto Spam (while ball on us)",
-    Value = C.autoSpam,
-    Callback = function(_, v) C.autoSpam = v end,
-})
-
-sld(c2, "autoSpamDist", {
-    Label = "Auto Spam Distance (studs)",
-    Value = C.autoSpamDist,
-    MinValue = 10,
-    MaxValue = 60,
-    Format = "%.0f",
-    Callback = function(_, v) C.autoSpamDist = v end,
-})
-
-sld(c2, "spamIntervalMs", {
-    Label = "Spam Interval (ms)",
-    Value = C.spamIntervalMs,
-    MinValue = 8,
-    MaxValue = 300,
-    Format = "%.0f ms",
-    Callback = function(_, v) C.spamIntervalMs = math.max(8, v) end,
-})
-
-textLabel(c2, "Hold the spam key (default X) for rapid clash presses at the chosen interval.\nAuto Spam only fires when the ball targets you (not from you) in clash range\nand respects Cooldown Protection so it won't burn your parry on slow balls.")
-end
-
-local c3 = section(T.Clash, "Movement", false)
-chk(c3, "autoFollow", {
-    Label = "Auto Follow Ball (keep optimal distance)",
-    Value = C.autoFollow,
-    Callback = function(_, v) C.autoFollow = v end,
-})
-sld(c3, "followDist", {
-    Label = "Follow Distance (studs)",
-    Value = C.followDist,
-    MinValue = 12,
-    MaxValue = 45,
-    Format = "%.0f",
-    Callback = function(_, v) C.followDist = v end,
-})
-
-local a1 = section(T.Ability, "Auto Ability", true)
-
-chk(a1, "autoAbility", {
-    Label = "Auto Ability",
-    Value = C.autoAbility,
-    Callback = function(_, v) C.autoAbility = v end,
-})
-
-cmb(a1, "abilityMode", {
-    Label = "Cast",
-    Items = { "Off", "Defensive", "P2W", "Any" },
-    Selected = C.abilityMode,
-    NoAnimation = true,
-    Callback = function(_, v)
-        if v == "Off" or v == "Defensive" or v == "P2W" or v == "Any" then C.abilityMode = v end
-    end,
-})
-
-sld(a1, "abilityDist", {
-    Label = "Cast Distance (studs)",
-    Value = C.abilityDist,
-    MinValue = 15,
-    MaxValue = 90,
-    Format = "%.0f",
-    Callback = function(_, v) C.abilityDist = v end,
-})
-
-sld(a1, "abilitySpeed", {
-    Label = "Min Ball Speed",
-    Value = C.abilityMinSpeed,
-    MinValue = 40,
-    MaxValue = 300,
-    Format = "%.0f",
-    Callback = function(_, v) C.abilityMinSpeed = v end,
-})
-textLabel(a1, "Defensive only casts when your equipped ability is one that\nsaves you: Raging / Calming Deflection, Flash Counter, Absolute\nConfidence, Infinity, Guardian Angel, Freeze, Time Hole, Fracture.\nIt sends the ability hotkey (read from the hotbar, default Q)\nthrough VirtualInputManager, exactly like pressing the button.\nReadiness is the hotbar cooldown gradient, so it will not spam.")
-
-local a2 = section(T.Ability, "Ability loadouts", true)
-textLabel(a2, "Watchlist: Dragon Spirit, Encrypted Clone, Dribble.\nShows equipped abilities, not active casts.")
-local _, setThreat = textLabel(a2, "Reading loadouts...")
-task.spawn(function()
-    while not COSM.stopped and Window.Window and Window.Window.Parent do
-        task.wait(1.0)
-        pcall(function()
-            local watched, p2w = {}, {}
-            for _, plr in ipairs(Players:GetPlayers()) do
-                if plr ~= lp then
-                    local ab = plr:GetAttribute("CurrentlyEquippedAbility")
-                    if type(ab) == "string" then
-                        if WATCHED_ABILITIES[ab] then
-                            watched[#watched + 1] = "  " .. plr.Name .. " : " .. ab
-                        end
-                        if P2W[ab] then
-                            p2w[#p2w + 1] = "  " .. plr.Name .. " : " .. ab
-                        end
-                    end
-                end
-            end
-            table.sort(watched)
-            table.sort(p2w)
-            setThreat(string.format(
-                "Equipped: %s\n\nOther players on watchlist:\n%s\n\nP2W abilities in this server:\n%s",
-                equippedAbility() or "?",
-                #watched > 0 and table.concat(watched, "\n") or "  none equipped",
-                #p2w > 0 and table.concat(p2w, "\n") or "  none detected"
-            ))
-        end)
-    end
-end)
-
-local v1 = section(T.Visuals, "ESP", true)
-textLabel(T.Visuals, "All drawing happens on this client only. Nothing is sent\nanywhere and other players see no change.")
+local R = {}
 
 local function espSync()
-    if C.espPlayers or C.espAbility or C.espBalls or C.espRangeRing then
-        espStart()
-    else
-        espStop()
-    end
+	if C.espPlayers or C.espAbility or C.espBalls or C.espRangeRing then espStart() else espStop() end
 end
 api.espSync = espSync
 
-chk(v1, "espPlayers", {
-    Label = "Player Name + Health",
-    Value = C.espPlayers,
-    Callback = function(_, v)
-        C.espPlayers = v
-        espSync()
-    end,
-})
+local function repaint(presetName)
+	local map = {
+		parryDistance = C.parryDistance,
+		cooldownMs = C.cooldownMs,
+		minReactionMs = C.minReactionMs,
+		jitterMs = C.jitter * 1000,
+		cooldownJitterPct = C.cooldownJitterPct,
+		whiffPct = C.skipChance * 100,
+		clashDist = C.clashDist,
+		autoSpamDist = C.autoSpamDist,
+		abilityDist = C.abilityDist,
+		maxPressDist = C.maxPressDist,
+		ttrHi = C.ttrHi,
+	}
+	for k, v in pairs(map) do
+		local w = S.ui[k]
+		if w and w.set_value then pcall(function() w:set_value(v, true) end) end
+	end
+	if S.ui.preset and S.ui.preset.set_value then
+		pcall(function() S.ui.preset:set_value(presetName or "Custom", true) end)
+	end
+end
+api.repaint = repaint
 
-chk(v1, "espAbility", {
-    Label = "Equipped Ability (red = P2W)",
-    Value = C.espAbility,
-    Callback = function(_, v)
-        C.espAbility = v
-        espSync()
-    end,
-})
+local function buildParryClashTabs()
+	local pTab = ui:create_tab("Parry", "file:combat", "COMBAT")
+	local gParry = pTab:create_group("Auto Parry", "left")
+	S.ui.enabled = gParry:create_toggle({ title = "Enable Auto Parry", default = C.enabled, callback = function(v)
+		C.enabled = v; ST.last = "autoparry " .. (v and "on" or "off")
+	end })
+	S.ui.pressMode = gParry:create_dropdown({ title = "Press Mode", options = { "Predictive", "Reactive" }, default = C.pressMode, callback = function(v) C.pressMode = v end })
+	S.ui.inputPath = gParry:create_dropdown({ title = "Input Path", options = { "Keypress", "DirectSwing", "DirectSwing+Telemetry", "BlockPressInput", "ParryAttempt" }, default = C.inputPath, callback = function(v) C.inputPath = v end })
+	S.ui.curveDir = gParry:create_dropdown({ title = "Curve Aim", options = { "Camera", "Nearest", "Farthest", "Up", "Backwards" }, default = C.curveDir, callback = function(v) C.curveDir = v end })
+	S.ui.parryDistance = gParry:create_slider({ title = "Parry Distance (studs)", min = 5, max = 20, default = C.parryDistance, rounding = 1, callback = function(v) C.parryDistance = v end })
+	S.ui.cooldownMs = gParry:create_slider({ title = "Cooldown (ms)", min = 100, max = 2000, default = C.cooldownMs, rounding = 0, callback = function(v) C.cooldownMs = v end })
+	S.ui.cooldownGuard = gParry:create_toggle({ title = "Cooldown Protection", default = C.cooldownGuard, callback = function(v) C.cooldownGuard = v end })
+	S.ui.minReactionMs = gParry:create_slider({ title = "Min Reaction (ms)", min = 0, max = 400, default = C.minReactionMs, rounding = 0, callback = function(v) C.minReactionMs = v end })
+	S.ui.triggerTime = gParry:create_slider({ title = "Triggerbot Lead (ms)", min = 0, max = 200, default = C.triggerTime * 1000, rounding = 0, callback = function(v) C.triggerTime = v / 1000 end })
 
-chk(v1, "espBalls", {
-    Label = "Ball Tracer (ball targeting you)",
-    Value = C.espBalls,
-    Callback = function(_, v)
-        C.espBalls = v
-        espSync()
-    end,
-})
+	local gPreset = pTab:create_group("Preset", "right")
+	S.ui.preset = gPreset:create_dropdown({ title = "Apply Preset", options = { "OP", "Safe", "Balanced", "Human", "Clash" }, default = "Balanced", callback = function(v)
+		if v ~= "Custom" and applyPreset(v) then repaint(v) end
+	end })
+	gPreset:create_label("OP: fastest window, zero jitter, aggressive clash\nSafe: tighter window, 45 stud cap\nBalanced: small timing + 10% cooldown jitter\nHuman: larger jitter + 2% whiff + 90ms floor\nClash: fast close-range duels")
 
-chk(v1, "espRangeRing", {
-    Label = "Parry Range Ring (ground circle)",
-    Value = C.espRangeRing,
-    Callback = function(_, v)
-        C.espRangeRing = v
-        espSync()
-    end,
-})
+	local gNet = pTab:create_group("Network", "right")
+	S.ui.pingOverride = gNet:create_slider({ title = "Ping Override (ms, 0 = auto)", min = 0, max = 300, default = C.pingOverride, rounding = 0, callback = function(v) C.pingOverride = v end })
+	local pingLbl = gNet:create_label({ title = "Latency", text = "ping -" })
+	R.ping = function()
+		pingLbl:set_text(string.format("measured %.0f ms  jitter +%.0fms  eff %.0fms\nwindow %.3f - %.3f s",
+			ST.ping, pingJitterSec * 1000, latency * 1000,
+			math.max(0.015, C.ttrLo + (latency - baseLat) + C.latPad),
+			math.min(0.46, C.ttrHi + (latency - baseLat) + C.latPad)))
+	end
 
-sld(v1, "espMaxDist", {
-    Label = "Max Distance (studs)",
-    Value = C.espMaxDist,
-    MinValue = 60,
-    MaxValue = 600,
-    Format = "%.0f",
-    Callback = function(_, v) C.espMaxDist = v end,
-})
+	local cTab = ui:create_tab("Clash & Spam", "file:flame", "COMBAT")
+	local gClash = cTab:create_group("Clash", "left")
+	S.ui.clashSpam = gClash:create_toggle({ title = "Close-range Clash Spam", default = C.clashSpam, callback = function(v) C.clashSpam = v end })
+	S.ui.clashSpacing = gClash:create_toggle({ title = "Smart Micro-Kite & Strafe", default = C.clashSpacing, callback = function(v) C.clashSpacing = v end })
+	S.ui.clashCurve = gClash:create_toggle({ title = "Auto Clash Curve Flick", default = C.clashCurve, callback = function(v) C.clashCurve = v end })
+	S.ui.clashCurveDir = gClash:create_dropdown({ title = "Clash Curve Direction", options = { "Up", "Random", "Backwards", "Left", "Right" }, default = C.clashCurveDir, callback = function(v) C.clashCurveDir = v end })
+	S.ui.clashAbility = gClash:create_toggle({ title = "Lethal-RTT Auto Ability", default = C.clashAbility, callback = function(v) C.clashAbility = v end })
+	S.ui.dualBindSpam = gClash:create_toggle({ title = "Dual-Bind Keypress (F + Click)", default = C.dualBindSpam, callback = function(v) C.dualBindSpam = v end })
+	S.ui.clashDist = gClash:create_slider({ title = "Clash Distance (studs)", min = 10, max = 45, default = C.clashDist, rounding = 0, callback = function(v) C.clashDist = v end })
 
-btn(v1, "espOff", {
-    Text = "Turn all drawing off",
-    Callback = function()
-        C.espPlayers, C.espAbility, C.espBalls, C.espRangeRing = false, false, false, false
-        espStop()
-        for _, key in ipairs({ "espPlayers", "espAbility", "espBalls", "espRangeRing" }) do
-            local w = S.ui[key]
-            if w and w.SetTicked then pcall(function() w:SetTicked(false) end) end
-        end
-    end,
-})
-
-local fury = section(T.Visuals, "Ability effect preview", true)
-local _, setFuryStatus = textLabel(fury, "Local preview only.")
-btn(fury, "previewFury", {
-    Text = "Preview Slashes of Fury",
-    Callback = function()
-        setFuryStatus(previewFury() and "Playing local effect." or "Spawn first; effect asset must be available.")
-    end,
-})
-
-local vCam = section(T.Visuals, "Camera & FPS Boost", true)
-chk(vCam, "customFov", {
-    Label = "Custom Camera FOV",
-    Value = C.customFov,
-    Callback = function(_, v)
-        C.customFov = v
-        applyFov()
-    end,
-})
-sld(vCam, "fovValue", {
-    Label = "FOV",
-    Value = C.fovValue,
-    MinValue = 70,
-    MaxValue = 120,
-    Format = "%.0f",
-    Callback = function(_, v)
-        C.fovValue = math.floor(v)
-        applyFov()
-    end,
-})
-btn(vCam, "potatoMode", {
-    Text = "Potato Mode (strip map textures & shadows)",
-    Callback = function()
-        C.potatoMode = true
-        local n = applyPotatoMode()
-        ST.last = "potato mode (" .. tostring(n) .. " stripped)"
-    end,
-})
-
-local k1 = section(T.Cosmetics, "Avatar", true)
-textLabel(T.Cosmetics, "These are local visuals. They change what you see on your\nown character; other players still see the normal avatar.")
-
-chk(k1, "korblox", {
-    Label = "Korblox Right Leg",
-    Value = C.korblox,
-    Callback = function(_, v) C.korblox = v refreshCosmetics() end,
-})
-
-chk(k1, "headless", {
-    Label = "Headless Head",
-    Value = C.headless,
-    Callback = function(_, v) C.headless = v refreshCosmetics() end,
-})
-
-chk(k1, "darkAngelWings", {
-    Label = "Dark Angel Wings",
-    Value = C.darkAngelWings,
-    Callback = function(_, v)
-        C.darkAngelWings = v
-        setWings(lp.Character)
-    end,
-})
-
-local k2 = section(T.Cosmetics, "Winstreak", true)
-
-chk(k2, "fakeStreak", {
-    Label = "Fake Winstreak Display",
-    Value = C.fakeStreak,
-    Callback = function(_, v) C.fakeStreak = v refreshCosmetics() end,
-})
-
-if type(k2.InputText) == "function" then
-    k2:InputText({
-        Label = "Shown Streak",
-        PlaceHolder = "enter number (e.g. 10, 999)...",
-        Value = tostring(C.fakeStreakValue),
-        Callback = function(_, v)
-            local n = tonumber(v)
-            if n then
-                C.fakeStreakValue = math.max(0, math.floor(n))
-                if C.fakeStreak then refreshCosmetics() end
-            end
-        end,
-    })
+	local gSpam = cTab:create_group("Spam & Follow", "right")
+	local curSpamKey = (typeof(C.manualSpamKey) == "EnumItem" and C.manualSpamKey.Name) or "X"
+	S.ui.manualSpamKey = gSpam:create_dropdown({ title = "Manual Spam Key (Hold)", options = { "X", "C", "V", "E", "R", "T", "LeftShift", "LeftControl" }, default = curSpamKey, callback = function(v)
+		C.manualSpamKey = Enum.KeyCode[v] or Enum.KeyCode.X
+	end })
+	S.ui.autoSpam = gSpam:create_toggle({ title = "Auto Spam (Ball on Us)", default = C.autoSpam, callback = function(v) C.autoSpam = v end })
+	S.ui.autoSpamDist = gSpam:create_slider({ title = "Auto Spam Distance (studs)", min = 10, max = 60, default = C.autoSpamDist, rounding = 0, callback = function(v) C.autoSpamDist = v end })
+	S.ui.spamIntervalMs = gSpam:create_slider({ title = "Spam Interval (ms)", min = 8, max = 300, default = C.spamIntervalMs, rounding = 0, callback = function(v) C.spamIntervalMs = math.max(8, v) end })
+	S.ui.autoFollow = gSpam:create_toggle({ title = "Auto Follow Ball", default = C.autoFollow, callback = function(v) C.autoFollow = v end })
+	S.ui.followDist = gSpam:create_slider({ title = "Follow Distance (studs)", min = 12, max = 45, default = C.followDist, rounding = 0, callback = function(v) C.followDist = v end })
 end
 
-local function buildSwordSection(tab)
-    local ks = section(tab, "Visual Sword Changer (All Swords)", true)
-    local total = #getAllSwordNames()
-    local _, setSwInfo = textLabel(ks, string.format("%d swords available (local visual only)", total))
-    local swordQuery = ""
-    local currentMatches = searchSwords("", 25)
-    local pickedSword = (C.visualSwordName ~= "" and C.visualSwordName) or currentMatches[1] or ""
+local function buildAbilityVisualTabs()
+	local aTab = ui:create_tab("Ability", "file:shield", "COMBAT")
+	local gAb = aTab:create_group("Auto Ability", "left")
+	S.ui.autoAbility = gAb:create_toggle({ title = "Auto Ability", default = C.autoAbility, callback = function(v) C.autoAbility = v end })
+	S.ui.abilityMode = gAb:create_dropdown({ title = "Cast Mode", options = { "Off", "Defensive", "P2W", "Any" }, default = C.abilityMode, callback = function(v) C.abilityMode = v end })
+	S.ui.abilityDist = gAb:create_slider({ title = "Cast Distance (studs)", min = 15, max = 90, default = C.abilityDist, rounding = 0, callback = function(v) C.abilityDist = v end })
+	S.ui.abilitySpeed = gAb:create_slider({ title = "Min Ball Speed", min = 40, max = 300, default = C.abilityMinSpeed, rounding = 0, callback = function(v) C.abilityMinSpeed = v end })
+	gAb:create_label("Defensive casts saving abilities via hotbar key (default Q) only when cooldown gradient is ready.")
 
-    local swCombo
-    if type(ks.InputText) == "function" then
-        ks:InputText({
-            Label = "Search Sword",
-            PlaceHolder = "type name (e.g. Abyssal, Dual, Katana)...",
-            Value = "",
-            Callback = function(_, v)
-                if type(v) ~= "string" then return end
-                swordQuery = v
-                currentMatches = searchSwords(swordQuery, 25)
-                pickedSword = currentMatches[1] or ""
-                if swCombo and swCombo.SetItems then
-                    pcall(function() swCombo:SetItems(currentMatches) end)
-                elseif swCombo then
-                    pcall(function() swCombo.Items = currentMatches end)
-                end
-                if swCombo and swCombo.SetValue and pickedSword ~= "" then
-                    pcall(function() swCombo:SetValue(pickedSword) end)
-                end
-                setSwInfo(string.format("%d matches for '%s'  (top: %s)", #currentMatches, swordQuery, pickedSword ~= "" and pickedSword or "-"))
-            end,
-        })
-    end
-    swCombo = cmb(ks, "visualSwordPick", {
-        Label = "Matches (top 25)",
-        Items = currentMatches,
-        Selected = pickedSword,
-        NoAnimation = true,
-        Callback = function(_, v)
-            if type(v) == "string" and v ~= "" then
-                pickedSword = v
-            end
-        end,
-    })
-    chk(ks, "visualSword", {
-        Label = "Keep Visual Sword on Respawn",
-        Value = C.visualSword,
-        Callback = function(_, v)
-            C.visualSword = v
-            if v and pickedSword ~= "" then
-                C.visualSwordName = pickedSword
-                local ok, msg = applyVisualSword(lp.Character, pickedSword)
-                setSwInfo(msg)
-            elseif not v then
-                local _, msg = restoreRealSword(lp.Character)
-                setSwInfo("restored: " .. tostring(msg))
-            end
-        end,
-    })
-    chk(ks, "visualSwordAudio", {
-        Label = "Play Visual Sword Custom Audio",
-        Value = C.visualSwordAudio,
-        Callback = function(_, v) C.visualSwordAudio = v end,
-    })
-    btn(ks, "equipVisualSword", {
-        Text = "Equip Selected Sword (Visual)",
-        Callback = function()
-            local target = (pickedSword ~= "" and pickedSword) or (swordQuery ~= "" and searchSwords(swordQuery, 1)[1]) or ""
-            if target == "" then
-                setSwInfo("no sword matched")
-                return
-            end
-            C.visualSwordName = target
-            local ok, msg = applyVisualSword(lp.Character, target)
-            if ok and C.visualSwordAudio then task.spawn(playVisualSwordAudio, target) end
-            setSwInfo(ok and ("equipped: " .. target) or ("failed: " .. tostring(msg)))
-        end,
-    })
-    btn(ks, "restoreRealSword", {
-        Text = "Restore Real Sword",
-        Callback = function()
-            C.visualSword = false
-            C.visualSwordName = ""
-            if S.ui.visualSword and S.ui.visualSword.SetTicked then
-                pcall(function() S.ui.visualSword:SetTicked(false) end)
-            end
-            local ok, msg = restoreRealSword(lp.Character)
-            setSwInfo(ok and ("restored: " .. tostring(COSM.realSwordName or lp:GetAttribute("CurrentlyEquippedSword"))) or tostring(msg))
-        end,
-    })
+	local gLoad = aTab:create_group("Server Loadouts", "right")
+	local threatLbl = gLoad:create_label({ title = "Loadout status", text = "Reading loadouts..." })
+	R.threat = function()
+		local watched, p2w = {}, {}
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= lp then
+				local ab = plr:GetAttribute("CurrentlyEquippedAbility")
+				if type(ab) == "string" then
+					if watchedAbilities[ab] then watched[#watched + 1] = "  " .. plr.Name .. ": " .. ab end
+					if p2wAbilities[ab] then p2w[#p2w + 1] = "  " .. plr.Name .. ": " .. ab end
+				end
+			end
+		end
+		table.sort(watched); table.sort(p2w)
+		threatLbl:set_text(string.format("Equipped: %s\n\nWatchlist:\n%s\n\nP2W in server:\n%s",
+			equippedAbility() or "?",
+			#watched > 0 and table.concat(watched, "\n") or "  none",
+			#p2w > 0 and table.concat(p2w, "\n") or "  none"))
+	end
+
+	local vTab = ui:create_tab("Visuals", "file:visual", "VISUALS")
+	local gEsp = vTab:create_group("ESP (Client-Side)", "left")
+	S.ui.espPlayers = gEsp:create_toggle({ title = "Player Name + Health", default = C.espPlayers, callback = function(v) C.espPlayers = v; espSync() end })
+	S.ui.espAbility = gEsp:create_toggle({ title = "Equipped Ability (Red = P2W)", default = C.espAbility, callback = function(v) C.espAbility = v; espSync() end })
+	S.ui.espBalls = gEsp:create_toggle({ title = "Ball Tracer (Targeting You)", default = C.espBalls, callback = function(v) C.espBalls = v; espSync() end })
+	S.ui.espRangeRing = gEsp:create_toggle({ title = "Parry Range Ring", default = C.espRangeRing, callback = function(v) C.espRangeRing = v; espSync() end })
+	S.ui.espMaxDist = gEsp:create_slider({ title = "Max Distance (studs)", min = 60, max = 600, default = C.espMaxDist, rounding = 0, callback = function(v) C.espMaxDist = v end })
+	gEsp:create_button({ title = "Turn All Drawing Off", button_text = "Disable", callback = function()
+		C.espPlayers, C.espAbility, C.espBalls, C.espRangeRing = false, false, false, false
+		espStop()
+		for _, k in ipairs({ "espPlayers", "espAbility", "espBalls", "espRangeRing" }) do
+			if S.ui[k] then S.ui[k]:set_value(false, true) end
+		end
+	end })
+
+	local gCam = vTab:create_group("Camera & FPS Boost", "right")
+	S.ui.customFov = gCam:create_toggle({ title = "Custom Camera FOV", default = C.customFov, callback = function(v) C.customFov = v; applyFov() end })
+	S.ui.fovValue = gCam:create_slider({ title = "FOV", min = 70, max = 120, default = C.fovValue, rounding = 0, callback = function(v) C.fovValue = math.floor(v); applyFov() end })
+	gCam:create_button({ title = "Potato Mode (Strip Textures & Shadows)", button_text = "Apply", callback = function()
+		C.potatoMode = true
+		ST.last = "potato mode (" .. tostring(applyPotatoMode()) .. " stripped)"
+	end })
+	local furyLbl = gCam:create_label({ title = "Effect preview", text = "Local effect preview." })
+	gCam:create_button({ title = "Preview Slashes of Fury", button_text = "Preview", callback = function()
+		furyLbl:set_text(previewFury() and "Playing local effect." or "Spawn first; asset must be available.")
+	end })
 end
-buildSwordSection(T.Cosmetics)
 
-local function buildExplosionSection(tab)
-    local ke = section(tab, "Visual Explosion Changer (All Explosions)", true)
-    local total = #getAllExplosionNames()
-    local _, setExpInfo = textLabel(ke, string.format("%d explosions available (local visual only)", total))
-    local expQuery = ""
-    local matches = searchExplosions("", 25)
-    local pickedExp = (C.visualExplosionName ~= "" and C.visualExplosionName) or matches[1] or ""
+local function buildCosmeticsTab()
+	local kTab = ui:create_tab("Cosmetics", "file:cosmetics", "VISUALS")
+	local gAv = kTab:create_group("Avatar & Winstreak", "left")
+	S.ui.korblox = gAv:create_toggle({ title = "Korblox Right Leg", default = C.korblox, callback = function(v) C.korblox = v; refreshCosmetics() end })
+	S.ui.headless = gAv:create_toggle({ title = "Headless Head", default = C.headless, callback = function(v) C.headless = v; refreshCosmetics() end })
+	S.ui.darkAngelWings = gAv:create_toggle({ title = "Dark Angel Wings", default = C.darkAngelWings, callback = function(v) C.darkAngelWings = v; setWings(lp.Character) end })
+	S.ui.fakeStreak = gAv:create_toggle({ title = "Fake Winstreak Display", default = C.fakeStreak, callback = function(v) C.fakeStreak = v; refreshCosmetics() end })
+	gAv:create_textbox({ title = "Shown Streak", placeholder = "e.g. 10, 999", default = tostring(C.fakeStreakValue), callback = function(v)
+		local n = tonumber(v)
+		if n then C.fakeStreakValue = math.max(0, math.floor(n)); if C.fakeStreak then refreshCosmetics() end end
+	end })
 
-    local expCombo
-    if type(ke.InputText) == "function" then
-        ke:InputText({
-            Label = "Search Explosion",
-            PlaceHolder = "type name (e.g. Ice, Flame, Void, Galaxy)...",
-            Value = "",
-            Callback = function(_, v)
-                if type(v) ~= "string" then return end
-                expQuery = v
-                matches = searchExplosions(expQuery, 25)
-                pickedExp = matches[1] or ""
-                if expCombo and expCombo.SetItems then
-                    pcall(function() expCombo:SetItems(matches) end)
-                elseif expCombo then
-                    pcall(function() expCombo.Items = matches end)
-                end
-                if expCombo and expCombo.SetValue and pickedExp ~= "" then
-                    pcall(function() expCombo:SetValue(pickedExp) end)
-                end
-                setExpInfo(string.format("%d matches for '%s'  (top: %s)", #matches, expQuery, pickedExp ~= "" and pickedExp or "-"))
-            end,
-        })
-    end
-    expCombo = cmb(ke, "visualExpPick", {
-        Label = "Matches (top 25)",
-        Items = matches,
-        Selected = pickedExp,
-        NoAnimation = true,
-        Callback = function(_, v)
-            if type(v) == "string" and v ~= "" then
-                pickedExp = v
-                C.visualExplosionName = v
-            end
-        end,
-    })
-    chk(ke, "visualExplosion", {
-        Label = "Play Visual Explosion on Kills",
-        Value = C.visualExplosion,
-        Callback = function(_, v)
-            C.visualExplosion = v
-            if v and pickedExp ~= "" then C.visualExplosionName = pickedExp end
-        end,
-    })
-    btn(ke, "previewExplosion", {
-        Text = "Preview Explosion Here",
-        Callback = function()
-            local target = (pickedExp ~= "" and pickedExp) or (expQuery ~= "" and searchExplosions(expQuery, 1)[1]) or ""
-            if target == "" then setExpInfo("no explosion matched"); return end
-            C.visualExplosionName = target
-            local ok, msg = playVisualExplosion(target)
-            setExpInfo(msg)
-        end,
-    })
+	local gEm = kTab:create_group("Visual Emote Player", "left")
+	local emMatches = searchEmotes("", 25)
+	local pickedEm, emQuery = emMatches[1] or "", ""
+	local emLbl = gEm:create_label({ title = "Emotes", text = string.format("%d emotes available (local)", #getAllEmotes()) })
+	local emDrop
+	gEm:create_textbox({ title = "Search Emote", placeholder = "Dance, Sit, Griddy...", default = "", callback = function(v)
+		emQuery = tostring(v or "")
+		emMatches = searchEmotes(emQuery, 25)
+		pickedEm = emMatches[1] or ""
+		if emDrop and emDrop.set_options then emDrop:set_options(emMatches, pickedEm) end
+		emLbl:set_text(string.format("%d matches (top: %s)", #emMatches, pickedEm ~= "" and pickedEm or "-"))
+	end })
+	emDrop = gEm:create_dropdown({ title = "Matches (Top 25)", options = emMatches, default = pickedEm, callback = function(v) pickedEm = v end })
+	gEm:create_button({ title = "Play Emote (Visual)", button_text = "Play", callback = function()
+		local target = pickedEm ~= "" and pickedEm or (emQuery ~= "" and searchEmotes(emQuery, 1)[1]) or ""
+		if target == "" then emLbl:set_text("no emote matched"); return end
+		local _, msg = playVisualEmote(target); emLbl:set_text(msg)
+	end })
+	gEm:create_button({ title = "Stop Emote", button_text = "Stop", callback = function() stopVisualEmote(); emLbl:set_text("emote stopped") end })
+
+	local gSw = kTab:create_group("Visual Sword Changer", "right")
+	local swMatches = searchSwords("", 25)
+	local pickedSw = (C.visualSwordName ~= "" and C.visualSwordName) or swMatches[1] or ""
+	local swQuery = ""
+	local swLbl = gSw:create_label({ title = "Swords", text = string.format("%d swords available (local)", #getAllSwordNames()) })
+	local swDrop
+	gSw:create_textbox({ title = "Search Sword", placeholder = "Abyssal, Dual, Katana...", default = "", callback = function(v)
+		swQuery = tostring(v or "")
+		swMatches = searchSwords(swQuery, 25)
+		pickedSw = swMatches[1] or ""
+		if swDrop and swDrop.set_options then swDrop:set_options(swMatches, pickedSw) end
+		swLbl:set_text(string.format("%d matches (top: %s)", #swMatches, pickedSw ~= "" and pickedSw or "-"))
+	end })
+	swDrop = gSw:create_dropdown({ title = "Matches (Top 25)", options = swMatches, default = pickedSw, callback = function(v) pickedSw = v end })
+	S.ui.visualSword = gSw:create_toggle({ title = "Keep Sword on Respawn", default = C.visualSword, callback = function(v)
+		C.visualSword = v
+		if v and pickedSw ~= "" then
+			C.visualSwordName = pickedSw
+			local _, msg = applyVisualSword(lp.Character, pickedSw); swLbl:set_text(msg)
+		elseif not v then
+			local _, msg = restoreRealSword(lp.Character); swLbl:set_text("restored: " .. tostring(msg))
+		end
+	end })
+	S.ui.visualSwordAudio = gSw:create_toggle({ title = "Custom Sword Audio", default = C.visualSwordAudio, callback = function(v) C.visualSwordAudio = v end })
+	gSw:create_button({ title = "Equip Selected Sword", button_text = "Equip", callback = function()
+		local target = pickedSw ~= "" and pickedSw or (swQuery ~= "" and searchSwords(swQuery, 1)[1]) or ""
+		if target == "" then swLbl:set_text("no sword matched"); return end
+		C.visualSwordName = target
+		local ok, msg = applyVisualSword(lp.Character, target)
+		if ok and C.visualSwordAudio then task.spawn(playVisualSwordAudio, target) end
+		swLbl:set_text(ok and ("equipped: " .. target) or ("failed: " .. tostring(msg)))
+	end })
+	gSw:create_button({ title = "Restore Real Sword", button_text = "Restore", callback = function()
+		C.visualSword, C.visualSwordName = false, ""
+		if S.ui.visualSword then S.ui.visualSword:set_value(false, true) end
+		local ok, msg = restoreRealSword(lp.Character)
+		swLbl:set_text(ok and ("restored: " .. tostring(COSM.realSwordName or lp:GetAttribute("CurrentlyEquippedSword"))) or tostring(msg))
+	end })
+
+	local gExp = kTab:create_group("Visual Explosion Changer", "right")
+	local expMatches = searchExplosions("", 25)
+	local pickedExp = (C.visualExplosionName ~= "" and C.visualExplosionName) or expMatches[1] or ""
+	local expQuery = ""
+	local expLbl = gExp:create_label({ title = "Explosions", text = string.format("%d explosions available (local)", #getAllExplosionNames()) })
+	local expDrop
+	gExp:create_textbox({ title = "Search Explosion", placeholder = "Ice, Flame, Void...", default = "", callback = function(v)
+		expQuery = tostring(v or "")
+		expMatches = searchExplosions(expQuery, 25)
+		pickedExp = expMatches[1] or ""
+		if expDrop and expDrop.set_options then expDrop:set_options(expMatches, pickedExp) end
+		expLbl:set_text(string.format("%d matches (top: %s)", #expMatches, pickedExp ~= "" and pickedExp or "-"))
+	end })
+	expDrop = gExp:create_dropdown({ title = "Matches (Top 25)", options = expMatches, default = pickedExp, callback = function(v)
+		pickedExp = v; C.visualExplosionName = v
+	end })
+	S.ui.visualExplosion = gExp:create_toggle({ title = "Play Explosion on Kills", default = C.visualExplosion, callback = function(v)
+		C.visualExplosion = v; if v and pickedExp ~= "" then C.visualExplosionName = pickedExp end
+	end })
+	gExp:create_button({ title = "Preview Explosion Here", button_text = "Preview", callback = function()
+		local target = pickedExp ~= "" and pickedExp or (expQuery ~= "" and searchExplosions(expQuery, 1)[1]) or ""
+		if target == "" then expLbl:set_text("no explosion matched"); return end
+		C.visualExplosionName = target
+		local _, msg = playVisualExplosion(target); expLbl:set_text(msg)
+	end })
 end
-buildExplosionSection(T.Cosmetics)
 
-local function buildEmoteSection(tab)
-    local km = section(tab, "Visual Emote Player (All Emotes)", true)
-    local total = #getAllEmotes()
-    local _, setEmInfo = textLabel(km, string.format("%d emotes available (local visual only)", total))
-    local emQuery = ""
-    local matches = searchEmotes("", 25)
-    local pickedEm = matches[1] or ""
+local function buildHumanLiveSettingsTabs()
+	local hTab = ui:create_tab("Humanize", "file:player", "VISUALS")
+	local gHum = hTab:create_group("Humanize Parry", "left")
+	S.ui.humanize = gHum:create_toggle({ title = "Humanize Parry", default = C.jitter > 0 or C.skipChance > 0, callback = function(v)
+		if v then
+			if C.jitter <= 0 then C.jitter = 0.012 end
+			if C.cooldownJitterPct <= 0 then C.cooldownJitterPct = 10 end
+		else
+			C.jitter, C.skipChance, C.cooldownJitterPct = 0, 0, 0
+		end
+		repaint()
+	end })
+	S.ui.jitterMs = gHum:create_slider({ title = "Timing Jitter (+/- ms)", min = 0, max = 60, default = C.jitter * 1000, rounding = 0, callback = function(v) C.jitter = v / 1000 end })
+	S.ui.cooldownJitterPct = gHum:create_slider({ title = "Cooldown Jitter %", min = 0, max = 50, default = C.cooldownJitterPct, rounding = 0, callback = function(v) C.cooldownJitterPct = v end })
+	S.ui.whiffPct = gHum:create_slider({ title = "Whiff Rate %", min = 0, max = 10, default = C.skipChance * 100, rounding = 1, callback = function(v) C.skipChance = v / 100 end })
+	gHum:create_label("Whiff causes a 2.1s lock; 0% is safest.")
 
-    local emCombo
-    if type(km.InputText) == "function" then
-        km:InputText({
-            Label = "Search Emote",
-            PlaceHolder = "type name (e.g. Dance, Sit, Clap, Griddy)...",
-            Value = "",
-            Callback = function(_, v)
-                if type(v) ~= "string" then return end
-                emQuery = v
-                matches = searchEmotes(emQuery, 25)
-                pickedEm = matches[1] or ""
-                if emCombo and emCombo.SetItems then
-                    pcall(function() emCombo:SetItems(matches) end)
-                elseif emCombo then
-                    pcall(function() emCombo.Items = matches end)
-                end
-                if emCombo and emCombo.SetValue and pickedEm ~= "" then
-                    pcall(function() emCombo:SetValue(pickedEm) end)
-                end
-                setEmInfo(string.format("%d matches for '%s'  (top: %s)", #matches, emQuery, pickedEm ~= "" and pickedEm or "-"))
-            end,
-        })
-    end
-    emCombo = cmb(km, "visualEmotePick", {
-        Label = "Matches (top 25)",
-        Items = matches,
-        Selected = pickedEm,
-        NoAnimation = true,
-        Callback = function(_, v)
-            if type(v) == "string" and v ~= "" then pickedEm = v end
-        end,
-    })
-    btn(km, "playVisualEmote", {
-        Text = "Play Emote (Visual)",
-        Callback = function()
-            local target = (pickedEm ~= "" and pickedEm) or (emQuery ~= "" and searchEmotes(emQuery, 1)[1]) or ""
-            if target == "" then setEmInfo("no emote matched"); return end
-            local ok, msg = playVisualEmote(target)
-            setEmInfo(msg)
-        end,
-    })
-    btn(km, "stopVisualEmote", {
-        Text = "Stop Emote",
-        Callback = function()
-            stopVisualEmote()
-            setEmInfo("emote stopped")
-        end,
-    })
+	local pathInfo = {
+		DirectSwing = "DirectSwing [RISKY]: skips InputBegan/BlockPressInput telemetry.",
+		["DirectSwing+Telemetry"] = "DirectSwing+Telemetry: replays native swing -> telemetry -> ParryAttempt.",
+		Keypress = "Keypress (default): real F via VirtualInputManager for full native telemetry.",
+		BlockPressInput = "BlockPressInput: telemetry packet only (for comparison).",
+		ParryAttempt = "ParryAttempt (bare): flagged path, not recommended.",
+	}
+	local gPath = hTab:create_group("Input Path", "right")
+	local pathInfoLbl = gPath:create_label({ title = "Current path", text = pathInfo[C.inputPath] or pathInfo.Keypress })
+	local pathLiveLbl = gPath:create_label({ title = "Last input", text = "Last press: -" })
+	R.pathLive = function() pathLiveLbl:set_text(string.format("Last press: %s  (path %s)", tostring(lastPressPath or "-"), C.inputPath)) end
+	gPath:create_button({ title = "Switch Input Path", button_text = "Switch", callback = function()
+		local order = { "Keypress", "DirectSwing", "DirectSwing+Telemetry", "BlockPressInput", "ParryAttempt" }
+		local idx = 1
+		for i, name in ipairs(order) do if name == C.inputPath then idx = i; break end end
+		C.inputPath = order[(idx % #order) + 1]
+		pathInfoLbl:set_text(pathInfo[C.inputPath] or "")
+		if S.ui.inputPath then S.ui.inputPath:set_value(C.inputPath, true) end
+	end })
+
+	local lTab = ui:create_tab("Live", "file:chart", "SYSTEM")
+	local gSess = lTab:create_group("Session", "left")
+	local hotbarLbl = gSess:create_label({ title = "Hotbar", text = "Parry hotbar: unavailable" })
+	local liveLbl = gSess:create_label({ title = "Session stats", text = "starting..." })
+	R.session = function()
+		local pg = lp:FindFirstChildOfClass("PlayerGui")
+		local hb = pg and pg:FindFirstChild("Hotbar")
+		local blk = hb and hb:FindFirstChild("Block")
+		local grad = blk and blk:FindFirstChildOfClass("UIGradient")
+		local status = "unavailable"
+		if hb and hb:IsA("ScreenGui") and hb.Enabled and blk and blk:IsA("GuiObject") and blk.Visible and grad then
+			status = grad.Offset.Y >= 0.49 and "ready" or "cooldown"
+		end
+		hotbarLbl:set_text("Parry hotbar: " .. status)
+		local total = ST.press
+		local acc = total > 0 and (ST.deflect / total * 100) or 0
+		liveLbl:set_text(string.format(
+			"state %s   mode %s\npress %d   deflect %d (%.1f%%)\nwhiff %d   death %d   abort %d\nspam %d  clash %d  panic %d  abil %d\nblocked %d   range %.1f   ping %.0f\nlock %.2fs   last %s",
+			ST.alive and "Alive" or "Dead", ST.mode, total, ST.deflect, acc,
+			ST.whiff, ST.death, ST.abort, ST.spam, ST.clash, ST.panic, ST.ability,
+			ST.blocked or 0, ST.range, ST.ping, ST.lock, tostring(ST.last)))
+	end
+	gSess:create_button({ title = "Reset Stats", button_text = "Reset", callback = function() if api.reset then api.reset() end end })
+
+	local gTune = lTab:create_group("Tuning", "left")
+	S.ui.maxPressDist = gTune:create_slider({ title = "Max Press Distance (studs)", min = 30, max = 90, default = C.maxPressDist, rounding = 0, callback = function(v) C.maxPressDist = v end })
+	S.ui.ttrHi = gTune:create_slider({ title = "Press Window Late Edge (s)", min = 0.10, max = 0.30, default = C.ttrHi, rounding = 3, callback = function(v) C.ttrHi = v end })
+	S.ui.fflags = gTune:create_toggle({ title = "Apply Low-Latency FFlags on Reload", default = C.fflags, callback = function(v) C.fflags = v end })
+	gTune:create_button({ title = "Apply Low-Latency FFlags Now", button_text = "Apply", callback = function() ST.last = "fflags applied (" .. tostring(applyPerfFFlags()) .. ")" end })
+
+	local gUtil = lTab:create_group("Rewards & Config", "right")
+	S.ui.antiAfk = gUtil:create_toggle({ title = "Anti-AFK (Prevent Idle Kick)", default = C.antiAfk, callback = function(v) C.antiAfk = v end })
+	gUtil:create_button({ title = "Claim All Rewards", button_text = "Claim", callback = function() claimAllRewards() end })
+	gUtil:create_button({ title = "Spin Hourly Wheel", button_text = "Spin", callback = function()
+		local r = findNetRemote("RE/HourlyWheel/ProcessRoll")
+		if r and r:IsA("RemoteEvent") then pcall(function() r:FireServer() end); ST.last = "hourly wheel spin sent" else ST.last = "hourly wheel remote missing" end
+	end })
+	gUtil:create_textbox({ title = "Promo Code", placeholder = "enter code...", default = C.codeInput, callback = function(v) if type(v) == "string" then C.codeInput = v end end })
+	gUtil:create_button({ title = "Redeem Code", button_text = "Redeem", callback = function() redeemPromoCode(C.codeInput) end })
+	gUtil:create_button({ title = "Save Config", button_text = "Save", callback = function() local _, msg = saveConfigFile(); ST.last = msg end })
+	gUtil:create_button({ title = "Reset Config to Defaults", button_text = "Reset", callback = function()
+		local _, msg = resetConfigDefaults()
+		repaint("Custom"); refreshCosmetics(); espSync()
+		ST.last = msg
+	end })
+
+	ui:create_settings({
+		version = api.version .. " " .. api.build,
+		description = "Adaptive distance-slope autoparry, clash engine, client-side ESP & visual cosmetics.",
+		notes = "All cosmetics are 100% client-side.",
+	})
 end
-buildEmoteSection(T.Cosmetics)
 
-textLabel(k2, "All cosmetics (Winstreak, Swords, Explosions, Emotes, Wings) are client-side only.\nOther players do not see local visual swaps.")
-
-local h1 = section(T.Human, "Humanize Parry", true)
-
-chk(h1, "humanize", {
-    Label = "Humanize Parry",
-    Value = C.jitter > 0 or C.skipChance > 0,
-    Callback = function(_, v)
-        if v then
-            if C.jitter <= 0 then C.jitter = 0.012 end
-            if C.cooldownJitterPct <= 0 then C.cooldownJitterPct = 10 end
-        else
-            C.jitter = 0
-            C.skipChance = 0
-            C.cooldownJitterPct = 0
-        end
-        repaint()
-    end,
-})
-
-sld(h1, "jitterMs", {
-    Label = "Timing Jitter (ms, +/-)",
-    Value = C.jitter * 1000,
-    MinValue = 0,
-    MaxValue = 60,
-    Format = "%.0f ms",
-    Callback = function(_, v) C.jitter = v / 1000 end,
-})
-
-sld(h1, "cooldownJitterPct", {
-    Label = "Cooldown Jitter %",
-    Value = C.cooldownJitterPct,
-    MinValue = 0,
-    MaxValue = 50,
-    Format = "%.0f %%",
-    Callback = function(_, v) C.cooldownJitterPct = v end,
-})
-
-sld(h1, "whiffPct", {
-    Label = "Whiff Rate %",
-    Value = C.skipChance * 100,
-    MinValue = 0,
-    MaxValue = 10,
-    Format = "%.1f %%",
-    Callback = function(_, v) C.skipChance = v / 100 end,
-})
-
-local h2 = section(T.Human, "Input path", true)
-
-local PATH_INFO = {
-    DirectSwing = "DirectSwing [RISKY: hsh-p3]: skips InputBegan/BlockPressInput telemetry.\nUse Keypress (default) to stay safe.",
-    ["DirectSwing+Telemetry"] = "DirectSwing+Telemetry [TEST]: same swing as DirectSwing, but replays\nthe native packet order: swing -> BlockPressInput telemetry -> ParryAttempt.\nIf hsh-p3 is a missing-packet check, this should pass it.",
-    Keypress = "Keypress: real F through VirtualInputManager. The whole\nchain runs because a key arrived; costs one input round-trip.",
-    BlockPressInput = "BlockPressInput: the input telemetry packet. Measured to\nfire without producing a parry - kept for comparison.",
-    ParryAttempt = "ParryAttempt (bare): parry with no swing behind it. This is\nthe flagged path; selectable to reproduce, not to use.",
-}
-
-local _, setPathInfo = textLabel(h2, PATH_INFO[C.inputPath] or PATH_INFO.Keypress)
-local _, setPathLive = textLabel(h2, "Last press: -")
-
-btn(h2, "cyclePath", {
-    Text = "Switch Input Path",
-    Callback = function()
-        local order = { "DirectSwing", "DirectSwing+Telemetry", "Keypress", "BlockPressInput", "ParryAttempt" }
-        local idx = 1
-        for i, name in ipairs(order) do
-            if name == C.inputPath then idx = i break end
-        end
-        C.inputPath = order[(idx % #order) + 1]
-        setPathInfo(PATH_INFO[C.inputPath] or "")
-        pcall(function() S.ui.inputPath:SetValue(C.inputPath) end)
-    end,
-})
+buildParryClashTabs()
+buildAbilityVisualTabs()
+buildCosmeticsTab()
+buildHumanLiveSettingsTabs()
 
 task.spawn(function()
-    while not COSM.stopped and Window.Window and Window.Window.Parent do
-        task.wait(0.3)
-        pcall(function()
-            setPathLive(string.format("Last press: %s  (path %s)", tostring(lastPressPath or "-"), C.inputPath))
-        end)
-    end
+	local lastSlow = 0
+	while not COSM.stopped do
+		task.wait(0.35)
+		if COSM.stopped then break end
+		pcall(R.ping); pcall(R.pathLive); pcall(R.session)
+		local now = os.clock()
+		if now - lastSlow >= 1.0 then lastSlow = now; pcall(R.threat) end
+	end
 end)
-
-textLabel(h2, "Whiff Rate costs a 2.1 s lock and the lock is the only\nthing measured to cause deaths here. 0% is safest.")
-
-local l1 = section(T.Live, "Session", true)
-local _, setLive = textLabel(l1, "starting...")
-local _, setParryHotbar = textLabel(l1, "Parry hotbar: unavailable")
-
-task.spawn(function()
-    while not COSM.stopped and Window.Window and Window.Window.Parent do
-        task.wait(0.4)
-        pcall(function()
-            local playerGui = lp:FindFirstChildOfClass("PlayerGui")
-            local hotbar = playerGui and playerGui:FindFirstChild("Hotbar")
-            local block = hotbar and hotbar:FindFirstChild("Block")
-            local gradient = block and block:FindFirstChildOfClass("UIGradient")
-            local status = "unavailable"
-            if hotbar and hotbar:IsA("ScreenGui") and hotbar.Enabled
-                and block and block:IsA("GuiObject") and block.Visible and gradient then
-                status = gradient.Offset.Y >= 0.49 and "ready" or "cooldown"
-            end
-            setParryHotbar("Parry hotbar: " .. status)
-            local total = ST.press
-            local acc = total > 0 and (ST.deflect / total * 100) or 0
-            setLive(string.format(
-                "state   %s\nmode    %s\npress   %d\ndeflect %d  (%.1f%%)\nwhiff   %d\ndeath   %d\nabort   %d\n\nspam %d   clash %d   panic %d   ability %d\nblocked %d (cooldown guard)\nrange %.1f   ping %.0f   lock %.2f s\nlast    %s",
-                ST.alive and "Alive" or "Dead",
-                ST.mode,
-                total, ST.deflect, acc, ST.whiff, ST.death, ST.abort,
-                ST.spam, ST.clash, ST.panic, ST.ability,
-                ST.blocked or 0,
-                ST.range, ST.ping, ST.lock, tostring(ST.last)
-            ))
-        end)
-    end
-end)
-
-btn(l1, "resetStats", {
-    Text = "Reset Stats",
-    Callback = function()
-        if api.reset then api.reset() end
-    end,
-})
-
-local l2 = section(T.Live, "Tuning", false)
-textLabel(l2, "FPS is pushed to 240 on load; at 60 fps the reaction\ngranularity is 16.7 ms, at 240 it is 4.2 ms.")
-
-chk(l2, "fflags", {
-    Label = "Apply FPS cap & Low-Latency FFlags on reload",
-    Value = C.fflags,
-    Callback = function(_, v) C.fflags = v end,
-})
-btn(l2, "applyFFlags", {
-    Text = "Apply Low-Latency FFlags Now",
-    Callback = function()
-        local n = applyPerfFFlags()
-        ST.last = "fflags applied (" .. tostring(n) .. ")"
-    end,
-})
-
-local l3 = section(T.Live, "Rewards & Utility", true)
-chk(l3, "antiAfk", {
-    Label = "Anti-AFK (prevent 20m idle kick)",
-    Value = C.antiAfk,
-    Callback = function(_, v) C.antiAfk = v end,
-})
-btn(l3, "claimAll", {
-    Text = "Claim All (Quests + Battlepass + Playtime + Clan)",
-    Callback = function()
-        claimAllRewards()
-    end,
-})
-btn(l3, "spinWheel", {
-    Text = "Spin Hourly Wheel",
-    Callback = function()
-        local r = findNetRemote("RE/HourlyWheel/ProcessRoll")
-        if r and r:IsA("RemoteEvent") then
-            pcall(function() r:FireServer() end)
-            ST.last = "hourly wheel spin sent"
-        else
-            ST.last = "hourly wheel remote missing"
-        end
-    end,
-})
-if type(l3.InputText) == "function" then
-    l3:InputText({
-        Label = "Promo Code",
-        PlaceHolder = "enter code...",
-        Value = C.codeInput,
-        Callback = function(_, v)
-            if type(v) == "string" then C.codeInput = v end
-        end,
-    })
-end
-btn(l3, "redeemCode", {
-    Text = "Redeem Code",
-    Callback = function()
-        redeemPromoCode(C.codeInput)
-    end,
-})
-btn(l3, "saveConfig", {
-    Text = "Save Config (persist across rejoins)",
-    Callback = function()
-        local _, msg = saveConfigFile()
-        ST.last = msg
-    end,
-})
-btn(l3, "resetConfig", {
-    Text = "Reset Config to Defaults",
-    Callback = function()
-        local _, msg = resetConfigDefaults()
-        repaint("Custom")
-        refreshCosmetics()
-        espSync()
-        ST.last = msg
-    end,
-})
-
-sld(l2, "maxPressDist", {
-    Label = "Max Press Distance (studs)",
-    Value = C.maxPressDist,
-    MinValue = 30,
-    MaxValue = 90,
-    Format = "%.0f",
-    Callback = function(_, v) C.maxPressDist = v end,
-})
-
-sld(l2, "ttrHi", {
-    Label = "Press Window Late Edge (s)",
-    Value = C.ttrHi,
-    MinValue = 0.10,
-    MaxValue = 0.30,
-    Format = "%.3f",
-    Callback = function(_, v) C.ttrHi = v end,
-})
-
-UI.about(T.About, {
-    game = "Blade Ball",
-    tagline = "Adaptive distance-slope autoparry, visual cosmetics, and utilities.",
-    build = "v67 r30  ·  placeId 15234596844",
-    what = {
-        "Predicts contact from hitbox-edge distance slope with adaptive RTT ping compensation and instant deflect cooldown reset.",
-        "Five input paths: Keypress (default, full native telemetry), DirectSwing (in-process swing + Curve Aim), DirectSwing+Telemetry (replays the native packet order to dodge hsh-p3), BlockPressInput, ParryAttempt.",
-        "Point-blank panic fallback, close-range clash engine, cooldown slot protection, auto-ability, and auto-follow movement.",
-        "Visuals & Cosmetics: Parry Range Ring, Player/Ball ESP, Custom FOV, Potato Mode, Fake Winstreak (red/blue flame), 2,929 Visual Swords (+ Slash VFX & SFX), 1,065 Explosions, and 1,302 Emotes.",
-        "Utilities: Save/Load Config, Claim All Rewards, Hourly Wheel Spin, Promo Code Redeemer, Anti-AFK, and Low-Latency FFlags.",
-    },
-    notes = {
-        "Keypress sends real F via VirtualInputManager so the game's full input, swing, and timing pipeline runs naturally.",
-        "All cosmetics (Swords, Explosions, Emotes, Winstreak, Wings) are 100% client-side with zero inventory remote calls.",
-        "DWYOR - do with your own risk. Automating can get the account banned; that account is your responsibility.",
-    },
-    controls = "Ctrl+U  show / hide window",
-})
-
-BUILDING = false
 
 espSync()
 refreshCosmetics()
@@ -3726,13 +2985,14 @@ refreshCosmetics()
 api.ui = S.ui
 api.controls = S.controls
 api.remotes = {
-    blockPressInput = blockPressInput,
-    parryAttempt = parryAttemptRemote,
-    pressRemote = pressRemote,
-    pressDirectSwing = pressDirectSwing,
-    swingReady = directSwingReady,
-    swingFn = swingFn,
-    timing = timingMod,
+	blockPressInput = blockPressInput,
+	parryAttempt = parryAttemptRemote,
+	pressRemote = pressRemote,
+	pressDirectSwing = pressDirectSwing,
+	swingReady = directSwingReady,
+	swingFn = swingFn,
+	timing = timingMod,
 }
 
+print(string.format("[nsmw/bladeball] online — path %s | mode %s", C.inputPath, C.pressMode))
 return api
