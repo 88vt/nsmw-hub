@@ -4,8 +4,9 @@ local function part(first, last)
     local start = assert(source:find(first, 1, true))
     return source:sub(start, assert(source:find(last, start, true)) - 1)
 end
-local code = part("local saved = {favorites", "local function buildCollection(")
-    .. part('do\n    local group = section(T.Cos, "Outfit presets', "T.Inv:set_single_column")
+local code = part("local saved =", "local function buildCollection(")
+    .. "do\n"
+    .. part('local group = section(T.Cos, "Outfit presets', "T.Inv:set_single_column")
     .. "return saved, toggleFavorite"
 local file, callbacks, applied, warnings = nil, {}, {}, 0
 local env = setmetatable({
