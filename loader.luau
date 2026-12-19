@@ -1,16 +1,10 @@
 -- Shared loader: detects the game, fetches its hub, and replaces any previous session.
 local base = "https://raw.githubusercontent.com/88vt/nsmw-hub/main/"
 
-local places = {
-    [101348054552567] = "dance",
-    [15234596844] = "bladeball",
-    [13772394625] = "bladeball",
-    [79389059854988] = "anime",
-    [93978595733734] = "violencedistrict",
-}
-
 -- Matches all sub-places of multi-place experiences.
 local universes = {
+    [9289091799] = "dance",
+    [10740316645] = "anime",
     [10776505075] = "buildanai",
     [3647333358] = "evade",
     [6170143659] = "demonology",
@@ -26,7 +20,7 @@ local function die(msg)
     return nil
 end
 
-local slug = places[game.PlaceId] or universes[game.GameId] or "universal"
+local slug = universes[game.GameId] or "universal"
 
 do
     local missing = {}

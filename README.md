@@ -23,7 +23,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/lo
 
 ## Supported Games
 
-The loader checks the place ID first, then the universe ID. If neither matches, it opens Universal.
+The loader uses the universe ID (`game.GameId`) to load the same module across all places in an experience. Unlisted experiences open Universal.
 
 | Game | Features | Module |
 | --- | --- | --- |
