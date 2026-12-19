@@ -9,7 +9,7 @@ local function selectItem(id)
     assert(s.api.slotValue(slot) == id)
 end
 local ok, err = pcall(function()
-    for _, id in ipairs({432, 463, 1626}) do
+    for _, id in ipairs({ 432, 463, 1626 }) do
         assert(id ~= original)
         selectItem(id)
         local parts = assert(s.cosWorn[id], s.cosError)

@@ -24,7 +24,11 @@ local slug = universes[game.GameId] or "universal"
 
 do
     local missing = {}
-    local function need(ok, name) if not ok then missing[#missing + 1] = name end end
+    local function need(ok, name)
+        if not ok then
+            missing[#missing + 1] = name
+        end
+    end
     need(type(getgenv) == "function", "getgenv")
     need(type(loadstring) == "function", "loadstring")
     need(type(game.HttpGet) == "function", "HttpGet")
@@ -34,33 +38,47 @@ do
     elseif slug == "evade" then
         need(type(debug) == "table" and type(debug.getupvalue) == "function", "debug.getupvalue")
     end
-    if #missing > 0 then return die("executor missing: " .. table.concat(missing, ", ")) end
+    if #missing > 0 then
+        return die("executor missing: " .. table.concat(missing, ", "))
+    end
 end
 
 local env = getgenv()
 env.__NSMW = env.__NSMW or {}
 
 local function compile(path)
-    local ok, body = pcall(function() return game:HttpGet(base .. path) end)
-    if not ok or type(body) ~= "string" or #body < 64 then return nil, path .. ": download failed: " .. tostring(body) end
+    local ok, body = pcall(function()
+        return game:HttpGet(base .. path)
+    end)
+    if not ok or type(body) ~= "string" or #body < 64 then
+        return nil, path .. ": download failed: " .. tostring(body)
+    end
     return loadstring(body, "=" .. path)
 end
 
 local chunk, err = compile("games/" .. slug .. ".luau")
-if not chunk then return die(err) end
+if not chunk then
+    return die(err)
+end
 local buildUI, uiErr = compile("ui/lib.luau")
-if not buildUI then return die(uiErr) end
+if not buildUI then
+    return die(uiErr)
+end
 local ready, library = pcall(buildUI)
 if not ready or type(library) ~= "table" or library.version ~= 2 or type(library.new) ~= "function" then
     return die("UI initialization failed: " .. tostring(library))
 end
 
 local prev = env.__NSMW[slug]
-if prev and type(prev.unload) == "function" then pcall(prev.unload) end
+if prev and type(prev.unload) == "function" then
+    pcall(prev.unload)
+end
 env.NSMW_GUI = library
 
 local ok, result = xpcall(chunk, debug.traceback)
-if not ok then return die("runtime: " .. tostring(result)) end
+if not ok then
+    return die("runtime: " .. tostring(result))
+end
 
 local handle = {
     slug = slug,
@@ -68,8 +86,12 @@ local handle = {
 }
 
 function handle.unload()
-    if type(result) == "table" and type(result.unload) == "function" then pcall(result.unload) end
-    if env.__NSMW and env.__NSMW[slug] == handle then env.__NSMW[slug] = nil end
+    if type(result) == "table" and type(result.unload) == "function" then
+        pcall(result.unload)
+    end
+    if env.__NSMW and env.__NSMW[slug] == handle then
+        env.__NSMW[slug] = nil
+    end
 end
 
 env.__NSMW[slug] = handle
