@@ -370,7 +370,7 @@ env.DBAP = api
 if headless then return api end
 
 local guiLib = env.NSMW_GUI
-if type(guiLib) ~= "table" then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 then
     local okB, body = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau") end)
     if okB and type(body) == "string" then
         local chunk = loadstring(body, "=nsmw-gui")
@@ -380,7 +380,7 @@ if type(guiLib) ~= "table" then
         end
     end
 end
-if type(guiLib) ~= "table" then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 then
     warn("[nsmw/deathball] ui/lib.luau unavailable - autoparry keeps running headless.")
     return api
 end

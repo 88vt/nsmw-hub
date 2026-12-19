@@ -1184,7 +1184,7 @@ local function applyCleanShot(on)
     if not pg then return end
     if on then
         for _, g in ipairs(pg:GetChildren()) do
-            if g:IsA("ScreenGui") and g.Name ~= "NSMW_Panel" and g.Name ~= "NSMW_Splash" and g.Enabled then
+            if g:IsA("ScreenGui") and g.Name ~= "NSMW_Panel" and g.Enabled then
                 S.hiddenGuis[g] = true
                 pcall(function() g.Enabled = false end)
             end
@@ -1275,7 +1275,7 @@ end
 
 -- UI bootstrap (NSMW standalone GUI)
 local guiLib = G.NSMW_GUI
-if type(guiLib) ~= "table" then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 then
     local okU, body = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau") end)
     if okU and type(body) == "string" then
         local fn = loadstring(body, "=nsmw-gui")
@@ -1287,7 +1287,7 @@ if type(guiLib) ~= "table" then
 end
 
 local ui = nil
-if type(guiLib) == "table" then
+if type(guiLib) == "table" and guiLib.version == 2 then
     G.NSMW_GUI = guiLib
     ui = guiLib.new({
         title = "NSMW  ·  Universal",

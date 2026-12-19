@@ -867,7 +867,7 @@ end
 
 -- UI bootstrap (NSMW standalone GUI)
 local guiLib = env.NSMW_GUI
-if type(guiLib) ~= "table" then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 then
     local okU, body = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau") end)
     if okU and type(body) == "string" then
         local fn = loadstring(body, "=nsmw-gui")
@@ -879,7 +879,7 @@ if type(guiLib) ~= "table" then
 end
 
 local ui, lblSnipeLive, lblUpLive = nil, nil, nil
-if type(guiLib) == "table" then
+if type(guiLib) == "table" and guiLib.version == 2 then
     env.NSMW_GUI = guiLib
     ui = guiLib.new({
         title = "NSMW  ·  Snipe For Animals",

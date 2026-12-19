@@ -1,7 +1,6 @@
 -- NSMW · Cursed Blade
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
 local RF = game:GetService("ReplicatedFirst")
 local Scripts = RF:WaitForChild("Scripts")
 local function getLP() return Players.LocalPlayer end
@@ -2035,14 +2034,14 @@ function S.furnaceOnce()
 end
 
 local guiLib = G.NSMW_GUI
-if type(guiLib) ~= "table" then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 then
 	local ok, body = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau") end)
 	if ok and type(body) == "string" then
 		local chunk = loadstring(body)
 		if chunk then local ok2, lib = pcall(chunk); if ok2 and type(lib) == "table" then guiLib = lib end end
 	end
 end
-if type(guiLib) ~= "table" then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 then
 	warn("[nsmw/cursed] ui/lib.luau unavailable (load through loader.luau)")
 	return nil
 end
@@ -2050,8 +2049,6 @@ G.NSMW_GUI = guiLib
 
 local unloading = false
 local ui
-local hudFrame, hudBodyLbl
-local hudConns = {}
 local hudToggles = {}
 
 function S.unload(fromUi)
@@ -2061,9 +2058,6 @@ function S.unload(fromUi)
 	for _, k in ipairs({ "farmConn", "dropConn", "taskConn", "autoConn" }) do
 		if S[k] then pcall(function() S[k]:Disconnect() end); S[k] = nil end
 	end
-	for _, c in ipairs(hudConns) do pcall(function() c:Disconnect() end) end
-	table.clear(hudConns)
-	if hudFrame then pcall(function() hudFrame:Destroy() end); hudFrame = nil end
 	if not fromUi and ui and ui.unload then pcall(function() ui:unload() end) end
 	ui = nil
 end
@@ -2075,74 +2069,35 @@ ui = guiLib.new({
 })
 
 local function buildMiniHud()
-	if not ui or not ui._gui then return end
-	local f = Instance.new("Frame")
-	f.Name = "NSMW_CursedHUD"
-	f.Size = UDim2.fromOffset(250, 126)
-	f.Position = UDim2.new(0, 16, 0, 80)
-	f.BackgroundColor3 = Color3.fromRGB(14, 14, 14)
-	f.BackgroundTransparency = 0.08
-	f.BorderSizePixel = 0
-	f.Visible = S.hudVisible == true
-	f.ZIndex = 20
-	f.Parent = ui._gui
-	local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 6); c.Parent = f
-	local st = Instance.new("UIStroke"); st.Color = Color3.fromRGB(36, 36, 36); st.Thickness = 1; st.Parent = f
-	local bar = Instance.new("Frame")
-	bar.Size = UDim2.new(0, 3, 1, -12)
-	bar.Position = UDim2.fromOffset(6, 6)
-	bar.BackgroundColor3 = Color3.fromRGB(168, 85, 247)
-	bar.BorderSizePixel = 0
-	bar.Parent = f
-	local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 2); bc.Parent = bar
-
-	local hdr = Instance.new("TextLabel")
-	hdr.Size = UDim2.new(1, -22, 0, 18)
-	hdr.Position = UDim2.fromOffset(16, 6)
-	hdr.BackgroundTransparency = 1
-	hdr.Font = Enum.Font.GothamBold
-	hdr.TextSize = 11
-	hdr.TextColor3 = Color3.fromRGB(190, 190, 200)
-	hdr.TextXAlignment = Enum.TextXAlignment.Left
-	hdr.Text = "NSMW  ·  CURSED BLADE"
-	hdr.Parent = f
-
-	local body = Instance.new("TextLabel")
-	body.Size = UDim2.new(1, -22, 1, -28)
-	body.Position = UDim2.fromOffset(16, 24)
-	body.BackgroundTransparency = 1
-	body.Font = Enum.Font.Code
-	body.TextSize = 11
-	body.TextColor3 = Color3.fromRGB(235, 235, 242)
-	body.TextXAlignment = Enum.TextXAlignment.Left
-	body.TextYAlignment = Enum.TextYAlignment.Top
-	body.TextWrapped = true
-	body.Text = "-"
-	body.Parent = f
-
-	local dragging, dragStart, startPos = false, nil, nil
-	hudConns[#hudConns + 1] = f.InputBegan:Connect(function(inp)
-		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-			dragging, dragStart, startPos = true, inp.Position, f.Position
-		end
-	end)
-	hudConns[#hudConns + 1] = UserInputService.InputChanged:Connect(function(inp)
-		if not dragging then return end
-		if inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch then
-			local d = inp.Position - dragStart
-			f.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-		end
-	end)
-	hudConns[#hudConns + 1] = UserInputService.InputEnded:Connect(function(inp)
-		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then dragging = false end
-	end)
-	hudFrame, hudBodyLbl = f, body
+	local hud = ui:create_hud({ name = "CursedHUD", width = 254, height = 44, detail_height = 176 })
+	local head, detail = hud.head, hud.detail
+	local right = Enum.TextXAlignment.Right
+	ui:inline_icon(head, "layers", 18).Position = UDim2.fromOffset(11, 22)
+	hud:label(head, "Cursed Blade", 35, 12, 100, 15, nil, true)
+	hud.state = hud:label(head, "", 135, 12, 75, 13, right, true)
+	hud.target = hud:label(detail, "", 14, 10, 116, 14, nil, true)
+	hud.health = hud:label(detail, "", 130, 10, 110, 13, right)
+	hud.targetBar = hud:meter(detail, 14, 36, 226)
+	for i, name in ipairs({ "DPS", "Hits", "HP" }) do
+		local x = 14 + (i-1)*76
+		hud:label(detail, name, x, 48, 74, 12)
+		hud[name] = hud:label(detail, "", x, 66, 74, 14, nil, true)
+	end
+	hud.level = hud:label(detail, "", 14, 96, 142, 13, nil, true)
+	hud.points = hud:label(detail, "", 156, 96, 84, 13, right)
+	hud.xp = hud:meter(detail, 14, 121, 226)
+	hud:label(detail, "Next level", 14, 128, 76, 12)
+	hud.remaining = hud:label(detail, "", 90, 128, 150, 13, right, true)
+	hud:label(detail, "XP per minute", 14, 148, 120, 12)
+	hud.rate = hud:label(detail, "", 134, 148, 106, 13, right, true)
+	hud:set_visible(S.hudVisible)
+	return hud
 end
-buildMiniHud()
+local hud = buildMiniHud()
 
 local function setHudVisible(v)
 	S.hudVisible = v == true
-	if hudFrame then hudFrame.Visible = S.hudVisible end
+	hud:set_visible(S.hudVisible)
 	for _, w in ipairs(hudToggles) do pcall(function() w:set_value(S.hudVisible, true) end) end
 end
 
@@ -2642,7 +2597,6 @@ local function buildBagInfoSettingsTabs()
 		version = "v2",
 		description = "Farm, Loot, Gear, Quest, Combat & Progression.",
 		notes = "Per-hit damage is server-side; no trade or account-state mutations.",
-		reset_hud = function() if hudFrame then hudFrame.Position = UDim2.new(0, 16, 0, 80) end end,
 	})
 	hudToggles[#hudToggles + 1] = controls:create_toggle({ title = "Show Mini HUD", default = S.hudVisible, callback = setHudVisible })
 end
@@ -2657,7 +2611,6 @@ buildBagInfoSettingsTabs()
 for _, fn in pairs(R) do pcall(fn) end
 
 local function updateHudText()
-	if not hudBodyLbl or not S.hudVisible then return end
 	local t, p = Farm.target, getLP()
 	local hum = p and p.Character and p.Character:FindFirstChildOfClass("Humanoid")
 	local lv, expNow = playerLevel(), tonumber(base("exp")) or 0
@@ -2667,15 +2620,19 @@ local function updateHudText()
 		local mins = need / perMin
 		eta = mins < 60 and string.format("%.0fm", mins) or mins < 6000 and string.format("%.1fh", mins / 60) or string.format("%.1fd", mins / 1440)
 	end
-	local text = table.concat({
-		(S.farmOn and "FARM ON" or "FARM off") .. (S.panic and "   PANIC" or ""),
-		"target " .. (t and (t.model.Name .. string.format("  %.0f/%.0f", t.hum.Health, t.hum.MaxHealth)) or "-"),
-		"dps " .. fmt0(S.meter.dps) .. "   hits " .. tostring(S.meter.hits),
-		"hp " .. (hum and string.format("%.0f/%.0f", hum.Health, hum.MaxHealth) or "-") .. "   world " .. tostring(base("world")),
-		string.format("lv %d   exp/min %s", lv, fmt(perMin)),
-		string.format("next %s (%s)   pts %d", fmt(need), eta, math.max(0, attrBudget() - attrSpent())),
-	}, "\n")
-	if text ~= S.hudLast then S.hudLast = text; hudBodyLbl.Text = text end
+	hud:status(hud.state, S.panic and "Panic" or S.farmOn and "Farm on" or "Farm off", S.panic and "error" or S.farmOn and "success" or nil)
+	local enemy = t and t.hum
+	hud.target.Text = t and t.model and t.model.Name or "No target"
+	hud.health.Text = enemy and (fmt(enemy.Health) .. " / " .. fmt(enemy.MaxHealth)) or "--"
+	hud.targetBar(enemy and enemy.MaxHealth > 0 and enemy.Health / enemy.MaxHealth or 0)
+	hud.DPS.Text, hud.Hits.Text = fmt(S.meter.dps), fmt(S.meter.hits)
+	hud.HP.Text = hum and (fmt(hum.Health) .. "/" .. fmt(hum.MaxHealth)) or "--"
+	hud.level.Text = string.format("Level %d  ·  World %s", lv, tostring(base("world") or "--"))
+	hud.points.Text = fmt(math.max(0, attrBudget() - attrSpent())) .. " points"
+	local first, nextLevel = levelCurve[lv], levelCurve[lv + 1]
+	hud.xp(nextLevel and (expNow - first) / (nextLevel - first) or 1)
+	hud.remaining.Text = nextLevel and (fmt(need) .. " XP  ·  " .. eta) or "Max level"
+	hud.rate.Text = fmt(perMin)
 end
 
 task.spawn(function()

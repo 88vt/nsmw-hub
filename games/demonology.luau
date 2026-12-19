@@ -67,7 +67,6 @@ local S = {
     espHlFolder = nil,
     espEntries = {},
     hud = nil,
-    hudCollapsed = false,
     tracerLine = nil,
     tracerConn = nil,
     fbOrig = nil,
@@ -441,8 +440,6 @@ end
 
 -- ── Top Ghost Detector HUD + ESP + Tracer ────────────────────────────────────
 
-local colSafe   = Color3.fromRGB(75, 225, 145)
-local colWarn   = Color3.fromRGB(255, 195, 70)
 local colHunt   = Color3.fromRGB(255, 65, 75)
 local colGhost  = Color3.fromRGB(255, 75, 75)
 local colRoom   = Color3.fromRGB(110, 210, 255)
@@ -503,224 +500,45 @@ local function espClearAll()
     if S.espGui then
         pcall(function() S.espGui:Destroy() end)
         S.espGui = nil
-        S.hud = nil
     end
     if S.espHlFolder then pcall(function() S.espHlFolder:Destroy() end); S.espHlFolder = nil end
 end
 
 local evShort = { "EMF", "Box", "Book", "Frz", "Orb", "Prt", "Lsr", "Wth" }
 
-local function buildTacticalHud(sg)
-	local leftW, rightW, hudH = 204, 272, 54
-	local root = Instance.new("Frame")
-	root.Name = "GhostDetectorHUD"
-	root.AnchorPoint = Vector2.new(0.5, 0)
-	root.Position = UDim2.new(0.5, 0, 0, 12)
-	root.Size = UDim2.fromOffset(S.hudCollapsed and leftW or (leftW + rightW), hudH)
-	root.BackgroundColor3 = Color3.fromRGB(13, 13, 15)
-	root.BackgroundTransparency = 0.08
-	root.BorderSizePixel = 0
-	root.ClipsDescendants = true
-	root.Visible = false
-	root.Parent = sg
-	local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 6); rc.Parent = root
-	local rs = Instance.new("UIStroke"); rs.Color = Color3.fromRGB(36, 36, 40); rs.Thickness = 1; rs.Parent = root
-
-	local bar = Instance.new("Frame")
-	bar.Size = UDim2.new(0, 2, 1, -14)
-	bar.Position = UDim2.fromOffset(6, 7)
-	bar.BackgroundColor3 = Color3.fromRGB(42, 42, 48)
-	bar.BorderSizePixel = 0
-	bar.Parent = root
-	local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 1); bc.Parent = bar
-
-	local stateLbl = Instance.new("TextLabel")
-	stateLbl.Size = UDim2.fromOffset(78, 18)
-	stateLbl.Position = UDim2.fromOffset(15, 7)
-	stateLbl.BackgroundTransparency = 1
-	stateLbl.Font = Enum.Font.GothamMedium
-	stateLbl.TextSize = 12
-	stateLbl.TextXAlignment = Enum.TextXAlignment.Left
-	stateLbl.TextColor3 = Color3.fromRGB(210, 210, 220)
-	stateLbl.Text = "Safe"
-	stateLbl.Parent = root
-
-	local distLbl = Instance.new("TextLabel")
-	distLbl.Size = UDim2.fromOffset(48, 18)
-	distLbl.Position = UDim2.fromOffset(leftW - 76, 7)
-	distLbl.BackgroundTransparency = 1
-	distLbl.Font = Enum.Font.Code
-	distLbl.TextSize = 12
-	distLbl.TextXAlignment = Enum.TextXAlignment.Right
-	distLbl.TextColor3 = Color3.fromRGB(220, 220, 228)
-	distLbl.Text = "--"
-	distLbl.Parent = root
-
-	local miniBtn = Instance.new("TextButton")
-	miniBtn.Size = UDim2.fromOffset(18, 18)
-	miniBtn.Position = UDim2.fromOffset(leftW - 24, 7)
-	miniBtn.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
-	miniBtn.BorderSizePixel = 0
-	miniBtn.AutoButtonColor = false
-	miniBtn.Font = Enum.Font.GothamMedium
-	miniBtn.TextSize = 11
-	miniBtn.TextColor3 = Color3.fromRGB(160, 160, 172)
-	miniBtn.Text = S.hudCollapsed and "+" or "-"
-	miniBtn.Parent = root
-	local mc = Instance.new("UICorner"); mc.CornerRadius = UDim.new(0, 4); mc.Parent = miniBtn
-
-	local roomLbl = Instance.new("TextLabel")
-	roomLbl.Size = UDim2.fromOffset(112, 16)
-	roomLbl.Position = UDim2.fromOffset(15, 29)
-	roomLbl.BackgroundTransparency = 1
-	roomLbl.Font = Enum.Font.Gotham
-	roomLbl.TextSize = 11
-	roomLbl.TextXAlignment = Enum.TextXAlignment.Left
-	roomLbl.TextTruncate = Enum.TextTruncate.AtEnd
-	roomLbl.TextColor3 = Color3.fromRGB(182, 182, 192)
-	roomLbl.Text = "Waiting for site..."
-	roomLbl.Parent = root
-
-	local tempLbl = Instance.new("TextLabel")
-	tempLbl.Size = UDim2.fromOffset(48, 16)
-	tempLbl.Position = UDim2.fromOffset(leftW - 68, 29)
-	tempLbl.BackgroundTransparency = 1
-	tempLbl.Font = Enum.Font.Code
-	tempLbl.TextSize = 10
-	tempLbl.TextXAlignment = Enum.TextXAlignment.Right
-	tempLbl.TextColor3 = Color3.fromRGB(150, 150, 162)
-	tempLbl.Text = "--"
-	tempLbl.Parent = root
-
-	local fuseDot = Instance.new("Frame")
-	fuseDot.Size = UDim2.fromOffset(5, 5)
-	fuseDot.Position = UDim2.fromOffset(leftW - 14, 35)
-	fuseDot.BackgroundColor3 = colHunt
-	fuseDot.BorderSizePixel = 0
-	fuseDot.Parent = root
-	local fc = Instance.new("UICorner"); fc.CornerRadius = UDim.new(1, 0); fc.Parent = fuseDot
-
-	local proxTrack = Instance.new("Frame")
-	proxTrack.Size = UDim2.fromOffset(leftW - 20, 2)
-	proxTrack.Position = UDim2.fromOffset(10, hudH - 4)
-	proxTrack.BackgroundColor3 = Color3.fromRGB(28, 28, 32)
-	proxTrack.BorderSizePixel = 0
-	proxTrack.Parent = root
-	local proxFill = Instance.new("Frame")
-	proxFill.Size = UDim2.new(0.06, 0, 1, 0)
-	proxFill.BackgroundColor3 = Color3.fromRGB(56, 56, 64)
-	proxFill.BorderSizePixel = 0
-	proxFill.Parent = proxTrack
-
-	local sep = Instance.new("Frame")
-	sep.Size = UDim2.new(0, 1, 1, -16)
-	sep.Position = UDim2.fromOffset(leftW, 8)
-	sep.BackgroundColor3 = Color3.fromRGB(32, 32, 36)
-	sep.BorderSizePixel = 0
-	sep.Visible = not S.hudCollapsed
-	sep.Parent = root
-
-	local rightWrap = Instance.new("Frame")
-	rightWrap.Name = "EvidenceZone"
-	rightWrap.Position = UDim2.fromOffset(leftW + 1, 0)
-	rightWrap.Size = UDim2.fromOffset(rightW - 1, hudH)
-	rightWrap.BackgroundTransparency = 1
-	rightWrap.Visible = not S.hudCollapsed
-	rightWrap.Parent = root
-
-	local evRow = Instance.new("Frame")
-	evRow.Size = UDim2.new(1, -16, 0, 18)
-	evRow.Position = UDim2.fromOffset(8, 7)
-	evRow.BackgroundTransparency = 1
-	evRow.Parent = rightWrap
-	local evLayout = Instance.new("UIListLayout")
-	evLayout.FillDirection = Enum.FillDirection.Horizontal
-	evLayout.Padding = UDim.new(0, 3)
-	evLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-	evLayout.Parent = evRow
-
-	local evChips = {}
-	for id = 1, 8 do
-		local chip = Instance.new("TextButton")
-		chip.Size = UDim2.fromOffset(29, 17)
-		chip.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
-		chip.BorderSizePixel = 0
-		chip.AutoButtonColor = false
-		chip.Font = Enum.Font.GothamMedium
-		chip.TextSize = 9
-		chip.TextColor3 = Color3.fromRGB(115, 115, 126)
-		chip.Text = evShort[id]
-		chip.Parent = evRow
-		local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(0, 4); cc.Parent = chip
-		local cs = Instance.new("UIStroke"); cs.Thickness = 1; cs.Color = Color3.fromRGB(36, 36, 42); cs.Parent = chip
-		chip.Activated:Connect(function()
-			S.manualEv[id] = not S.manualEv[id]
-			computeMatchingGhosts()
-		end)
-		evChips[id] = { btn = chip, stroke = cs }
-	end
-
-	local verdictLbl = Instance.new("TextLabel")
-	verdictLbl.Size = UDim2.new(1, -98, 0, 16)
-	verdictLbl.Position = UDim2.fromOffset(9, 29)
-	verdictLbl.BackgroundTransparency = 1
-	verdictLbl.Font = Enum.Font.GothamMedium
-	verdictLbl.TextSize = 11
-	verdictLbl.TextXAlignment = Enum.TextXAlignment.Left
-	verdictLbl.TextTruncate = Enum.TextTruncate.AtEnd
-	verdictLbl.TextColor3 = Color3.fromRGB(225, 225, 234)
-	verdictLbl.Text = "Scanning..."
-	verdictLbl.Parent = rightWrap
-
-	local vitalsLbl = Instance.new("TextLabel")
-	vitalsLbl.Size = UDim2.fromOffset(80, 16)
-	vitalsLbl.Position = UDim2.new(1, -88, 0, 29)
-	vitalsLbl.BackgroundTransparency = 1
-	vitalsLbl.Font = Enum.Font.Code
-	vitalsLbl.TextSize = 10
-	vitalsLbl.TextXAlignment = Enum.TextXAlignment.Right
-	vitalsLbl.TextColor3 = Color3.fromRGB(130, 130, 142)
-	vitalsLbl.Text = "E100 S100"
-	vitalsLbl.Parent = rightWrap
-
-	miniBtn.Activated:Connect(function()
-		S.hudCollapsed = not S.hudCollapsed
-		rightWrap.Visible = not S.hudCollapsed
-		sep.Visible = not S.hudCollapsed
-		root.Size = UDim2.fromOffset(S.hudCollapsed and leftW or (leftW + rightW), hudH)
-		miniBtn.Text = S.hudCollapsed and "+" or "-"
-	end)
-
-	local dragging, dragStart, startPos = false, nil, nil
-	root.InputBegan:Connect(function(inp)
-		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-			dragging, dragStart, startPos = true, inp.Position, root.Position
-		end
-	end)
-	conn(UserInputService.InputChanged:Connect(function(inp)
-		if not dragging or not dragStart or not startPos then return end
-		if inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch then
-			local d = inp.Position - dragStart
-			root.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-		end
-	end))
-	conn(UserInputService.InputEnded:Connect(function(inp)
-		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then dragging = false end
-	end))
-
-	return {
-		card = root,
-		bar = bar,
-		stateLbl = stateLbl,
-		roomLbl = roomLbl,
-		distLbl = distLbl,
-		tempLbl = tempLbl,
-		fuseDot = fuseDot,
-		proxFill = proxFill,
-		chips = evChips,
-		verdictLbl = verdictLbl,
-		vitalsLbl = vitalsLbl,
-	}
+local function buildTacticalHud(ui)
+    local touch = UserInputService.TouchEnabled
+    local right = Enum.TextXAlignment.Right
+    local hud = ui:create_hud({ name = "DemonologyHUD", dock = "top", width = 252, height = 66, detail_width = 332, detail_height = touch and 132 or 66 })
+    local head, detail = hud.head, hud.detail
+    ui:inline_icon(head, "crosshair", 18).Position = UDim2.fromOffset(11, 19)
+    hud.state = hud:label(head, "Waiting", 35, 9, 78, 15, nil, true)
+    hud.distance = hud:label(head, "--", 113, 9, 43, 14, right, true)
+    hud.temp = hud:label(head, "--", 158, 9, 50, 13, right)
+    hud.room = hud:label(head, "Waiting for site...", 12, 31, 135, 13)
+    hud.fuse = hud:label(head, "Fuse --", 150, 31, 58, 13, right)
+    hud.proximity = hud:meter(head, 12, 54, 228)
+    local y = touch and 106 or 37
+    hud.verdict = hud:label(detail, "Scanning...", 12, y, 148, 13, nil, true)
+    hud.vitals = hud:label(detail, "", 160, y, 160, 12, right)
+    hud.chips, hud.checks = {}, {}
+    local cols = touch and 4 or 8
+    local step = 312 / cols
+    for id, name in ipairs(evShort) do
+        local chip = Instance.new("TextButton")
+        chip.Name, chip.Text, chip.Parent = "Evidence" .. id, name, detail
+        ui:style_inline(chip)
+        chip.TextSize = touch and 13 or 11
+        chip.Size = UDim2.fromOffset(step - 4, touch and 44 or 24)
+        chip.Position = UDim2.fromOffset(12 + (id-1)%cols*step, 9 + math.floor((id-1)/cols)*48)
+        chip.Activated:Connect(function()
+            local check = hud.checks[id]
+            if check then check:set_value(not S.manualEv[id]) end
+        end)
+        hud.chips[id] = chip
+    end
+    hud:set_visible(S.cfg.hudOn)
+    return hud
 end
 
 local function espEnsureGui()
@@ -735,7 +553,6 @@ local function espEnsureGui()
         sg.DisplayOrder = 55
         sg.Parent = pg
         S.espGui = sg
-        S.hud = buildTacticalHud(sg)
     end
     if not (S.espHlFolder and S.espHlFolder.Parent == workspace) then
         if S.espHlFolder then pcall(function() S.espHlFolder:Destroy() end) end
@@ -803,6 +620,7 @@ end
 
 local function stepEspAndHud()
     local cfg = S.cfg
+    if S.hud then S.hud:set_visible(cfg.hudOn) end
     local any = cfg.espGhost or cfg.espRoom or cfg.espEvidence or cfg.espFuse
         or cfg.espCursed or cfg.espItems or cfg.espCoins or cfg.espPlayers or cfg.hudOn
     if not any then
@@ -942,73 +760,25 @@ local function stepEspAndHud()
         if not keep[k] or not k.Parent then espDropEntry(k) end
     end
 
-	local H = S.hud
-	if H and H.card then
-		if cfg.hudOn then
-			local barCol, txtCol, stateTxt = Color3.fromRGB(42, 42, 48), Color3.fromRGB(210, 210, 220), "Safe"
-			if gVis then barCol, txtCol, stateTxt = colHunt, colHunt, "Hunting"
-			elseif gDist < 22 then barCol, txtCol, stateTxt = colWarn, colWarn, "Nearby" end
-			H.bar.BackgroundColor3 = barCol
-			H.stateLbl.Text = stateTxt
-			H.stateLbl.TextColor3 = txtCol
-
-			H.roomLbl.Text = g and ((curRoom ~= "-" and curRoom ~= favRoom) and (favRoom .. " -> " .. curRoom) or favRoom) or "Waiting for site..."
-			H.distLbl.Text = gDist < 9000 and (tostring(math.floor(gDist + 0.5)) .. "m") or "--"
-			H.distLbl.TextColor3 = gDist < 22 and txtCol or Color3.fromRGB(220, 220, 228)
-
-			local prox = gDist < 9000 and math.clamp(1 - (gDist / 45), 0.05, 1) or 0.05
-			H.proxFill.Size = UDim2.new(prox, 0, 1, 0)
-			H.proxFill.BackgroundColor3 = gDist < 22 and barCol or Color3.fromRGB(56, 56, 64)
-
-			if S.lowestTemp < 90 then
-				H.tempLbl.Text = string.format("%.1f°C", S.lowestTemp)
-				H.tempLbl.TextColor3 = S.lowestTemp < 0 and Color3.fromRGB(165, 215, 245) or Color3.fromRGB(165, 165, 176)
-			else
-				H.tempLbl.Text = "--"
-				H.tempLbl.TextColor3 = Color3.fromRGB(115, 115, 126)
-			end
-			H.fuseDot.BackgroundColor3 = fbOn and colSafe or colHunt
-
-			local energy = math.floor(tonumber(LP:GetAttribute("Energy")) or 0)
-			local stam = math.floor(tonumber(LP:GetAttribute("Stamina")) or 0)
-			H.vitalsLbl.Text = string.format("E%d  S%d", energy, stam)
-
-			for id = 1, 8 do
-				local ch = H.chips[id]
-				if S.autoEv[id] == true then
-					ch.btn.BackgroundColor3 = Color3.fromRGB(36, 32, 46)
-					ch.btn.TextColor3 = Color3.fromRGB(240, 240, 248)
-					ch.stroke.Color = Color3.fromRGB(168, 85, 247)
-				elseif S.manualEv[id] == true then
-					ch.btn.BackgroundColor3 = Color3.fromRGB(36, 32, 24)
-					ch.btn.TextColor3 = Color3.fromRGB(235, 205, 135)
-					ch.stroke.Color = Color3.fromRGB(175, 140, 72)
-				else
-					ch.btn.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
-					ch.btn.TextColor3 = Color3.fromRGB(115, 115, 126)
-					ch.stroke.Color = Color3.fromRGB(36, 36, 42)
-				end
-			end
-
-			local matches = S.lastMatches
-			if #matches == 1 then
-				H.verdictLbl.Text = "Match: " .. matches[1]
-				H.verdictLbl.TextColor3 = Color3.fromRGB(240, 212, 132)
-			elseif #matches > 1 and #matches <= 4 then
-				H.verdictLbl.Text = table.concat(matches, " · ")
-				H.verdictLbl.TextColor3 = Color3.fromRGB(228, 228, 236)
-			elseif #matches > 4 then
-				H.verdictLbl.Text = string.format("%d ghosts possible", #matches)
-				H.verdictLbl.TextColor3 = Color3.fromRGB(165, 165, 176)
-			else
-				H.verdictLbl.Text = "No matching ghost"
-				H.verdictLbl.TextColor3 = colHunt
-			end
-			H.card.Visible = true
-		else
-			H.card.Visible = false
-		end
+    local hud = S.hud
+    if not hud or not cfg.hudOn then return end
+    local near = gDist < 22
+    hud:status(hud.state, gVis and "Hunting" or near and "Nearby" or "Safe", gVis and "error" or near and "warning" or "success")
+    hud.room.Text = g and ((curRoom ~= "-" and curRoom ~= favRoom) and (favRoom .. " · " .. curRoom) or favRoom) or "Waiting for site..."
+    hud.distance.Text = gDist < 9000 and string.format("%.0f m", gDist) or "--"
+    hud.proximity(1 - gDist / 45)
+    hud.temp.Text = S.lowestTemp < 90 and string.format("%.1f°C", S.lowestTemp) or "--"
+    hud:status(hud.fuse, not fb and "Fuse --" or fbOn and "Fuse on" or "Fuse off", fb and (fbOn and "success" or "error"))
+    hud.vitals.Text = string.format("Energy %d  ·  Stamina %d", tonumber(LP:GetAttribute("Energy")) or 0, tonumber(LP:GetAttribute("Stamina")) or 0)
+    for id, chip in ipairs(hud.chips) do
+        local auto = S.autoEv[id] == true
+        S.window:select_inline(chip, auto or S.manualEv[id] == true)
+        chip.TextTransparency = not auto and S.manualEv[id] and 0.3 or 0
     end
+    local matches = S.lastMatches
+    local verdict = #matches == 0 and "No matching ghost" or #matches == 1 and ("Match: " .. matches[1])
+        or #matches <= 4 and table.concat(matches, " · ") or string.format("%d ghosts possible", #matches)
+    hud:status(hud.verdict, verdict, #matches == 0 and "error" or #matches == 1 and "warning" or nil)
 end
 
 -- ── Visuals, Comfort & Movement ───────────────────────────────────────────────
@@ -1165,7 +935,7 @@ end
 
 -- UI bootstrap (NSMW standalone GUI)
 local guiLib = G.NSMW_GUI
-if type(guiLib) ~= "table" then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 then
     local okU, body = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau") end)
     if okU and type(body) == "string" then
         local fn = loadstring(body, "=nsmw-gui")
@@ -1190,7 +960,7 @@ end
 local ui = nil
 local lblIntel1, lblIntel2, lblEvAuto, lblEvMatches, lblLog, lblWikiLive
 
-if type(guiLib) == "table" then
+if type(guiLib) == "table" and guiLib.version == 2 then
     G.NSMW_GUI = guiLib
     ui = guiLib.new({
         title = "NSMW  ·  Demonology",
@@ -1198,6 +968,7 @@ if type(guiLib) == "table" then
         on_unload = function() if S.unload then S.unload() end end,
     })
     S.window = ui
+    S.hud = buildTacticalHud(ui)
 
     local function toast(msg) if msg and msg ~= "" then ui:notify({ title = "Demonology", text = tostring(msg), duration = 2.2 }) end end
     local function toggle(group, key, title, cb, desc)
@@ -1236,9 +1007,12 @@ if type(guiLib) == "table" then
         local gEv = intelTab:create_group("Evidence (" .. tostring(#S.ghostDb) .. " ghosts)", "right")
         lblEvAuto = gEv:create_label(nil, { title = "Auto-detected", text = "none yet" })
         lblEvMatches = gEv:create_label(nil, { title = "Possible Ghosts", text = "all" })
-        local evChks = {}
+        local evChks = S.hud.checks
         for id = 1, 8 do
-            evChks[id] = gEv:create_toggle({ bind_id = "evidence:" .. id, title = S.evNameById[id] or ("Evidence " .. tostring(id)), default = false, callback = function(v) S.manualEv[id] = v and true or nil end })
+            evChks[id] = gEv:create_toggle({ bind_id = "evidence:" .. id, title = S.evNameById[id] or ("Evidence " .. tostring(id)), default = false, callback = function(v)
+                S.manualEv[id] = v and true or nil
+                computeMatchingGhosts()
+            end })
         end
         gEv:create_button(nil, { title = "Reset Evidence", button_text = "Reset", callback = function()
             S.manualEv, S.autoEv = {}, {}
@@ -1274,7 +1048,7 @@ if type(guiLib) == "table" then
     -- ESP & HUD tab
     do
         local gHud = espTab:create_group("Top Ghost Detector HUD", "left")
-        toggle(gHud, "hudOn", "Show Top Detector HUD", function(v) S.cfg.hudOn = v end, "Status, room, speed, evidence")
+        toggle(gHud, "hudOn", "Show Top Detector HUD", function(v) S.cfg.hudOn = v end, "Status, distance, room, temperature and evidence")
 
         local gEsp = espTab:create_group("ESP Overlays", "right")
         toggle(gEsp, "espGhost", "Ghost ESP", function(v) S.cfg.espGhost = v end, "Model, room, distance, highlight")
@@ -1435,6 +1209,7 @@ end)
 S.unload = function()
     if S.dead then return end
     S.dead = true
+    S.hud = nil
     pcall(espClearAll)
     pcall(function() S.cfg.infStamina, S.cfg.speedOn = false, false; applyMovement() end)
     pcall(function() S.cfg.fullbright, S.cfg.noFog, S.cfg.noBlur = false, false, false; applyLighting() end)

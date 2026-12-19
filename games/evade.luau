@@ -3,6 +3,7 @@ local Players          = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Lighting         = game:GetService("Lighting")
+local CollectionService = game:GetService("CollectionService")
 
 local LP = Players.LocalPlayer
 if not LP then
@@ -105,11 +106,6 @@ local CameraService    = (function()
     return cm and need(cm) or nil
 end)()
 
-S.search      = ""
-S.ownedOnly   = false
-S.page        = 1
-S.pageSize    = 48
-S.assignSlot  = 0
 S.autoIdle    = false
 S.autoEvery   = 25
 S.autoFixRag  = true
@@ -144,6 +140,31 @@ S.unlockBuf   = nil
 S.unlockCount = 0
 S.unlockRegCount = 0
 
+S.eventAutoCollect = false
+S.eventCollectBoosts = false
+S.autoSelfRevive = false
+S.autoSpawnRespawn = false
+S.autoWatchAd = false
+S.eventMod = nil
+S.eventShops = nil
+S.eventUnsubs = {}
+S.eventSubscribed = false
+S.eventBusy = nil
+S.eventBuyToken = nil
+S.eventDirty = false
+S.eventTarget = nil
+S.eventTargetLabel = nil
+S.eventTargetDist = nil
+S.eventTargetKind = nil
+S.eventTargetLastTp = 0
+S.eventTargetAttempts = 0
+S.eventSkip = {}
+S.eventElfTouched = setmetatable({}, { __mode = "k" })
+S.eventAutoStatus = "-"
+S.eventAutoChk = nil
+S.eventBoostChk = nil
+S.eventRefresh = nil
+
 S.equipBase   = nil
 S.equipTouched = false
 S.equipWant   = {}
@@ -151,10 +172,6 @@ S.equipOrig   = {}
 S.cosSetSlot  = true
 S.cosWant     = {}
 
-S.cosPage     = 1
-S.cosPageSize = 48
-S.cosSearch   = ""
-S.cosOwnedOnly = false
 S.tagText     = ""
 S.rowTag      = nil
 S.nameLast    = ""
@@ -168,9 +185,6 @@ S.cosLast     = "-"
 S.cosError    = ""
 S.cosPendingRender = true
 
-S.carryPage       = 1
-S.carryPageSize   = 48
-S.carrySearch     = ""
 S.carryPendingRender = true
 S.carryList       = nil
 S.carryById       = nil
@@ -601,6 +615,12 @@ local function writeSlot(slotKey, id)
         else
             S.equipWant[slotKey] = id
         end
+        if slotKey == "UnusualSlot" then
+            S.unusualId = id or false
+            if orig == S.unusualId then S.unusualId = nil end
+            S.equipWant[slotKey] = S.unusualId
+            task.defer(S.syncUnusual)
+        end
         if EmoteService and slotKey:find("EmoteSlot_", 1, true) == 1 and emoteRegSync then
             emoteRegSync()
         end
@@ -617,7 +637,8 @@ end
 local function equipWatch()
     if next(S.equipWant) == nil then return end
     for key, id in pairs(S.equipWant) do
-        if slotValue(key) ~= id then writeSlotRaw(key, id) end
+        local want = id or nil
+        if slotValue(key) ~= want then writeSlotRaw(key, want) end
     end
 end
 
@@ -650,6 +671,8 @@ local function equipRestore()
     S.equipTouched = false
     S.equipWant = {}
     S.equipOrig = {}
+    S.unusualId = nil
+    S.syncUnusual()
     if emoteRegSync then pcall(emoteRegSync) end
     return true, "slots restored to the server copy"
 end
@@ -901,6 +924,10 @@ local function installEquipIntercept()
                     end
                 elseif self == EquipRemote then
                     local key, id = ...
+                    if key == "UnusualSlot" and id and realOwned(id) then
+                        S.equipWant[key], S.equipOrig[key], S.unusualId = nil, nil, nil
+                        task.defer(S.syncUnusual)
+                    end
                     if S.unlockOn and type(key) == "string" and slotNum(key) then
                         if id ~= nil and not realOwned(id) then
                             local n = tonumber(id)
@@ -921,7 +948,7 @@ local function installEquipIntercept()
                     local kind, id = ...
                     if kind == "Emote" and type(id) == "number" then
                         if id == 0 then
-                            if S.current or S.currentAuraCleanup then pcall(stopEmote) end
+                            if S.current or S.emoteOwner or S.currentAuraCleanup then pcall(stopEmote) end
                         elseif not realOwned(id) then
                             say("emote " .. tostring(id) .. " (local)")
                             task.spawn(playEmote, id, true)
@@ -945,8 +972,6 @@ local function installEquipIntercept()
         say("equip intercept unavailable: " .. tostring(err), "warn")
     end
 end
-
-installEquipIntercept()
 
 local cosKinds = {
     { key = "Cosmetics",   label = "Cosmetics"   },
@@ -1012,28 +1037,6 @@ local function cosPrune()
     end
 end
 
-local function cosWornCount()
-    cosPrune()
-    local n = 0
-    for _ in pairs(S.cosWorn) do n = n + 1 end
-    return n
-end
-
-local function cosWornNames()
-    cosPrune()
-    local out = {}
-    local byId = S.cosById or {}
-    local all = itemTable()
-    for _, id in ipairs(S.cosWornOrder) do
-        local entry = byId[id]
-        local fall = all and all[id]
-        out[#out + 1] = (type(entry) == "table" and entry.name)
-            or (type(fall) == "table" and fall.Name)
-            or tostring(id)
-    end
-    return out
-end
-
 local function cosRemove(id)
     S.cosWant[id] = nil
     local list = S.cosWorn[id]
@@ -1057,6 +1060,11 @@ local function cosRemove(id)
 end
 
 local function cosClearAll()
+    if S.unusualId ~= nil then
+        if S.equipOrig.UnusualSlot ~= nil then restoreSlot("UnusualSlot") end
+        S.unusualId = nil
+        S.syncUnusual()
+    end
     local n = 0
     local ids = {}
     for _, id in ipairs(S.cosWornOrder) do ids[#ids + 1] = id end
@@ -1107,10 +1115,10 @@ local function cosRig()
     return nil
 end
 
-local function cosApply(id)
-    local rig = cosRig()
+local function cosApply(id, target)
+    local rig = target or cosRig()
     if not rig then return nil, "no rig (join a round first)" end
-    if cosKindOf(id) == "Nametags" then return cosTagApply(rig, id) end
+    if not target and cosKindOf(id) == "Nametags" then return cosTagApply(rig, id) end
 
     local before = {}
     for _, d in ipairs(rig:GetDescendants()) do before[d] = true end
@@ -1359,12 +1367,99 @@ function rowTagPatch()
     if playerName and playerName.Visible then playerName.Visible = false end
 end
 
+do
+    local active, hidden = nil, {}
+    local requestedId, requestedRig
+
+    local function originalEffects(rig, id)
+        local entry = id and Registry.TryGetById(id)
+        local hum = rig:FindFirstChildOfClass("Humanoid")
+        if not entry or not hum then return end
+        local key = hum.RigType == Enum.HumanoidRigType.R6 and "CharacterClassic" or "Character"
+        local source = ItemContent.Peek(entry.Module, key)
+        if not source then return end
+        -- Match limb, attachment path and texture so unrelated cosmetics stay visible.
+        local function hide(src, parent)
+            for _, obj in ipairs(parent:GetChildren()) do
+                if obj.Name ~= src.Name then continue end
+                if obj:IsA("ParticleEmitter") or obj:IsA("Beam") or obj:IsA("Trail") then
+                    if obj.ClassName == src.ClassName and obj.Texture == src.Texture and obj.Enabled then
+                        hidden[obj] = true
+                        obj.Enabled = false
+                    end
+                else
+                    for _, child in ipairs(src:GetChildren()) do hide(child, obj) end
+                end
+            end
+        end
+        for _, limb in ipairs(source:GetChildren()) do hide(limb, rig) end
+    end
+
+    function S.syncUnusual()
+        local id = S.unusualId
+        local rig = id ~= nil and rigModel() or nil
+        if active and active.rig == rig and active.id == id then
+            if not id then return end
+            local parts = S.cosWorn[id]
+            if parts and parts[1]:IsDescendantOf(rig) then return end
+        end
+        if active and active.id then cosRemove(active.id) end
+        active = nil
+        for fx in pairs(hidden) do
+            if fx.Parent then fx.Enabled = true end
+        end
+        table.clear(hidden)
+        if not rig or not rig:FindFirstChildOfClass("Humanoid") then return end
+        local original = S.equipOrig.UnusualSlot
+        if original == nil then original = slotValue("UnusualSlot") end
+        originalEffects(rig, original)
+        active = {rig = rig, id = id}
+        if not id then return end
+        local created, err = cosApply(id, rig)
+        if not created then
+            local entry = Registry.TryGetById(id)
+            if entry and (requestedId ~= id or requestedRig ~= rig) then
+                requestedId, requestedRig = id, rig
+                ItemContent.Request(entry.Module, rig:FindFirstChildOfClass("Humanoid").RigType)
+            end
+            S.cosError = tostring(err)
+            return
+        end
+        S.cosWorn[id] = created
+        requestedId, requestedRig = nil, nil
+        table.insert(S.cosWornOrder, id)
+        S.cosError = ""
+    end
+end
+
+installEquipIntercept()
+
 local function cosToggle(id)
     id = tonumber(id)
     if not id then return false, "bad id" end
     if not AddCosmetics then return false, "AddCosmetics module missing" end
 
     local slotKey = cosSlot[cosKindOf(id)]
+    if slotKey == "CosmeticSlot_1" and Registry then
+        local entry = Registry.TryGetById(id)
+        local info = entry and need(entry.Module)
+        if info and info.EquipInfo and info.EquipInfo.SlotType == "Unusual" then slotKey = "UnusualSlot" end
+    end
+    if slotKey == "UnusualSlot" then
+        local remove = S.unusualId == id
+        if remove and S.equipOrig[slotKey] ~= nil then
+            restoreSlot(slotKey)
+        elseif not remove and S.cosSetSlot then
+            local ok, err = writeSlot(slotKey, id)
+            if not ok then return false, err end
+        elseif remove then
+            S.unusualId = nil
+        else
+            S.unusualId = id
+        end
+        S.syncUnusual()
+        return true, remove and "removed" or "selected"
+    end
 
     if S.cosWorn[id] then
         cosRemove(id)
@@ -1388,6 +1483,7 @@ local function cosToggle(id)
 end
 
 local function cosWatch()
+    S.syncUnusual()
     if next(S.cosWant) == nil then return end
     local rig = cosRig()
     if not rig then return end
@@ -1441,7 +1537,27 @@ S.attachEmoteAura = attachEmoteAura
 
 local pruneStalePose, poseStateWatch, stopCarry, playCarry, setCarrySlot, restoreCarrySlot
 
+function S.syncEmoteSpeed()
+    local owner = S.emoteOwner
+    local stats = owner and owner.Movement and owner.Movement.MoveStats
+    local speed = S.emoteSpeed
+    if S.moveStats and S.moveStats.noEmoteSlow then speed = nil end
+    if S.speedOwner and (stats ~= S.speedOwner or speed == nil) then
+        S.speedOwner:SpeedChange("NSMWEmote", nil)
+        S.speedOwner = nil
+    end
+    if stats and speed ~= nil and (stats ~= S.speedOwner or speed ~= S.appliedSpeed) then
+        stats:SpeedChange("NSMWEmote", speed)
+        S.speedOwner = stats
+    end
+    S.appliedSpeed = speed
+end
+
 function stopEmote()
+    local lc = S.emoteOwner
+    S.emoteOwner, S.emoteSpeed, S.emoteToken = nil, nil, nil
+    local ok, err = pcall(S.syncEmoteSpeed)
+    if not ok then say(err, "warn") end
     if S.emoteUpdConn then
         pcall(function() S.emoteUpdConn:Disconnect() end)
         S.emoteUpdConn = nil
@@ -1452,7 +1568,6 @@ function stopEmote()
     end
     if S.emoteSetNum then
         S.emoteSetNum = false
-        local lc = localChar()
         if lc and type(lc.DataRegistry) == "table" then
             pcall(function() lc.DataRegistry:Set("EmoteNum", 0) end)
         end
@@ -1465,6 +1580,7 @@ end
 
 function pruneStalePose()
     local lc = localChar()
+    if S.emoteOwner and (S.emoteOwner ~= lc or (S.currentId ~= 0 and S.current and S.current.Active == false)) then stopEmote() end
     if not lc then return false end
     local did = false
     if S.current and S.current.Character and S.current.Character ~= lc.Model then
@@ -1548,8 +1664,14 @@ function playEmote(id, quiet)
 
     stopEmote()
 
+    local token = {}
+    S.emoteToken, S.emoteOwner = token, lc
     if S.carryCurrent and stopCarry then pcall(stopCarry) end
+    local data = need(item)
+    local speed = type(data) == "table" and data.EmoteInfo and tonumber(data.EmoteInfo.SpeedMult) or nil
     task.wait(0.05)
+    if S.emoteToken ~= token then return false, "cancelled" end
+    if not alive() or localChar() ~= lc then stopEmote(); return false, "character changed" end
 
     local selNum = pickSelectionNum(item)
     if selNum and type(lc.DataRegistry) == "table" then
@@ -1561,14 +1683,24 @@ function playEmote(id, quiet)
     local okCall, handle = pcall(function()
         return EmoteService:SetEmote(lc.Model, item, false, lc, nil, rig)
     end)
-    if not okCall then
+    if S.emoteToken ~= token then
+        if okCall and handle then pcall(function() handle:Deactivate() end) end
+        return false, "cancelled"
+    end
+    if not okCall or type(handle) ~= "table" then
+        stopEmote()
         S.lastError = tostring(handle)
         return false, "SetEmote failed: " .. tostring(handle)
     end
 
+    S.current = handle
+    S.emoteSpeed = speed
+    local okSpeed, speedErr = pcall(S.syncEmoteSpeed)
+    if not okSpeed then stopEmote(); return false, tostring(speedErr) end
     local appeared = false
     for _ = 1, 30 do
         task.wait(0.1)
+        if S.emoteToken ~= token then return false, "cancelled" end
         if handle and type(handle.Animations) == "table" and next(handle.Animations) ~= nil then
             appeared = true
             break
@@ -1583,19 +1715,18 @@ function playEmote(id, quiet)
     end
 
     if not appeared then
-        pcall(function() if handle then handle:Deactivate() end end)
-        if S.emoteSetNum then
-            S.emoteSetNum = false
-            pcall(function() lc.DataRegistry:Set("EmoteNum", 0) end)
-        end
+        stopEmote()
         S.lastError = "no animation track appeared"
         return false, "no animation track appeared"
     end
 
-    S.current = handle
     S.currentId = id
     local entry = S.emoteById and S.emoteById[id]
     S.currentName = entry and entry.name or tostring(id)
+    if speed then
+        local mode = speed == 0 and "Stationary" or speed < 1 and "Slow" or "Mobile"
+        S.currentName ..= string.format(" · %s (%g%%)", mode, speed * 100)
+    end
     S.lastPlay = S.currentName
     S.playCount = S.playCount + 1
     S.lastError = ""
@@ -1606,7 +1737,7 @@ function playEmote(id, quiet)
     if type(handle.Update) == "function" then
         local RSvc = game:GetService("RunService")
         S.emoteUpdConn = RSvc.Heartbeat:Connect(function(dt)
-            if S.dead or S.current ~= handle or not handle.Active then
+            if S.dead or S.current ~= handle or handle.Active == false then
                 if S.emoteUpdConn then
                     pcall(function() S.emoteUpdConn:Disconnect() end)
                     S.emoteUpdConn = nil
@@ -1790,14 +1921,14 @@ function restoreCarrySlot()
 end
 
 local guiLib = G.NSMW_GUI
-if type(guiLib) ~= "table" then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 then
 	local ok, body = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau") end)
 	if ok and type(body) == "string" then
 		local chunk = loadstring(body)
 		if chunk then local ok2, lib = pcall(chunk); if ok2 and type(lib) == "table" then guiLib = lib end end
 	end
 end
-if type(guiLib) ~= "table" then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 then
 	say("ui/lib.luau unavailable (load through loader.luau)", "error")
 	return nil
 end
@@ -1825,17 +1956,17 @@ local gui = guiLib.new({
 S.window = gui
 
 local T = {}
-local UI = {}
 local filtered = nil
 
 local function buildUI()
-T.Emotes   = gui:create_tab("Emotes", "file:songs", "COSMETICS")
+T.Emotes   = gui:create_tab("Emotes", "file:emotes", "COSMETICS")
 T.Carry    = gui:create_tab("Carry", "file:player", "COSMETICS")
 T.Cos      = gui:create_tab("Cosmetics", "file:cosmetics", "COSMETICS")
 T.Inv      = gui:create_tab("Inventory", "file:bag", "COSMETICS")
 T.Vis      = gui:create_tab("Visuals", "file:visual", "GAMEPLAY")
 T.Auto     = gui:create_tab("Automation", "file:bolt", "GAMEPLAY")
 T.Move     = gui:create_tab("Movement", "file:flame", "GAMEPLAY")
+T.Event    = gui:create_tab("Event", "file:star", "GAMEPLAY")
 
 local function section(tab, title)
 	return tab:create_group(title)
@@ -1880,10 +2011,6 @@ local function textLabel(parent, initial, title)
 	lbl.LayoutOrder = nextOrd(host)
 	lbl.Parent = host
 	return lbl, function(t) pcall(function() lbl.Text = tostring(t) end) end
-end
-
-local function textLabelIn(frame, _, initial)
-	return textLabel(frame, initial)
 end
 
 local function btnIn(frame, _, cfg)
@@ -1937,6 +2064,7 @@ local function chk(parent, cfg)
 	local w
 	w = g:create_toggle({
 		title = tostring(cfg.Label or "Toggle"),
+		description = cfg.Description,
 		default = cfg.Value == true,
 		callback = function(v)
 			if S.muting then return end
@@ -1973,313 +2101,526 @@ local function setTicked(proxy, v)
 	S.muting = prev
 end
 
-local function hbox(parent, height, gap, ord)
+local function hbox(parent, height, gap, navigation)
 	local box = rawContainer(parent)
 	local f = Instance.new("Frame")
 	f.Name = "HBox"
 	f.BackgroundTransparency = 1
-	f.Size = UDim2.new(1, 0, 0, height or 28)
-	f.AutomaticSize = Enum.AutomaticSize.Y
-	f.LayoutOrder = ord or parent._nextOrder()
+	height = math.max(height or 0, UserInputService.TouchEnabled and 44 or 34)
+	gap = gap or 6
+	f.Size = UDim2.new(1, 0, 0, height)
+	f.LayoutOrder = parent._nextOrder()
 	inlineGroups[f] = parent
 	f.Parent = box
-	local l = Instance.new("UIListLayout")
-	l.FillDirection = Enum.FillDirection.Horizontal
+	local l = Instance.new("UIGridLayout")
 	l.SortOrder = Enum.SortOrder.LayoutOrder
-	l.VerticalAlignment = Enum.VerticalAlignment.Center
-	l.Padding = UDim.new(0, gap or 6)
-	pcall(function() l.Wraps = true end)
+	l.CellPadding = UDim2.fromOffset(gap, gap)
 	l.Parent = f
+	local function resize()
+		local n = math.max(1, #f:GetChildren() - 1)
+		local cols = parent:inner_width() >= n * (navigation and 104 or 124) + (n-1)*gap and n or navigation and 2 or 1
+		l.CellSize = UDim2.new(1/cols, -math.ceil((cols-1)*gap/cols), 0, height)
+		f.Size = UDim2.new(1, 0, 0, (height+gap)*math.ceil(n/cols)-gap)
+	end
+	f.ChildAdded:Connect(resize)
+	f:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
+	resize()
 	return f
 end
 
-local function order(inst, n)
-	if inst then pcall(function() inst.LayoutOrder = n end) end
-	return inst
+local function dashboard(tab, title, names)
+    tab:set_single_column(true)
+    local top = tab:create_group({title = title, icon = "layers"})
+    local row = hbox(top, nil, nil, true)
+    top._row(10).LayoutOrder = 999
+    row.LayoutOrder = 1000
+    local buttons, pages = {}, {}
+    local current = names[1]
+    local function selectPage(name)
+        gui:close_all_dropdowns()
+        current = name
+        for key, button in pairs(buttons) do gui:select_inline(button, key == name) end
+        for group, key in pairs(pages) do group.card.Visible = key == name end
+        if S.refreshSoon then S.refreshSoon() end
+    end
+    for i, name in ipairs(names) do
+        buttons[name] = btnIn(row, tab, {Text = name, LayoutOrder = i, Callback = function() selectPage(name) end})
+        gui:select_inline(buttons[name], name == current)
+    end
+    local function page(name, heading, fold)
+        assert(buttons[name], name)
+        local group = tab:create_group({title = heading or name, fold_below = fold})
+        pages[group] = name
+        group.card.Visible = current == name
+        group.reveal = function() selectPage(name) end
+        return group
+    end
+    return top, page
 end
 
-local _, setStatus = textLabel(T.Emotes, "waiting for a round", "Round")
-local _, setStatus2 = textLabel(T.Emotes, "-", "Playback")
-local _, setHint = textLabel(T.Emotes, "Select a slot, then click an emote below", "Emote list")
+local function metrics(group, titles)
+    local row = group._row(50)
+    row.LayoutOrder = -10
+    local values = {}
+    for i, title in ipairs(titles) do
+        for line = 1, 2 do
+            local label = Instance.new("TextLabel")
+            label.BackgroundTransparency = 1
+            label.Size = UDim2.new(1/#titles,-4,0,21)
+            label.Position = UDim2.new((i-1)/#titles,2,0,(line-1)*21)
+            label.TextTruncate = Enum.TextTruncate.AtEnd
+            label.Text = line == 1 and title or "—"
+            gui:style_inline(label, line == 2)
+            label.Parent = row
+            if line == 2 then values[i] = label end
+        end
+    end
+    return function(...)
+        for i, label in ipairs(values) do
+            local value = tostring(select(i, ...) or "—")
+            if label.Text ~= value then label.Text = value end
+        end
+    end
+end
 
-local slotBox = section(T.Emotes, "Loadout slots  (click a slot, then an emote)")
-UI.slotBtns = {}
-local slotRows = { hbox(slotBox, 26, 6), hbox(slotBox, 26, 6) }
-for i = 1, 6 do
-    local row = slotRows[i <= 3 and 1 or 2]
-    local b = btnIn(row, T.Emotes, {
-        Title = "Loadout slot " .. i,
-        Text = tostring(i),
-        Size = UDim2.new(1/3, -4, 0, 26),
-        LayoutOrder = i,
-        Callback = function()
-            if S.assignSlot == i then
-                S.assignSlot = 0
-            else
-                S.assignSlot = i
+local function progressBar(group, title)
+    local row = group._row(title and 37 or 22)
+    local percent
+    if title then
+        local label = Instance.new("TextLabel")
+        label.BackgroundTransparency = 1
+        label.Size = UDim2.new(1,-68,0,18)
+        label.Text, label.TextXAlignment = title, Enum.TextXAlignment.Left
+        gui:style_inline(label)
+        label.Parent = row
+        percent = label:Clone()
+        percent.Size = UDim2.fromOffset(68,18)
+        percent.Position = UDim2.new(1,-68,0,0)
+        percent.TextXAlignment = Enum.TextXAlignment.Right
+        gui:style_inline(percent, true)
+        percent.Parent = row
+    end
+    local track = Instance.new("Frame")
+    track.Position = UDim2.fromOffset(0,title and 24 or 6)
+    track.Size = UDim2.new(1,0,0,6)
+    track.BackgroundTransparency, track.BorderSizePixel, track.ZIndex = 0.8, 0, 4
+    track.Parent = row
+    local fill = Instance.new("TextLabel")
+    fill.Text, fill.BorderSizePixel, fill.ZIndex = "", 0, 5
+    fill.Parent = track
+    Instance.new("UICorner", track).CornerRadius = UDim.new(0,3)
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(0,3)
+    gui:select_inline(fill, true)
+    return function(ratio)
+        row.Visible = ratio ~= nil
+        local value = math.clamp(ratio or 0, 0, 1)
+        fill.Size = UDim2.fromScale(value, 1)
+        if percent then percent.Text = string.format("%.2f%%", value*100) end
+    end
+end
+
+local saved = {favorites = {}, outfits = {}}
+local saveCollection
+do
+    local http = game:GetService("HttpService")
+    local path = "nsmw_evade_collection_" .. LP.UserId .. ".json"
+    local readable = type(isfile) == "function" and type(readfile) == "function"
+    local ok = readable and pcall(function()
+        if not isfile(path) then return end
+        local data = http:JSONDecode(readfile(path))
+        assert(type(data.favorites) == "table" and type(data.outfits) == "table")
+        for _, outfit in pairs(data.outfits) do
+            assert(type(outfit) == "table" and type(outfit.ids) == "table" and type(outfit.tag) == "string")
+            for _, id in ipairs(outfit.ids) do assert(type(id) == "number") end
+        end
+        saved = data
+    end)
+    function saveCollection()
+        if not ok or not pcall(function() writefile(path, http:JSONEncode(saved)) end) then
+            gui:notify({type = "warning", title = "Collection", text = "Session only: could not safely save " .. path})
+        end
+    end
+end
+
+local function toggleFavorite(id)
+    local key = tostring(id)
+    saved.favorites[key] = not saved.favorites[key] or nil
+    saveCollection()
+end
+
+local function buildCollection(tab, kind)
+    local emotes, carry = tab == T.Emotes, tab == T.Carry
+    local cosmetics = tab == T.Cos
+    tab:set_single_column(true)
+    local rackGroup = tab:create_group({title = cosmetics and "Current outfit" or "Loadout", icon = "layers"})
+    local collection = tab:create_group("Collection", "left", "collection")
+    local slots = table.create(6, 0)
+    local assigning, playing, filter, page = nil, nil, "All", 1
+    local slotButtons, filters, cells = {}, {}, {}
+    local h = UserInputService.TouchEnabled and 44 or 34
+    local function widget(parent, class, name, text, accent)
+        local obj = Instance.new(class)
+        obj.Name, obj.Text, obj.Size = name, text, UDim2.fromOffset(0,h)
+        obj.BackgroundTransparency = 1
+        obj.TextTruncate = Enum.TextTruncate.AtEnd
+        gui:style_inline(obj, accent)
+        obj.Parent = parent
+        return obj
+    end
+    local function button(parent, name, title, action)
+        local b = widget(parent, "TextButton", name, title)
+        b.Activated:Connect(action)
+        return b
+    end
+    local function headerNote(group)
+        local note = widget(group._head, "TextLabel", "Hint", "", true)
+        local inset = cosmetics and group == rackGroup and 152 or 120
+        note.Position, note.Size = UDim2.fromOffset(inset,0), UDim2.new(1,-inset-34,1,0)
+        note.TextXAlignment, note.TextSize = Enum.TextXAlignment.Right, 12
+        return note
+    end
+    local slotHint, count = headerNote(rackGroup), headerNote(collection)
+    local rack = rackGroup._row(h)
+    local render
+    if cosmetics then
+        local options, keys = {}, {}
+        for _, k in ipairs(cosKinds) do
+            table.insert(options, k.label)
+            keys[k.label] = k.key
+        end
+        collection:create_dropdown({title = "Category", options = options, default = options[1], callback = function(label)
+            if not keys[label] or keys[label] == S.cosKind then return end
+            S.cosKind, S.cosList, page = keys[label], nil, 1
+            S.cosPendingRender = true
+        end})
+    end
+    local toolbar = collection._row(h+10)
+    local search = widget(toolbar, "TextBox", kind .. "Search", "")
+    search.PlaceholderText, search.ClearTextOnFocus = "Search " .. kind:lower(), false
+    search.TextXAlignment = Enum.TextXAlignment.Left
+    collection:index_inline(search, search.PlaceholderText)
+    local grid = collection._row(0)
+    local footer = collection._row(h)
+    local status = widget(footer, "TextLabel", "Playback", "", true)
+    status.TextXAlignment = Enum.TextXAlignment.Left
+    local pager = widget(footer, "TextLabel", "Page", "")
+    local busy = false
+    local equippedCarry, wornSignature, wornButtons = nil, nil, {}
+    local function equipped(id)
+        if emotes then return table.find(slots, id) end
+        if carry then return equippedCarry == id end
+        return S.cosWorn[id] ~= nil
+    end
+    local function matchesFilter()
+        local list = emotes and ensureIndex() or carry and carryItems() or cosIndex(S.cosKind)
+        local query = search.Text:lower():match("^%s*(.-)%s*$")
+        local matches = {}
+        for _, entry in ipairs(list) do
+            if filter == "Favorites" and not saved.favorites[tostring(entry.id)] then continue end
+            if filter == "Owned" and not realOwned(entry.id) then continue end
+            if filter == "Equipped" and not equipped(entry.id) then continue end
+            if entry.name:lower():find(query, 1, true) then table.insert(matches, entry) end
+        end
+        return matches
+    end
+    if emotes then filtered = matchesFilter end
+    local function choose(id)
+        if busy then return end
+        local slot = assigning
+        busy = true
+        local ran, ok, why
+        if carry then
+            ran, ok, why = pcall(playCarry, id)
+        elseif cosmetics then
+            ran, ok, why = pcall(cosToggle, id)
+        elseif slot then
+            ran, ok, why = pcall(setSlot, slot, id)
+        else
+            ran, ok, why = pcall(playEmote, id)
+        end
+        busy = false
+        if not alive() then return end
+        if not ran or not ok then
+            local reason = tostring(ran and why or ok)
+            say(reason, "warn")
+            gui:notify({ type = "warning", title = kind, text = reason })
+        elseif slot then
+            if assigning == slot then assigning = nil end
+            gui:notify({ type = "success", title = "Loadout", text = tostring(why) })
+        end
+        S.refreshSoon()
+    end
+    local function control(title, action)
+        local b = button(rack, "Control", title, function()
+            if busy then return end
+            busy = true
+            local ran, ok, why = pcall(action)
+            busy = false
+            if not ran or ok == false then
+                gui:notify({type = "warning", title = kind, text = tostring(ran and why or ok)})
             end
-            S.pendingRender = true
             S.refreshSoon()
-        end,
-    })
-    UI.slotBtns[i] = b
-end
-local _, setSlotHint = textLabel(slotBox, "no slot selected - clicking an emote plays it")
+        end)
+        table.insert(slotButtons, b)
+    end
+    local function currentCarry(fn)
+        if S.carryCurrentId == 0 then return false, "Play a carry first" end
+        return fn(S.carryCurrentId)
+    end
+    if emotes then
+        for i = 1, 6 do
+            slotButtons[i] = button(rack, "Slot" .. i, "", function()
+                if assigning == i then assigning = nil else assigning = i end
+                render()
+            end)
+        end
+    elseif carry then
+        control("Carrier pose", function() S.carryMode = "carry" end)
+        control("Carried pose", function() S.carryMode = "carried" end)
+        control("Set slot", function() return currentCarry(setCarrySlot) end)
+        control("Restore slot", restoreCarrySlot)
+        control("Re-apply", function() return currentCarry(playCarry) end)
+        control("Stop", stopCarry)
+    else
+        control("Clear all", cosClearAll)
+        control("Re-apply", function()
+            local ids = table.clone(S.cosWornOrder)
+            cosClearAll()
+            local failed = 0
+            for _, id in ipairs(ids) do
+                if not cosToggle(id) then failed += 1 end
+                task.wait(0.05)
+            end
+            if failed > 0 then return false, failed .. " items could not be applied" end
+        end)
+    end
+    for i, title in ipairs({ "All", "Owned", "Favorites", "Equipped" }) do
+        filters[i] = button(toolbar, title, title, function()
+            filter, page = title, 1
+            render()
+        end)
+    end
+    for i = 1, 8 do
+        local cell = {}
+        local b = button(grid, kind .. i, "", function() if cell.id then choose(cell.id) end end)
+        cell.button = b
+        cell.star = button(grid, "Favorite" .. i, "☆", function()
+            if cell.id then toggleFavorite(cell.id); render() end
+        end)
+        cell.title = widget(b, "TextLabel", "ItemName", "")
+        cell.title.TextXAlignment, cell.title.TextSize = Enum.TextXAlignment.Left, 14
+        cell.badge = widget(b, "TextLabel", "Badge", "", true)
+        cell.badge.Position, cell.badge.Size = UDim2.new(1,-70,0,0), UDim2.new(0,64,1,0)
+        cell.badge.TextXAlignment, cell.badge.TextSize = Enum.TextXAlignment.Right, 12
+        cells[i] = cell
+    end
+    local empty = widget(grid, "TextLabel", "Empty", "No matching " .. kind:lower())
+    empty.Size = UDim2.new(1,0,0,h)
+    local stop = button(footer, "Stop", "Stop", function() stopEmote(); S.refreshSoon() end)
+    local prev = button(footer, "Previous", "Prev", function() page -= 1; render() end)
+    local nextPage = button(footer, "Next", "Next", function() page += 1; render() end)
+    local function place(obj, x, y, w, height)
+        obj.Position, obj.Size = UDim2.fromOffset(x,y), UDim2.fromOffset(w,height or h)
+    end
+    local function tile(obj, index, columns, width, height)
+        local step = (width + 6) / columns
+        place(obj, (index-1) % columns * step, math.floor((index-1) / columns) * (height+6), step-6, height)
+    end
+    local width = 0
+    render = function()
+        if width < 208 or gui._unloaded then return end
+        local narrow = width < 440
+        local columns = narrow and 1 or 2
+        local perPage = columns * 4
+        local cellH = math.max(h, 42)
+        local stack = width < 530
+        local filterCols = width < 340 and 2 or 4
+        local filterY = stack and h+6 or 0
+        toolbar.Size = UDim2.new(1,0,0,filterY + (h+6)*(4/filterCols)+4)
+        local filterWidth = stack and width or 344
+        place(search,0,0,stack and width or width-filterWidth-6)
+        for i,b in ipairs(filters) do
+            local step = (filterWidth+6)/filterCols
+            place(b,width-filterWidth+(i-1)%filterCols*step,filterY+math.floor((i-1)/filterCols)*(h+6),step-6)
+            gui:select_inline(b, b.Text == filter)
+        end
+        local results = matchesFilter()
+        if emotes then
+            local _, byId = ensureIndex()
+            local slotCols = width >= 624 and 6 or width >= 330 and 3 or 2
+            slotHint.Text = assigning and "Reselect to cancel" or "Select slot to assign"
+            rack.Size = UDim2.new(1,0,0,(h+6)*(6/slotCols)-6)
+            for i,b in ipairs(slotButtons) do
+                tile(b,i,slotCols,width,h)
+                local id = slots[i]
+                b.Text = i .. " · " .. (byId[id] and byId[id].name or id > 0 and tostring(id) or "Empty")
+                gui:select_inline(b, assigning == i)
+            end
+        elseif carry then
+            local entry = S.carryById and S.carryById[equippedCarry]
+            slotHint.Text = entry and ((narrow and "" or "Equipped · ") .. entry.name) or "Empty slot"
+            local cols = narrow and 2 or 4
+            rack.Size = UDim2.new(1,0,0,(h+6)*(1+4/cols)-6)
+            for i,b in ipairs(slotButtons) do
+                if i <= 2 then
+                    tile(b,i,2,width,h)
+                    gui:select_inline(b, S.carryMode == (i == 1 and "carry" or "carried"))
+                else
+                    tile(b,i-2+cols,cols,width,h)
+                    b.Interactable = i == 4 or playing ~= nil
+                    b.TextTransparency = b.Interactable and 0 or 0.55
+                end
+            end
+        else
+            local worn = S.cosWornOrder
+            slotHint.Text = #worn .. " worn"
+            rack.Size = UDim2.new(1,0,0,(h+6)*(1+math.ceil(#worn/columns))-6)
+            for i,b in ipairs(slotButtons) do tile(b,i,2,width,h) end
+            for i,id in ipairs(worn) do
+                if not wornButtons[i] then
+                    wornButtons[i] = button(rack,"Remove" .. i,"",function()
+                        local current = S.cosWornOrder[i]
+                        if current then choose(current) end
+                    end)
+                end
+                local item = itemTable()[id]
+                wornButtons[i].Text = "×  " .. (item and item.Name or tostring(id))
+                tile(wornButtons[i],i+columns,columns,width,h)
+            end
+            for i,b in ipairs(wornButtons) do b.Visible = i <= #worn end
+        end
+        local pages = math.max(1,math.ceil(#results/perPage))
+        page = math.clamp(page,1,pages)
+        count.Text = assigning and ("Assign to slot " .. assigning) or (#results .. (#results == 1 and " item" or " items"))
+        empty.Visible = #results == 0
+        local rows = math.clamp(math.ceil(#results/columns),1,4)
+        grid.Size = UDim2.new(1,0,0,rows*(cellH+6)+4)
+        for i,cell in ipairs(cells) do
+            local entry = i <= perPage and results[(page-1)*perPage+i] or nil
+            local id = entry and entry.id
+            cell.id, cell.button.Visible, cell.star.Visible = id, id ~= nil, id ~= nil
+            if not id then continue end
+            local step = (width+6)/columns
+            local x,y = (i-1)%columns*step, math.floor((i-1)/columns)*(cellH+6)
+            local starW = UserInputService.TouchEnabled and 44 or 34
+            place(cell.star,x,y,starW,cellH)
+            place(cell.button,x+starW+2,y,step-starW-8,cellH)
+            local favorite = saved.favorites[tostring(id)] == true
+            cell.star.Text = favorite and "★" or "☆"
+            gui:select_inline(cell.star, favorite)
+            local slot = equipped(id)
+            local active = playing == id
+            cell.title.Text = entry.name
+            cell.badge.Text = active and "Playing" or slot and (emotes and "Slot " .. slot or "Equipped") or realOwned(id) and "Owned" or "Local"
+            cell.title.Position, cell.title.Size = UDim2.fromOffset(6,0), UDim2.new(1,-76,1,0)
+            cell.title.TextColor3 = cell.button.TextColor3
+            cell.badge.TextTransparency = (active or slot) and 0 or 0.25
+        end
+        local y = narrow and pages > 1 and h+6 or 0
+        footer.Size = UDim2.new(1,0,0,h+y)
+        local edge = (narrow or pages == 1) and width or width-218
+        status.Text = cosmetics and (S.cosError ~= "" and S.cosError or "Select to wear or remove")
+            or playing and ("Playing · " .. (carry and S.carryCurrentName or S.currentName)) or "Select to play"
+        stop.Visible = emotes and playing ~= nil
+        place(status,0,0,edge-(stop.Visible and 66 or 0))
+        place(stop,edge-58,0,58)
+        local x = narrow and (width-208)/2 or width-208
+        place(prev,x,y,58)
+        place(pager,x+58,y,92)
+        place(nextPage,x+150,y,58)
+        pager.Text = page .. " / " .. pages
+        prev.Visible, pager.Visible, nextPage.Visible = pages > 1, pages > 1, pages > 1
+        prev.Interactable, nextPage.Interactable = page > 1, page < pages
+        prev.TextTransparency, nextPage.TextTransparency = page > 1 and 0 or 0.55, page < pages and 0 or 0.55
+    end
+    local function resize()
+        local w = collection:inner_width()
+        if width == w or w < 208 then return end
+        if width >= 440 and w < 440 then page = 2*page-1
+        elseif width < 440 and w >= 440 then page = math.ceil(page/2) end
+        width = w
+        render()
+    end
+    collection.card:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
+    rackGroup.box:GetPropertyChangedSignal("Visible"):Connect(function()
+        if rackGroup.folded and assigning then assigning = nil; render() end
+    end)
+    search:GetPropertyChangedSignal("Text"):Connect(function() page = 1; render() end)
+    resize()
 
-local ctl = hbox(section(T.Emotes, "Controls"), 26, 6)
-local playModeBtn = btnIn(ctl, T.Emotes, {
-    Text = "Play only",
-    Size = UDim2.fromOffset(96, 26),
-    LayoutOrder = 1,
-    Callback = function()
-        S.assignSlot = 0
-        S.pendingRender = true
-        S.refreshSoon()
-    end,
-})
-UI.playModeBtn = playModeBtn
-btnIn(ctl, T.Emotes, {
-    Text = "Stop",
-    Size = UDim2.fromOffset(80, 26),
-    LayoutOrder = 2,
-    Callback = function()
-        stopEmote()
-        S.refreshSoon()
-    end,
-})
-btnIn(ctl, T.Emotes, {
-    Text = "Re-apply",
-    Size = UDim2.fromOffset(90, 26),
-    LayoutOrder = 3,
-    Callback = function()
-        if S.currentId == 0 then return end
-        playEmote(S.currentId)
-        S.refreshSoon()
-    end,
-})
-btnIn(ctl, T.Emotes, {
-    Text = "Fix ragdoll",
-    Size = UDim2.fromOffset(105, 26),
-    LayoutOrder = 4,
-    Callback = function()
+    local lastOwned, lastMode, lastUnlock
+    if not emotes then
+        return function()
+            local active = carry and S.carryCurrentId ~= 0 and S.carryCurrentId or nil
+            local slot = carry and slotValue("CarryAnimationSlot") or nil
+            if cosmetics then cosPrune() end
+            local signature = cosmetics and table.concat(S.cosWornOrder, ",") or nil
+            if not (carry and S.carryPendingRender or cosmetics and S.cosPendingRender)
+                and lastOwned == S.ownedSet and lastUnlock == S.unlockOn and active == playing
+                and slot == equippedCarry and lastMode == S.carryMode and signature == wornSignature then return end
+            lastOwned, lastUnlock, playing = S.ownedSet, S.unlockOn, active
+            lastMode, equippedCarry, wornSignature = S.carryMode, slot, signature
+            render()
+            if carry then S.carryPendingRender = false else S.cosPendingRender = false end
+        end
+    end
+    local controls = section(tab, "Controls")
+    local function action(title, caption, callback)
+        controls:create_button({ title = title, button_text = caption, callback = callback })
+    end
+    action("Play only", "Cancel slot", function() assigning = nil; render() end)
+    action("Re-apply emote", "Re-apply", function()
+        if S.currentId ~= 0 and not busy then
+            local ok, why = playEmote(S.currentId)
+            if not ok then say(why, "warn") end
+            S.refreshSoon()
+        end
+    end)
+    action("Fix ragdoll", "Fix", function()
         local ok, why = clearRagdoll()
         say("ragdoll: " .. tostring(why), ok and "info" or "warn")
         S.refreshSoon()
-    end,
-})
-btnIn(ctl, T.Emotes, {
-    Text = "Refresh items",
-    Size = UDim2.fromOffset(118, 26),
-    LayoutOrder = 5,
-    Callback = function()
+    end)
+    action("Refresh items", "Refresh", function()
         S.emoteList, S.emoteById = nil, nil
         ensureIndex()
         refreshOwned()
         S.pendingRender = true
         S.refreshSoon()
-    end,
-})
+    end)
+    chk(controls, {
+        Label = "Stop the local emote/carry when the game state forbids it (knock, ragdoll, carried)",
+        Value = S.stopEmoteOnState,
+        Callback = function(_, v) S.stopEmoteOnState = v end,
+    })
 
-local filterBox = section(T.Emotes, "Filter")
-UI.searchBox = inputIn(filterBox, T.Emotes, {
-	PlaceHolder = "search an emote",
-	Value = S.search,
-	Size = UDim2.new(1, 0, 0, 28),
-	Callback = function(_, v)
-		S.search = tostring(v or "")
-		S.page = 1
-		S.pendingRender = true
-	end,
-})
-local ownedCb = chk(filterBox, {
-    Label = "Owned only",
-    Value = S.ownedOnly,
-    Callback = function(_, v)
-        S.ownedOnly = v
-        S.page = 1
-        S.pendingRender = true
-    end,
-})
-UI.ownedCb = ownedCb
-
-chk(filterBox, {
-    Label = "Stop the local emote/carry when the game state forbids it (knock, ragdoll, carried)",
-    Value = true,
-    Callback = function(_, v)
-        S.stopEmoteOnState = v
-    end,
-})
-
-local gridSection = section(T.Emotes, "Emotes", true)
-local pagerRow = hbox(gridSection, 26, 6)
-btnIn(pagerRow, T.Emotes, {
-    Text = "< Prev",
-    Size = UDim2.fromOffset(70, 26),
-    LayoutOrder = 1,
-    Callback = function()
-        if S.page > 1 then S.page = S.page - 1 end
-        S.pendingRender = true
-        S.refreshSoon()
-    end,
-})
-btnIn(pagerRow, T.Emotes, {
-    Text = "Next >",
-    Size = UDim2.fromOffset(70, 26),
-    LayoutOrder = 2,
-    Callback = function()
-        S.page = S.page + 1
-        S.pendingRender = true
-        S.refreshSoon()
-    end,
-})
-local pageLbl, setPage = textLabelIn(pagerRow, T.Emotes, "page 1")
-order(pageLbl, 3)
-
-local cellSize = UDim2.new(0.5, -3, 0, UserInputService.TouchEnabled and 44 or 28)
-local host = Instance.new("Frame")
-host.Name = "EmoteGrid"
-host.LayoutOrder = gridSection._nextOrder()
-host.BackgroundTransparency = 1
-host.Size = UDim2.new(1, 0, 0, 0)
-host.AutomaticSize = Enum.AutomaticSize.Y
-host.Parent = rawContainer(gridSection)
-
-local grid = Instance.new("UIGridLayout")
-grid.CellSize = cellSize
-grid.CellPadding = UDim2.fromOffset(6, 6)
-grid.SortOrder = Enum.SortOrder.LayoutOrder
-grid.Parent = host
-
-S.gridHost = host
-S.gridLayout = grid
-
-local rendered = {}
-local function clearGrid()
-    for _, b in ipairs(rendered) do
-        pcall(function() b:Destroy() end)
-    end
-    rendered = {}
-end
-
-local function filteredList()
-    local list = ensureIndex()
-    local q = S.search:lower()
-    local out = {}
-    for _, e in ipairs(list) do
-        local keep = true
-        if q ~= "" and not e.name:lower():find(q, 1, true) then keep = false end
-        if keep and S.ownedOnly and not isOwned(e.id) then keep = false end
-        if keep then out[#out + 1] = e end
-    end
-    return out
-end
-filtered = filteredList
-
-local function renderGrid()
-    clearGrid()
-    local list = filtered()
-    local total = #list
-    local pages = math.max(1, math.ceil(total / S.pageSize))
-    if S.page > pages then S.page = pages end
-    if S.page < 1 then S.page = 1 end
-    local first = (S.page - 1) * S.pageSize + 1
-    local last = math.min(total, first + S.pageSize - 1)
-    for i = first, last do
-        local e = list[i]
-        local b = btnIn(host, T.Emotes, {
-            Text = e.name,
-            Size = UDim2.fromOffset(150, 26),
-            LayoutOrder = i,
-            Callback = function()
-                if S.assignSlot > 0 then
-                    local slot = S.assignSlot
-                    local ok, why = setSlot(slot, e.id)
-                    say(string.format("%s -> slot %d: %s",
-                        e.name, slot, tostring(why)), ok and "info" or "warn")
-                    S.pendingRender = true
-                    S.refreshSoon()
-                else
-                    local ok, why = playEmote(e.id)
-                    if not ok then say(why, "warn") end
-                    S.refreshSoon()
-                end
-            end,
-        })
-        if b then
-            b.Parent = host
-            rendered[#rendered + 1] = b
+    return function(lo)
+        local active = S.currentId ~= 0 and S.currentId or nil
+        local changed = S.pendingRender or active ~= playing or lastOwned ~= S.ownedSet
+        for i = 1, 6 do
+            local id = lo and tonumber(lo["EmoteSlot_" .. i]) or 0
+            if slots[i] ~= id then slots[i], changed = id, true end
         end
+        if not changed then return end
+        playing, lastOwned = active, S.ownedSet
+        render()
+        S.pendingRender = false
     end
-    setPage(string.format("page %d / %d   %d emotes", S.page, pages, total))
-    S.pendingRender = false
 end
 
-local _, setCarryStatus = textLabel(T.Carry, "waiting for a round", "Carry playback")
-local _, setCarryHint = textLabel(T.Carry, "-", "Carry slot")
-
-local carryCtl = hbox(section(T.Carry, "Controls"), 26, 6)
-local carryCarrierBtn = btnIn(carryCtl, T.Carry, {
-    Text = "Carry pose",
-    Size = UDim2.fromOffset(88, 26),
-    LayoutOrder = 1,
-    Callback = function()
-        S.carryMode = "carry"
-        S.refreshSoon()
-    end,
-})
-local carryCarriedBtn = btnIn(carryCtl, T.Carry, {
-    Text = "Carried pose",
-    Size = UDim2.fromOffset(96, 26),
-    LayoutOrder = 2,
-    Callback = function()
-        S.carryMode = "carried"
-        S.refreshSoon()
-    end,
-})
-btnIn(carryCtl, T.Carry, {
-    Text = "Stop",
-    Size = UDim2.fromOffset(64, 26),
-    LayoutOrder = 3,
-    Callback = function()
-        stopCarry()
-        S.refreshSoon()
-    end,
-})
-btnIn(carryCtl, T.Carry, {
-    Text = "Re-apply",
-    Size = UDim2.fromOffset(84, 26),
-    LayoutOrder = 4,
-    Callback = function()
-        if S.carryCurrentId == 0 then return end
-        playCarry(S.carryCurrentId)
-        S.refreshSoon()
-    end,
-})
-btnIn(carryCtl, T.Carry, {
-    Text = "Set slot",
-    Size = UDim2.fromOffset(78, 26),
-    LayoutOrder = 5,
-    Callback = function()
-        if S.carryCurrentId == 0 then return end
-        local ok, why = setCarrySlot(S.carryCurrentId)
-        say("carry slot: " .. tostring(why), ok and "info" or "warn")
-        S.refreshSoon()
-    end,
-})
-btnIn(carryCtl, T.Carry, {
-    Text = "Restore slot",
-    Size = UDim2.fromOffset(96, 26),
-    LayoutOrder = 6,
-    Callback = function()
-        local ok, why = restoreCarrySlot()
-        say("carry slot: " .. tostring(why), ok and "info" or "warn")
-        S.refreshSoon()
-    end,
-})
-
-local carryOpt = section(T.Carry, "Options", true)
+local refreshEmotes = buildCollection(T.Emotes, "Emotes")
+local _, setStatus = textLabel(T.Emotes, "waiting for a round", "Round")
+local _, setStatus2 = textLabel(T.Emotes, "-", "Playback")
+local _, setHint = textLabel(T.Emotes, "-", "Emote list")
+local refreshCarry = buildCollection(T.Carry, "Carry")
+local carryOpt = T.Carry:create_group({title = "Carry options", fold_below = 600})
+carryOpt:create_button({title = "Refresh carry animations", button_text = "Refresh", callback = function()
+    S.carryList, S.carryById = nil, nil
+    S.carryPendingRender = true
+    S.refreshSoon()
+end})
 chk(carryOpt, {
-    Label = "Hang the nearest player on the carrier model (their rig snaps back on Stop)",
+    Label = "Preview with nearest player (resets on Stop)",
     Value = false,
     Callback = function(_, v)
         S.carryPartner = v
@@ -2287,7 +2628,7 @@ chk(carryOpt, {
 })
 
 chk(carryOpt, {
-    Label = "Apply the carry picked in the game's own menu (mirrors it onto your character)",
+    Label = "Use carry selected in game inventory",
     Value = true,
     Callback = function(_, v)
         S.carryRegOn = v
@@ -2300,211 +2641,14 @@ chk(carryOpt, {
     end,
 })
 
-local carryFilter = section(T.Carry, "Filter")
-local carryFilterRow = hbox(carryFilter, 30, 6)
-local carryBox = inputIn(carryFilterRow, T.Carry, {
-	PlaceHolder = "search a carry animation",
-	Value = "",
-    Size = UDim2.new(1, -116, 0, 28),
-	Callback = function(_, v)
-		S.carrySearch = tostring(v or "")
-		S.carryPage = 1
-		S.carryPendingRender = true
-	end,
-})
-btnIn(carryFilterRow, T.Carry, {
-    Text = "Refresh list",
-    Size = UDim2.fromOffset(110, 26),
-    LayoutOrder = 2,
-    Callback = function()
-        S.carryList, S.carryById = nil, nil
-        S.carryPendingRender = true
-        S.refreshSoon()
-    end,
-})
-
-local carryGridSection = section(T.Carry, "Carry animations", true)
-local carryPager = hbox(carryGridSection, 26, 6)
-btnIn(carryPager, T.Carry, {
-    Text = "< Prev",
-    Size = UDim2.fromOffset(70, 26),
-    LayoutOrder = 1,
-    Callback = function()
-        if S.carryPage > 1 then S.carryPage = S.carryPage - 1 end
-        S.carryPendingRender = true
-        S.refreshSoon()
-    end,
-})
-btnIn(carryPager, T.Carry, {
-    Text = "Next >",
-    Size = UDim2.fromOffset(70, 26),
-    LayoutOrder = 2,
-    Callback = function()
-        S.carryPage = S.carryPage + 1
-        S.carryPendingRender = true
-        S.refreshSoon()
-    end,
-})
-local carryPageLbl, setCarryPage = textLabelIn(carryPager, T.Carry, "page 1")
-order(carryPageLbl, 3)
-
-local carryHost = Instance.new("Frame")
-carryHost.Name = "CarryGrid"
-carryHost.BackgroundTransparency = 1
-carryHost.Size = UDim2.new(1, 0, 0, 0)
-carryHost.AutomaticSize = Enum.AutomaticSize.Y
-carryHost.LayoutOrder = carryGridSection._nextOrder()
-carryHost.Parent = rawContainer(carryGridSection)
-
-local carryGrid = Instance.new("UIGridLayout")
-carryGrid.CellSize = cellSize
-carryGrid.CellPadding = UDim2.fromOffset(6, 6)
-carryGrid.SortOrder = Enum.SortOrder.LayoutOrder
-carryGrid.Parent = carryHost
-
-S.carryHost = carryHost
-
-local carryRendered = {}
-local function clearCarryGrid()
-    for _, b in ipairs(carryRendered) do
-        pcall(function() b:Destroy() end)
-    end
-    carryRendered = {}
-end
-
-local function carryFiltered()
-    local list = carryItems()
-    local q = S.carrySearch:lower()
-    local out = {}
-    for _, e in ipairs(list) do
-        if q == "" or e.name:lower():find(q, 1, true) then out[#out + 1] = e end
-    end
-    return out
-end
-
-local function renderCarryGrid()
-    clearCarryGrid()
-    local list = carryFiltered()
-    local total = #list
-    local pages = math.max(1, math.ceil(total / S.carryPageSize))
-    if S.carryPage > pages then S.carryPage = pages end
-    if S.carryPage < 1 then S.carryPage = 1 end
-    local first = (S.carryPage - 1) * S.carryPageSize + 1
-    local last = math.min(total, first + S.carryPageSize - 1)
-    for i = first, last do
-        local e = list[i]
-        local b = btnIn(carryHost, T.Carry, {
-            Text = e.name,
-            Size = UDim2.fromOffset(150, 26),
-            LayoutOrder = i,
-            Callback = function()
-                local ok, why = playCarry(e.id)
-                if not ok then
-                    S.carryError = why
-                    say("carry " .. e.name .. ": " .. tostring(why), "warn")
-                end
-                S.refreshSoon()
-            end,
-        })
-        if b then
-            b.Parent = carryHost
-            carryRendered[#carryRendered + 1] = b
-        end
-    end
-    setCarryPage(string.format("page %d / %d   %d carries", S.carryPage, pages, total))
-    S.carryPendingRender = false
-end
-
-local _, setCosStatus = textLabel(T.Cos, "waiting for a round", "Current outfit")
-local _, setCosStatus2 = textLabel(T.Cos, "-", "Owned cosmetics")
-
-local cosCtl = hbox(section(T.Cos, "Worn"), 26, 6)
-btnIn(cosCtl, T.Cos, {
-    Text = "Clear all",
-    Size = UDim2.fromOffset(90, 26),
-    LayoutOrder = 1,
-    Callback = function()
-        local n = cosClearAll()
-        say("cosmetics cleared (" .. tostring(n) .. " parts)")
-        S.refreshSoon()
-    end,
-})
-btnIn(cosCtl, T.Cos, {
-    Text = "Re-apply",
-    Size = UDim2.fromOffset(90, 26),
-    LayoutOrder = 2,
-    Callback = function()
-        local ids = {}
-        for _, id in ipairs(S.cosWornOrder) do ids[#ids + 1] = id end
-        local n = cosClearAll()
-        local okCount, failCount = 0, 0
-        for _, id in ipairs(ids) do
-            local ok = cosToggle(id)
-            if ok then okCount = okCount + 1 else failCount = failCount + 1 end
-            task.wait(0.05)
-        end
-        say(string.format("re-applied %d, failed %d (cleared %d parts)",
-            okCount, failCount, n))
-        S.refreshSoon()
-    end,
-})
-local cosWornLbl, setCosWorn = textLabelIn(cosCtl, T.Cos, "nothing worn")
-order(cosWornLbl, 3)
-
-local wornSection = section(T.Cos, "Worn items (click to remove)", true)
-local wornHost = Instance.new("Frame")
-wornHost.Name = "WornList"
-wornHost.BackgroundTransparency = 1
-wornHost.Size = UDim2.new(1, 0, 0, 0)
-wornHost.AutomaticSize = Enum.AutomaticSize.Y
-wornHost.Parent = rawContainer(wornSection)
-local wornLayout = Instance.new("UIListLayout")
-wornLayout.Padding = UDim.new(0, 4)
-wornLayout.SortOrder = Enum.SortOrder.LayoutOrder
-wornLayout.Parent = wornHost
-
-local wornRows = {}
-local wornSig = ""
-
+local refreshCos = buildCollection(T.Cos, "Cosmetics")
 local function wornName(id)
     local t = itemTable()
     local e = t and t[id]
     return (e and e.Name) or tostring(id)
 end
 
-local function renderWorn()
-    local ids, seen = {}, {}
-    for _, id in ipairs(S.cosWornOrder) do
-        if not seen[id] then seen[id] = true; ids[#ids + 1] = id end
-    end
-    for id in pairs(S.cosWorn) do
-        if not seen[id] then seen[id] = true; ids[#ids + 1] = id end
-    end
-    local sig = table.concat(ids, ",")
-    if sig == wornSig then return end
-    wornSig = sig
-    for _, b in ipairs(wornRows) do pcall(function() b:Destroy() end) end
-    wornRows = {}
-    for i, id in ipairs(ids) do
-        local b = btnIn(wornHost, T.Cos, {
-            Text = "x  " .. wornName(id),
-            Size = UDim2.new(1, 0, 0, 24),
-            LayoutOrder = i,
-            Callback = function()
-                local ok, why = cosToggle(id)
-                say((ok and "removed " or "cannot remove ") .. wornName(id) .. " " .. tostring(why),
-                    ok and "info" or "warn")
-                S.refreshSoon()
-            end,
-        })
-        if b then
-            b.Parent = wornHost
-            wornRows[#wornRows + 1] = b
-        end
-    end
-end
-
-local tagSection = section(T.Cos, "Your name (local)")
+local tagSection = T.Cos:create_group({title = "Display name (local)", fold_below = 600})
 local tagBox = inputIn(tagSection, T.Cos, {
 	PlaceHolder = "empty = real display name",
 	Value = S.tagText,
@@ -2516,143 +2660,64 @@ local tagBox = inputIn(tagSection, T.Cos, {
 	end,
 })
 
-local kindRow = hbox(section(T.Cos, "Category"), 26, 6)
-local kindBtns = {}
-for i, k in ipairs(cosKinds) do
-    kindBtns[i] = btnIn(kindRow, T.Cos, {
-        Text = k.label,
-        Size = UDim2.fromOffset(100, 26),
-        LayoutOrder = i,
-        Callback = function()
-            S.cosKind = k.key
-            S.cosList = nil
-            S.cosPage = 1
-            S.cosPendingRender = true
-            S.refreshSoon()
-        end,
-    })
-end
-
-local cosFilter = section(T.Cos, "Filter")
-local cosBox = inputIn(cosFilter, T.Cos, {
-	PlaceHolder = "search cosmetics",
-	Value = "",
-	Size = UDim2.new(1, 0, 0, 28),
-	Callback = function(_, v)
-		S.cosSearch = tostring(v or "")
-		S.cosPage = 1
-		S.cosPendingRender = true
-	end,
-})
-chk(cosFilter, {
-    Label = "Owned only",
-    Value = false,
-    Callback = function(_, v)
-        S.cosOwnedOnly = v
-        S.cosPage = 1
-        S.cosPendingRender = true
-    end,
-})
-
-local cosGridSection = section(T.Cos, "Cosmetics", true)
-local cosPager = hbox(cosGridSection, 26, 6)
-btnIn(cosPager, T.Cos, {
-    Text = "< Prev",
-    Size = UDim2.fromOffset(70, 26),
-    LayoutOrder = 1,
-    Callback = function()
-        if S.cosPage > 1 then S.cosPage = S.cosPage - 1 end
-        S.cosPendingRender = true
-        S.refreshSoon()
-    end,
-})
-btnIn(cosPager, T.Cos, {
-    Text = "Next >",
-    Size = UDim2.fromOffset(70, 26),
-    LayoutOrder = 2,
-    Callback = function()
-        S.cosPage = S.cosPage + 1
-        S.cosPendingRender = true
-        S.refreshSoon()
-    end,
-})
-local cosPageLbl, setCosPage = textLabelIn(cosPager, T.Cos, "page 1")
-order(cosPageLbl, 3)
-
-local cosHost = Instance.new("Frame")
-cosHost.Name = "CosmeticGrid"
-cosHost.BackgroundTransparency = 1
-cosHost.Size = UDim2.new(1, 0, 0, 0)
-cosHost.AutomaticSize = Enum.AutomaticSize.Y
-cosHost.LayoutOrder = cosGridSection._nextOrder()
-cosHost.Parent = rawContainer(cosGridSection)
-
-local cosGrid = Instance.new("UIGridLayout")
-cosGrid.CellSize = cellSize
-cosGrid.CellPadding = UDim2.fromOffset(6, 6)
-cosGrid.SortOrder = Enum.SortOrder.LayoutOrder
-cosGrid.Parent = cosHost
-
-S.cosHost = cosHost
-
-local cosRendered = {}
-local function clearCosGrid()
-    for _, b in ipairs(cosRendered) do
-        pcall(function() b:Destroy() end)
-    end
-    cosRendered = {}
-end
-
-local function cosFiltered()
-    local list = cosIndex(S.cosKind)
-    local q = S.cosSearch:lower()
-    local out = {}
-    for _, e in ipairs(list) do
-        local keep = true
-        if q ~= "" and not e.name:lower():find(q, 1, true) then keep = false end
-        if keep and S.cosOwnedOnly and not isOwned(e.id) then keep = false end
-        if keep then out[#out + 1] = e end
-    end
-    return out
-end
-
-local function renderCosGrid()
-    clearCosGrid()
-    local list = cosFiltered()
-    local total = #list
-    local pages = math.max(1, math.ceil(total / S.cosPageSize))
-    if S.cosPage > pages then S.cosPage = pages end
-    if S.cosPage < 1 then S.cosPage = 1 end
-    local first = (S.cosPage - 1) * S.cosPageSize + 1
-    local last = math.min(total, first + S.cosPageSize - 1)
-    for i = first, last do
-        local e = list[i]
-        local b = btnIn(cosHost, T.Cos, {
-            Text = e.name,
-            Size = UDim2.fromOffset(150, 26),
-            LayoutOrder = i,
-            Callback = function()
-                local ok, why = cosToggle(e.id)
-                if not ok then
-                    S.cosError = why
-                    say("cosmetic " .. e.name .. ": " .. tostring(why), "warn")
-                else
-                    S.cosLast = e.name .. " " .. tostring(why)
-                end
-                S.refreshSoon()
-            end,
-        })
-        if b then
-            b.Parent = cosHost
-            cosRendered[#cosRendered + 1] = b
+do
+    local group = section(T.Cos, "Outfit presets · local visuals")
+    local slot = "1"
+    local _, describe = textLabel(group, "", "Saved outfit")
+    local function show()
+        local outfit = saved.outfits[slot]
+        local names = {}
+        if outfit then
+            for _, id in ipairs(outfit.ids) do table.insert(names, wornName(id)) end
+            if outfit.tag ~= "" then table.insert(names, outfit.tag) end
         end
+        describe(#names > 0 and table.concat(names, ", ") or "Empty slot")
     end
-    setCosPage(string.format("page %d / %d   %d items", S.cosPage, pages, total))
-    S.cosPendingRender = false
+    group:create_dropdown({title = "Preset slot", options = {"1", "2", "3", "4", "5"}, default = slot,
+        callback = function(v) slot = tostring(v); show() end})
+    show()
+    group:create_button({title = "Save worn items and display name", button_text = "Save", callback = function()
+        cosPrune()
+        if #S.cosWornOrder == 0 and S.tagText == "" then describe("Nothing worn · preset unchanged"); return end
+        saved.outfits[slot] = {ids = table.clone(S.cosWornOrder), tag = S.tagText}
+        saveCollection()
+        show()
+    end})
+    group:create_button({title = "Replace local outfit", button_text = "Apply", callback = function()
+        local outfit = saved.outfits[slot]
+        if not outfit or not cosRig() then describe("Select a saved outfit and join a round"); return end
+        local items = itemTable()
+        for _, id in ipairs(outfit.ids) do
+            local e = items[id]
+            local valid = false
+            for kind in pairs(cosSlot) do if hasCategory(e, kind) then valid = true; break end end
+            if not valid then describe("Unavailable item " .. id .. " · preset unchanged"); return end
+        end
+        local write = S.cosSetSlot
+        S.cosSetSlot = false
+        local ok, err = pcall(function()
+            cosClearAll()
+            tagBox.Text = outfit.tag
+            for _, id in ipairs(outfit.ids) do
+                local applied, why = cosToggle(id)
+                if not applied then error(wornName(id) .. ": " .. tostring(why), 0) end
+            end
+        end)
+        S.cosSetSlot = write
+        if ok then show() else describe("Partially applied: " .. tostring(err)) end
+        S.refreshSoon()
+    end})
+    group:create_button({title = "Delete selected preset", button_text = "Delete", callback = function()
+        saved.outfits[slot] = nil
+        saveCollection()
+        show()
+    end})
 end
 
-local _, setInvStatus = textLabel(T.Inv, "reading inventory...", "Inventory counts")
-local _, setInvStatus2 = textLabel(T.Inv, "-", "Inventory source")
+T.Inv:set_single_column(true)
+local invOverview = section(T.Inv, "Inventory overview")
+local invMetrics = metrics(invOverview, {"Real owned", "Local only", "Equipped"})
+local _, setInvStatus2 = textLabel(invOverview, "-", "Inventory source")
 
 local invCtl = hbox(section(T.Inv, "Owned list"), 26, 6)
 local invUnlockBtn = btnIn(invCtl, T.Inv, {
@@ -2683,8 +2748,6 @@ btnIn(invCtl, T.Inv, {
         S.refreshSoon()
     end,
 })
-local invCountLbl, setInvCount = textLabelIn(invCtl, T.Inv, "0 ids")
-order(invCountLbl, 3)
 
 local invHint = section(T.Inv, "Equipped slots (local)")
 local eqCtl = hbox(invHint, 26, 6)
@@ -2703,15 +2766,14 @@ btnIn(eqCtl, T.Inv, {
         S.refreshSoon()
     end,
 })
-local eqStatusLbl, setEqStatus = textLabelIn(eqCtl, T.Inv, "-")
-order(eqStatusLbl, 2)
+local _, setEqStatus = textLabel(invHint, "-", "Loadout")
 chk(invHint, {
     Label = "Wearing a cosmetic also sets its game slot",
     Value = S.cosSetSlot,
     Callback = function(_, v) S.cosSetSlot = v end,
 })
 
-local invHint2 = section(T.Inv, "How it works", true)
+local invHint2 = T.Inv:create_group({title = "How it works", fold_below = 900})
 textLabel(invHint2, table.concat({
     "The owned list is one bit per registry id in the Inventory store,",
     "and every menu in the game reads that same bitfield: the picker,",
@@ -3543,10 +3605,11 @@ local function visReset()
     visApplyFov()
 end
 
-local _, setVisStatus = textLabel(tab, "all visuals off", "Overlays")
-local _, setVisStatus2 = textLabel(tab, "fullbright off   no fog off   fov default", "Camera & lighting")
+local visTop, visual = dashboard(tab, "Visuals", {"ESP", "Appearance", "Camera", "Environment", "HUD"})
+local _, setVisStatus = textLabel(visTop, "all visuals off", "Overlays")
+local _, setVisStatus2 = textLabel(visTop, "fullbright off   no fog off   fov default", "Camera & lighting")
 
-local vEsp = section(tab, "ESP", true)
+local vEsp = visual("ESP", "Targets")
 local _, chkBot = chk(vEsp, {
     Label = "Nextbot ESP (name + distance)",
     Value = visState.espNextbots,
@@ -3587,7 +3650,8 @@ local _, chkCol = chk(vEsp, {
         S.refreshSoon()
     end,
 })
-local _, chkTracer = chk(vEsp, {
+local vStyle = visual("Appearance", "Overlay style")
+local _, chkTracer = chk(vStyle, {
     Label = "Nextbot Tracers (screen lines to nearest bots)",
     Value = visState.espTracers,
     Callback = function(_, v)
@@ -3598,18 +3662,18 @@ local _, chkTracer = chk(vEsp, {
         S.refreshSoon()
     end,
 })
-chk(vEsp, {
+chk(vStyle, {
     Label = "Highlight outline (up to 24 nearest targets)",
     Value = visState.espHighlight,
     Callback = function(_, v) visState.espHighlight = v and true or false end,
 })
-chk(vEsp, {
+chk(vStyle, {
     Label = "Show distance in studs",
     Value = visState.espDistance,
     Callback = function(_, v) visState.espDistance = v and true or false end,
 })
 
-local vAlert = section(tab, "Danger alert", true)
+local vAlert = visual("HUD", "Danger alert & speed")
 local _, chkDanger = chk(vAlert, {
     Label = "Nearest Nextbot warning banner",
     Value = visState.dangerAlert,
@@ -3628,7 +3692,7 @@ sld(vAlert, {
     Callback = function(_, v) visState.dangerRange = math.floor(v + 0.5) end,
 })
 
-local vLight = section(tab, "Lighting & Camera", true)
+local vLight = visual("Environment", "Lighting")
 local _, chkFb = chk(vLight, {
     Label = "Fullbright",
     Value = visState.fullbright,
@@ -3649,7 +3713,8 @@ local _, chkFog = chk(vLight, {
         S.refreshSoon()
     end,
 })
-local _, chkFov = chk(vLight, {
+local camera = visual("Camera")
+local _, chkFov = chk(camera, {
     Label = "Override Base FOV",
     Value = visState.fovEnabled,
     Callback = function(_, v)
@@ -3659,7 +3724,7 @@ local _, chkFov = chk(vLight, {
         S.refreshSoon()
     end,
 })
-local _, chkShake = chk(vLight, {
+local _, chkShake = chk(camera, {
     Label = "No Camera Shake (remove Nextbot fear shake)",
     Value = visState.noShake,
     Callback = function(_, v)
@@ -3669,7 +3734,7 @@ local _, chkShake = chk(vLight, {
         S.refreshSoon()
     end,
 })
-local _, chkHud = chk(vLight, {
+local _, chkHud = chk(vAlert, {
     Label = "On-Screen Speed & State HUD",
     Value = visState.speedHud,
     Callback = function(_, v)
@@ -3678,7 +3743,7 @@ local _, chkHud = chk(vLight, {
         S.refreshSoon()
     end,
 })
-sld(vLight, {
+sld(camera, {
     Label = "Base FOV",
     Value = visState.fovValue,
     MinValue = 70,
@@ -3690,7 +3755,7 @@ sld(vLight, {
         S.refreshSoon()
     end,
 })
-btn(vLight, {
+btn(visTop, {
     Text = "Reset visuals",
     Size = UDim2.fromOffset(130, 26),
     Callback = function()
@@ -3715,7 +3780,7 @@ S.visChk = visChk
 S.visSyncTracers = visSyncTracers
 S.visSyncShake = visSyncShake
 
-local visFrame = rawContainer(tab)
+local visFrame = visTop.page.group
 local visSeen = {}
 local function refreshVis(force)
     if not force and visFrame and not visFrame.Visible then return end
@@ -3760,10 +3825,10 @@ S.visApplyFov = visApplyFov
     })
 end
 
-local _, setAutoStatus = textLabel(T.Auto, "-", "Idle emote status")
-
-local a1 = section(T.Auto, "Idle emote")
-chk(a1, {
+local autoTop, automation = dashboard(T.Auto, "Automation", {"Gameplay", "Idle", "Rewards", "Config"})
+local a1 = automation("Idle", "Idle emote")
+local _, setAutoStatus = textLabel(a1, "-", "Idle emote status")
+S.autoIdleChk = chk(a1, {
     Label = "Play a random emote while standing still",
     Value = S.autoIdle,
     Callback = function(_, v)
@@ -3800,7 +3865,7 @@ btnIn(erow, T.Auto, {
 })
 local _, setAutoCount = textLabel(a1, "-", "Plays & errors")
 
-local a2 = section(T.Auto, "Ragdoll")
+local a2 = automation("Idle", "Ragdoll", 600)
 chk(a2, {
     Label = "Clear the ragdoll flag before playing",
     Value = S.autoFixRag,
@@ -3927,8 +3992,8 @@ do
             return true, "redeemed: " .. trimmed
         end
 
-        local aGame = section(tab, "Gameplay & Survival", true)
-        local _, setGameStatus = textLabel(aGame, "revive off   auto vote off")
+        local aGame = automation("Gameplay", "Survival & voting")
+        local _, setGameStatus = textLabel(autoTop, "revive off   auto vote off", "Activity")
         local _, chkRevive = chk(aGame, {
             Label = "Auto Revive nearby downed teammates (within 10 studs)",
             Value = S.autoRevive,
@@ -3938,6 +4003,7 @@ do
                 say("auto revive " .. (S.autoRevive and "on" or "off"))
             end,
         })
+        S.autoReviveChk = chkRevive
         local gRow = hbox(aGame, 26, 6)
         btnIn(gRow, tab, {
             Text = "Revive nearest",
@@ -3992,7 +4058,7 @@ do
             end,
         })
 
-        local aRew = section(tab, "Rewards & Codes", true)
+        local aRew = automation("Rewards", "Daily rewards & codes")
         local _, setRewStatus = textLabel(aRew, "daily login & promo codes")
         btn(aRew, {
             Text = "Claim Daily Login",
@@ -4021,7 +4087,7 @@ do
             end,
         })
 
-        local aCfg = section(tab, "Config (nsmw_evade.json)", true)
+        local aCfg = automation("Config", "Configuration · nsmw_evade.json")
         local _, setCfgStatus = textLabel(aCfg, (type(writefile) == "function") and "ready" or "file api unavailable")
 
         local function saveConfig()
@@ -4051,6 +4117,13 @@ do
                 auto = {
                     autoIdle = S.autoIdle, autoEvery = S.autoEvery, autoFixRag = S.autoFixRag,
                     autoRevive = S.autoRevive, autoVote = S.autoVote, autoVoteSlot = S.autoVoteSlot,
+                },
+                event = {
+                    autoCollect = S.eventAutoCollect, collectBoosts = S.eventCollectBoosts,
+                },
+                survival = {
+                    autoSelfRevive = S.autoSelfRevive, autoSpawnRespawn = S.autoSpawnRespawn,
+                    autoWatchAd = S.autoWatchAd,
                 },
             }
             local ok, encoded = pcall(function() return HttpService:JSONEncode(data) end)
@@ -4122,6 +4195,25 @@ do
                     S.autoVoteSlot = math.clamp(math.floor(a.autoVoteSlot), 1, 4)
                     pcall(function() voteSlotBtn.Text = "Vote slot: " .. tostring(S.autoVoteSlot) end)
                 end
+            end
+            if type(data.event) == "table" then
+                local e = data.event
+                if not silent and type(e.autoCollect) == "boolean" then
+                    S.eventAutoCollect = e.autoCollect
+                    if S.eventAutoChk then setTicked(S.eventAutoChk, S.eventAutoCollect) end
+                end
+                if type(e.collectBoosts) == "boolean" then
+                    S.eventCollectBoosts = e.collectBoosts
+                    if S.eventBoostChk then setTicked(S.eventBoostChk, S.eventCollectBoosts) end
+                end
+                S.eventTarget = nil
+            end
+            if type(data.survival) == "table" then
+                local s = data.survival
+                if type(s.autoSelfRevive) == "boolean" then S.autoSelfRevive = s.autoSelfRevive end
+                if type(s.autoSpawnRespawn) == "boolean" then S.autoSpawnRespawn = s.autoSpawnRespawn end
+                if type(s.autoWatchAd) == "boolean" then S.autoWatchAd = s.autoWatchAd end
+                if S.survivalSync then pcall(S.survivalSync) end
             end
             S.muting = false
             setCfgStatus("loaded " .. cfgFile)
@@ -4230,8 +4322,7 @@ end
 do
     local function initMovement(tab, ui)
         local section, textLabel, chk, sld, btn = ui.section, ui.textLabel, ui.chk, ui.sld, ui.btn
-        local hbox, btnIn, textLabelIn, order = ui.hbox, ui.btnIn, ui.textLabelIn, ui.order
-        local rawContainer, setTicked = ui.rawContainer, ui.setTicked
+        local hbox, btnIn, setTicked = ui.hbox, ui.btnIn, ui.setTicked
 
         local MV = { base = nil, triedAt = 0, cs = nil, cm = nil }
 
@@ -4251,9 +4342,11 @@ do
                 "Client", "Movement", "MoveStats", "BaseStats"))
         end
 
-        local mvLive = section(tab, "Live", true)
-        local _, setMvLive = textLabel(mvLive, "waiting for a round", "Movement status")
-        local _, setMvBase = textLabel(mvLive, "-", "Base movement")
+        local mvLive, movement = dashboard(tab, "Movement", {"E-Dash", "Traversal", "Stats", "Advanced"})
+        local movementMetrics = metrics(mvLive, {"Studs/s", "State", "Macros on"})
+        local advanced = movement("Advanced", "Movement diagnostics")
+        local _, setMvLive = textLabel(advanced, "waiting for a round", "Character")
+        local _, setMvBase = textLabel(advanced, "-", "Base movement")
         local mvCtl = hbox(mvLive, 26, 6)
         btnIn(mvCtl, tab, {
             Text = "Refresh",
@@ -4264,9 +4357,6 @@ do
                 say("movement: refresh")
             end,
         })
-        local mvSpeedLbl, setMvSpeed = textLabelIn(mvCtl, tab, "0 studs/s")
-        order(mvSpeedLbl, 2)
-
         local edashKeys = {
             { name = "V", code = Enum.KeyCode.V },
             { name = "F", code = Enum.KeyCode.F },
@@ -4413,10 +4503,17 @@ do
         end
 
         local function applyMoveStats(forceRestore)
+            S.syncEmoteSpeed()
             local _, mv = mvRig()
             if not (mv and mv.MoveStats and mv.MoveStats.MoveStats) then return end
             local msc = mv.MoveStats
             local st = msc.MoveStats
+            if MS.emoteStats and (forceRestore or not MS.noEmoteSlow or MS.emoteStats ~= msc) then
+                if MS.emoteStats.SpeedChanges.Emote == 1 then
+                    MS.emoteStats:SpeedChange("Emote", MS.previousEmoteSpeed)
+                end
+                MS.emoteStats, MS.previousEmoteSpeed = nil, nil
+            end
             local custom = (not forceRestore) and msIsCustom()
             if not custom and not MS.touched then return end
 
@@ -4440,7 +4537,10 @@ do
                 local mult = (math.abs(MS.speedMult - 1.0) > 0.01) and MS.speedMult or nil
                 pcall(function() msc:SpeedChange("NSMW", mult) end)
                 if MS.noEmoteSlow and msc.SpeedChanges and msc.SpeedChanges.Emote ~= nil and msc.SpeedChanges.Emote < 1 then
+                    MS.emoteStats, MS.previousEmoteSpeed = msc, msc.SpeedChanges.Emote
                     pcall(function() msc:SpeedChange("Emote", 1) end)
+                elseif not msc.SpeedChanges or msc.SpeedChanges.Emote == nil then
+                    MS.emoteStats, MS.previousEmoteSpeed = nil, nil
                 end
             else
                 MS.touched = false
@@ -4682,10 +4782,11 @@ do
             end
         end)
 
-        local edashBox = section(tab, "E-Dash Macro (Momentum + Emote Cancel)", true)
+        local edashBox = movement("E-Dash", "E-Dash · momentum & emote cancel")
         local mcChk = {} :: { [string]: any }
         local _, edashW = chk(edashBox, {
-            Label = "Enable E-Dash hotkey (redirects momentum to camera)",
+            Label = "Enable E-Dash hotkey",
+            Description = "Redirects momentum toward the camera.",
             Value = MC.edash,
             Callback = function(_, v)
                 if S.muting then return end
@@ -4693,33 +4794,14 @@ do
                 say("e-dash hotkey " .. (MC.edash and "on" or "off"))
             end,
         })
-        local edRow = hbox(edashBox, 26, 6)
-        local edKeyBtn
-        edKeyBtn = btnIn(edRow, tab, {
-            Title = "E-Dash key",
-            Text = "Key: " .. edashKeys[MC.edashKeyIdx].name,
-            Size = UDim2.fromOffset(115, 26),
-            LayoutOrder = 1,
-            Callback = function()
-                MC.edashKeyIdx = (MC.edashKeyIdx % #edashKeys) + 1
-                local k = edashKeys[MC.edashKeyIdx]
-                pcall(function() edKeyBtn.Text = "Key: " .. k.name end)
-                say("e-dash key: " .. k.name)
-            end,
-        })
-        local edSlotBtn
-        edSlotBtn = btnIn(edRow, tab, {
-            Title = "E-Dash emote slot",
-            Text = "Emote: Off",
-            Size = UDim2.fromOffset(115, 26),
-            LayoutOrder = 2,
-            Callback = function()
-                MC.edashSlot = (MC.edashSlot + 1) % 7
-                local txt = MC.edashSlot == 0 and "Emote: Off" or ("Emote: Slot " .. tostring(MC.edashSlot))
-                pcall(function() edSlotBtn.Text = txt end)
-                say("e-dash emote flash: " .. txt)
-            end,
-        })
+        local keyNames, slotNames = {}, {"Off"}
+        for i, key in ipairs(edashKeys) do keyNames[i] = key.name end
+        for i = 1, 6 do slotNames[i+1] = "Slot " .. i end
+        local edKey = edashBox:create_dropdown({title = "Hotkey", options = keyNames, default = keyNames[1],
+            callback = function(v) MC.edashKeyIdx = table.find(keyNames, v) or 1 end})
+        local edSlot = edashBox:create_dropdown({title = "Emote flash", options = slotNames, default = slotNames[1],
+            callback = function(v) MC.edashSlot = (table.find(slotNames, v) or 1)-1 end})
+        local edRow = hbox(edashBox)
         btnIn(edRow, tab, {
             Text = "Dash now",
             Size = UDim2.fromOffset(95, 26),
@@ -4729,12 +4811,12 @@ do
                 say("e-dash: " .. tostring(why), ok and "info" or "warn")
             end,
         })
-        chk(edashBox, {
+        local hopToggle = chk(edashBox, {
             Label = "Auto-hop on E-Dash (jump burst into air)",
             Value = MC.edashHop,
             Callback = function(_, v) MC.edashHop = v and true or false end,
         })
-        sld(edashBox, {
+        local powerSlider = sld(edashBox, {
             Label = "E-Dash power (velocity floor)",
             Value = MC.edashPower,
             MinValue = 2400,
@@ -4743,9 +4825,14 @@ do
             Callback = function(_, v) MC.edashPower = math.floor(v + 0.5) end,
         })
 
-        local macroBox = section(tab, "Traversal macros (off by default)", true)
+        btnIn(edRow, tab, {Text = "Reset E-Dash", LayoutOrder = 4, Callback = function()
+            MC.edash, MC.edashKeyIdx, MC.edashSlot, MC.edashHop, MC.edashPower = false, 1, 0, true, 3800
+            setTicked(edashW, false)
+            S.edashSyncBtns()
+        end})
+        local macroBox = movement("Traversal", "Traversal macros")
         local _, setMacroStatus = textLabel(macroBox, "-", "Macro status")
-        local _, setMacroStat = textLabel(macroBox, "-", "Macro stats")
+        local _, setMacroStat = textLabel(advanced, "-", "Macro stats")
 
         local _, holdBhopW = chk(macroBox, {
             Label = "Hold-Space Bhop - hold Space to bhop cleanly",
@@ -4851,7 +4938,7 @@ do
         mcChk.spam = spamW
         S.macroChk = mcChk
 
-        btn(macroBox, {
+        btnIn(mvCtl, tab, {
             Text = "Stop all macros (B)",
             Size = UDim2.fromOffset(165, 26),
             Callback = function()
@@ -4860,7 +4947,7 @@ do
             end,
         })
 
-        local msBox = section(tab, "Movement stats tuning (MoveStats)", true)
+        local msBox = movement("Stats", "Movement tuning")
         local _, chkNativeBhop = chk(msBox, {
             Label = "Native Frictionless Bhop (BhopEnabled)",
             Value = MS.bhopNative,
@@ -4972,7 +5059,7 @@ do
             if setter then setter(text) end
         end
 
-        local mvFrame = rawContainer(tab)
+        local mvFrame = mvLive.page.group
         local mvSeen = {}
         local function setOnce(setter, key, text)
             if mvSeen[key] == text then return end
@@ -4997,12 +5084,12 @@ do
                 local ok, v = pcall(function() return lc.DataRegistry:Get("State") end)
                 if ok then state = tostring(v) end
             end
-            local speedText = string.format("%.0f studs/s", speed)
-            setOnce(setMvSpeed, "speed", speedText)
+            local active = 0
+            for key in pairs(mcChk) do if MC[key] then active += 1 end end
+            movementMetrics(math.round(speed), state, active)
+            if not advanced.card.Visible then return end
             setOnce(setMvLive, "live", string.format(
-                "state %s   %s   rig %s   %s",
-                state,
-                speedText,
+                "Rig: %s · %s",
                 rig and "yes" or "no",
                 base and string.format("jump %s x%s", tostring(base.JumpHeight), tostring(base.JumpSpeedMultiplier)) or ""
             ))
@@ -5013,22 +5100,18 @@ do
             ) or "BaseStats not in the tree yet")
         end
 
+        local macroNames = {edash="E-Dash", bhop="Bhop", holdBhop="Hold bhop", slide="Slide", slideHop="Slide hop", wallhop="Wallhop", spam="Spam jump"}
         local function refreshMacro()
-            local lc, mv, _, hrp = mvRig()
-            local state, hs = "-", 0
-            if lc and mv and hrp then
-                state = tostring(mv.State)
-                local v = hrp.AssemblyLinearVelocity
-                hs = math.sqrt(v.X * v.X + v.Z * v.Z)
+            if not mvFrame.Visible then return end
+            if macroBox.card.Visible then
+                local names = {}
+                for key, label in pairs(macroNames) do
+                    if MC[key] then table.insert(names, label) end
+                end
+                table.sort(names)
+                macroSet(setMacroStatus, "status", #names > 0 and table.concat(names, ", ") or "All macros off")
             end
-            local function flag(on)
-                return on and "ON" or "off"
-            end
-            macroSet(setMacroStatus, "status", string.format(
-                "edash %s   bhop %s   slide %s   hop %s   %s   %.0f studs/s",
-                flag(MC.edash), flag(MC.bhop or MC.holdBhop), flag(MC.slide), flag(MC.slideHop),
-                state, hs
-            ))
+            if not advanced.card.Visible then return end
             macroSet(setMacroStat, "stat", string.format(
                 "edash %dx   bhop %d peak %.0f   slide pin %d @%.0f   jump2 %dx   spam %d",
                 MC.edashCount, MC.bhopCount, MC.bhopPeak, MC.slidePin, MC.slideSpeed,
@@ -5040,10 +5123,10 @@ do
         S.macroRefresh = refreshMacro
         S.moveRefresh = refreshMove
         S.edashSyncBtns = function()
-            local k = edashKeys[MC.edashKeyIdx] or edashKeys[1]
-            pcall(function() edKeyBtn.Text = "Key: " .. k.name end)
-            local txt = MC.edashSlot == 0 and "Emote: Off" or ("Emote: Slot " .. tostring(MC.edashSlot))
-            pcall(function() edSlotBtn.Text = txt end)
+            edKey:set_value(keyNames[MC.edashKeyIdx] or keyNames[1], true)
+            edSlot:set_value(slotNames[MC.edashSlot+1] or slotNames[1], true)
+            setTicked(hopToggle, MC.edashHop)
+            powerSlider:set_value(MC.edashPower, true)
         end
     end
 
@@ -5055,9 +5138,1531 @@ do
         btn = btn,
         hbox = hbox,
         btnIn = btnIn,
-        textLabelIn = textLabelIn,
-        order = order,
-        rawContainer = rawContainer,
+        setTicked = setTicked,
+    })
+end
+
+do
+    local function initEvent(tab, ui)
+        local section, textLabel, chk = ui.section, ui.textLabel, ui.chk
+        local hbox, btnIn, setTicked = ui.hbox, ui.btnIn, ui.setTicked
+
+        tab:set_single_column(true)
+
+        local touch = UserInputService.TouchEnabled
+        local h = touch and 44 or 34
+        local itemH = touch and 52 or 42
+        local headH = touch and 30 or 24
+        local btnW = touch and 68 or 60
+        local btnH = touch and 44 or 30
+        local DANGER_DIST = 24
+        local prettyNames = {}
+        local lastText = {}
+
+        local function put(key, setter, text)
+            if lastText[key] ~= text then
+                lastText[key] = text
+                pcall(setter, text)
+            end
+        end
+
+        local function prettyName(raw)
+            local n = tostring(raw or "")
+            n = n:gsub("(%l)(%u)", "%1 %2")
+            n = n:gsub("(%a)(%d)", "%1 %2")
+            return n
+        end
+
+        local function itemLabel(id)
+            id = tonumber(id)
+            if not id then return "Item" end
+            local cached = prettyNames[id]
+            if cached then return cached end
+            local list = itemTable()
+            local entry = list and list[id]
+            if not entry or not entry.Name then return "Item " .. tostring(id) end
+            local name = prettyName(entry.Name)
+            prettyNames[id] = name
+            return name
+        end
+
+        local function comma(n)
+            n = math.floor(tonumber(n) or 0)
+            local sign = n < 0 and "-" or ""
+            local s = tostring(math.abs(n))
+            local r = s:reverse():gsub("(%d%d%d)", "%1,")
+            r = r:reverse()
+            if r:sub(1, 1) == "," then r = r:sub(2) end
+            return sign .. r
+        end
+
+        local function rateStr(rate)
+            rate = tonumber(rate)
+            if not rate then return "-" end
+            if rate == math.floor(rate) then return tostring(math.floor(rate)) end
+            local s = string.format("%.4f", rate)
+            s = s:gsub("0+$", ""):gsub("%.$", "")
+            return s
+        end
+
+        local function fmtDur(sec)
+            sec = math.max(0, math.floor(tonumber(sec) or 0))
+            local d = math.floor(sec / 86400)
+            local hh = math.floor((sec % 86400) / 3600)
+            local m = math.floor((sec % 3600) / 60)
+            local s = sec % 60
+            if d > 0 then return string.format("%dd %dh", d, hh) end
+            if hh > 0 then return string.format("%dh %dm", hh, m) end
+            if m > 0 then return string.format("%dm %02ds", m, s) end
+            return string.format("%ds", s)
+        end
+
+        local function serverNow()
+            local ok, t = pcall(function() return workspace:GetServerTimeNow() end)
+            if ok and type(t) == "number" then return t end
+            return os.time()
+        end
+
+        local function rewardLabel(r)
+            if type(r) ~= "table" then return tostring(r) end
+            local rt = tostring(r.Type or "")
+            local amount = tonumber(r.Amount) or 1
+            if rt == "Currency" then
+                local key = tostring(r.Key or "")
+                local name = key
+                if key == "Tickets" or key == "Stars" then
+                    name = amount == 1 and "Star" or "Stars"
+                elseif key == "Vouchers" then
+                    name = amount == 1 and "Voucher" or "Vouchers"
+                elseif key == "Experience" then
+                    name = "XP"
+                end
+                return comma(amount) .. " " .. name
+            elseif rt == "Item" then
+                return itemLabel(r.ItemId)
+            elseif rt == "Consumable" then
+                return itemLabel(r.ItemId) .. " x" .. comma(amount)
+            end
+            if r.ItemId then
+                return itemLabel(r.ItemId) .. (amount > 1 and (" x" .. comma(amount)) or "")
+            end
+            return rt ~= "" and rt or "Reward"
+        end
+
+        local function rewardsLabel(list)
+            if type(list) ~= "table" or #list == 0 then return "-" end
+            local out = {}
+            for _, r in ipairs(list) do out[#out + 1] = rewardLabel(r) end
+            return table.concat(out, " + ")
+        end
+
+        local function getEvent()
+            if S.eventMod then return S.eventMod end
+            local cl = ReplicatedStorage:FindFirstChild("Client")
+            local sv = cl and cl:FindFirstChild("Services")
+            local ud = sv and sv:FindFirstChild("UserData")
+            local mod = ud and ud:FindFirstChild("Event")
+            if mod then
+                local m = need(mod)
+                if m then S.eventMod = m; return m end
+            end
+            return nil
+        end
+
+        local function getShops()
+            if S.eventShops then return S.eventShops end
+            local cl = ReplicatedStorage:FindFirstChild("Client")
+            local sv = cl and cl:FindFirstChild("Services")
+            local ud = sv and sv:FindFirstChild("UserData")
+            local mod = ud and ud:FindFirstChild("Shops")
+            if mod then
+                local m = need(mod)
+                if m then S.eventShops = m; return m end
+            end
+            return nil
+        end
+
+        local function markRealOwned(id)
+            id = tonumber(id)
+            if not id or id < 0 then return end
+            if S.unlockBase and typeof(S.unlockBase) == "buffer" then
+                local byteIdx = math.floor(id / 8)
+                local base = S.unlockBase
+                if byteIdx >= buffer.len(base) then
+                    local grown = buffer.create(byteIdx + 1)
+                    buffer.copy(grown, 0, base, 0, buffer.len(base))
+                    S.unlockBase = grown
+                    base = grown
+                end
+                local mask = bit32.lshift(1, id % 8)
+                local old = buffer.readu8(base, byteIdx)
+                if bit32.band(old, mask) == 0 then
+                    buffer.writeu8(base, byteIdx, bit32.bor(old, mask))
+                end
+            else
+                if not S.ownedSet then refreshOwned() end
+                if S.ownedSet then S.ownedSet[id] = true end
+                task.delay(1.5, function()
+                    if not alive() then return end
+                    refreshOwned()
+                    S.eventDirty = true
+                    if S.refreshSoon then S.refreshSoon() end
+                end)
+            end
+        end
+
+        local function buildTrackers()
+            local tracker = gui:create_tab("Trackers", "file:star", "GAMEPLAY")
+            local top, track = dashboard(tracker, "Account overview", {"Quests", "Survival", "Boosters", "Event", "Account"})
+            local summary = metrics(top, {"Streak", "XP", "Currency"})
+            local quests = track("Quests", "Quest progress")
+            local medal = track("Quests", "Medal Quest")
+            local survival = track("Survival", "Revive & respawn")
+            local boosters = track("Boosters", "Active bonuses")
+            local account = track("Account", "Login & PlayWave")
+            local event = track("Event", "Event progress")
+            local readers = {}
+            local modules = {}
+            local function read(name, method, ...)
+                local mod = modules[name]
+                if not mod then
+                    local folder = ReplicatedStorage.Client.Services.UserData
+                    mod = need(folder:FindFirstChild(name))
+                    modules[name] = mod
+                end
+                return mod[method](...)
+            end
+            local function row(group, title, fn)
+                local _, set = textLabel(group, "Loading...", title)
+                table.insert(readers, function()
+                    if not group.card.Visible then return end
+                    local ok, value = pcall(fn)
+                    put(title, set, ok and value or "Data unavailable")
+                end)
+            end
+            local downSince, downCharacter
+            local function updateDowned(character, downed, now)
+                if not downed then
+                    downSince, downCharacter = nil, nil
+                elseif not downSince or character ~= downCharacter then
+                    downSince, downCharacter = now, character
+                end
+            end
+            local function shown(node)
+                if not node then return false end
+                while node and node ~= LP.PlayerGui do
+                    if node:IsA("GuiObject") and not node.Visible then return false end
+                    if node:IsA("ScreenGui") and not node.Enabled then return false end
+                    node = node.Parent
+                end
+                return node ~= nil
+            end
+            local function offer(button)
+                if not shown(button) then return "Not shown" end
+                if not button:IsA("GuiButton") then return "Unknown" end
+                return button.Interactable and button.Active and "Offered" or "Disabled"
+            end
+            local function respawnUI()
+                local gameUI = LP.PlayerGui:FindFirstChild("Game")
+                return gameUI and gameUI:FindFirstChild("Respawn")
+            end
+            row(survival, "Character", function()
+                local ui = respawnUI()
+                local respawn = ui and ui:FindFirstChild("Respawn")
+                local timer = respawn and respawn:FindFirstChild("Timer", true)
+                if shown(timer) and timer:IsA("TextLabel") then return timer.Text end
+                if downSince then return "Downed · observed for " .. fmtDur(os.clock()-downSince) end
+                if ui and shown(ui:FindFirstChild("Death")) then return "Dead" end
+                return localChar() and "In round" or "Outside round"
+            end)
+            row(survival, "Vouchers", function()
+                if not read("Revives", "IsReady") then return "Loading..." end
+                return string.format("Balance: %d · Revive: %d · Respawn: %d", read("Revives", "Balance"),
+                    read("Revives", "Cost", "Revive"), read("Revives", "Cost", "Respawn"))
+            end)
+            local alerts = true
+            local lastOffer = {}
+            local autoLast = 0
+            local autoTried = {}
+            local function survivalToggle(label, field)
+                local widget = chk(survival, {Label = label, Value = S[field] == true, Callback = function(_, on)
+                    S[field] = on and true or false
+                    table.clear(lastOffer)
+                    table.clear(autoTried)
+                end})
+                return widget
+            end
+            chk(survival, {Label = "Notify when revive or respawn is available", Value = true, Callback = function(_, on)
+                alerts = on
+                table.clear(lastOffer)
+            end})
+            local reviveChk = survivalToggle("Auto self revive when downed (official button)", "autoSelfRevive")
+            local respawnChk = survivalToggle("Auto respawn at spawn point when dead", "autoSpawnRespawn")
+            local adChk = survivalToggle("Use Watch Ad if Voucher is insufficient", "autoWatchAd")
+            S.survivalSync = function()
+                setTicked(reviveChk, S.autoSelfRevive)
+                setTicked(respawnChk, S.autoSpawnRespawn)
+                setTicked(adChk, S.autoWatchAd)
+            end
+            local function pressOffer(button)
+                if not button then return false, "offer unavailable" end
+                if type(firesignal) ~= "function" then return false, "firesignal unavailable" end
+                return pcall(firesignal, button.Activated)
+            end
+            local function tryAuto(action, voucherButton, adButton)
+                local want = action == "Revive" and S.autoSelfRevive or S.autoSpawnRespawn
+                if not want or autoTried[action] or os.clock() - autoLast < 1 then return false end
+                local cost, balance
+                local okReady, ready = pcall(read, "Revives", "IsReady")
+                if okReady and ready then
+                    local okCost, c = pcall(read, "Revives", "Cost", action)
+                    local okBal, b = pcall(read, "Revives", "Balance")
+                    if okCost then cost = c end
+                    if okBal then balance = b end
+                end
+                local canBuy = okReady and ready and type(cost) == "number" and type(balance) == "number" and balance >= cost
+                local voucherReady = offer(voucherButton) == "Offered"
+                local adReady = offer(adButton) == "Offered"
+                if not voucherReady and canBuy then
+                    local okAvail, available = pcall(read, "Revives", "IsAvailable", action)
+                    voucherReady = okAvail and available and true or false
+                end
+                if voucherReady and canBuy then
+                    autoLast = os.clock()
+                    autoTried[action] = true
+                    local ok, err = pcall(read, "Revives", "Purchase", action)
+                    S.survivalStatus = ok and ("Requested " .. action:lower() .. " with Voucher") or "Auto action failed"
+                    gui:notify({
+                        type = ok and "info" or "warning", title = "Auto " .. action,
+                        text = ok and ("Requested via Evade with " .. cost .. (cost == 1 and " Voucher." or " Vouchers."))
+                            or ("Request failed: " .. tostring(err)),
+                    })
+                    return true
+                elseif adReady and S.autoWatchAd then
+                    autoLast = os.clock()
+                    autoTried[action] = true
+                    local ok, err = pressOffer(adButton)
+                    S.survivalStatus = ok and ("Opened Watch Ad for " .. action:lower()) or "Auto action failed"
+                    gui:notify({
+                        type = ok and "info" or "warning", title = "Auto " .. action,
+                        text = ok and "Opening Watch Ad." or ("Could not open Watch Ad: " .. tostring(err)),
+                    })
+                    return true
+                end
+                return false
+            end
+            local function alertOffer(action, voucher, ad, cost, balance)
+                local choices = {}
+                if voucher and type(cost) == "number" and cost > 0 and type(balance) == "number" and balance >= cost then
+                    table.insert(choices, cost .. (cost == 1 and " Voucher" or " Vouchers"))
+                end
+                if ad then table.insert(choices, "Watch Ad") end
+                local message = table.concat(choices, " or ")
+                if message == lastOffer[action] then return end
+                lastOffer[action] = message
+                if message ~= "" then
+                    gui:notify({type = "info", title = action .. " available", text = message .. ". Confirm in Evade."})
+                end
+            end
+            local function offers(root, action)
+                if not root then
+                    lastOffer[action] = nil
+                    return "Data unavailable"
+                end
+                local ad = root:FindFirstChild(action .. "Ad", true)
+                local button = root:FindFirstChild(action, true)
+                local voucherState, adState = offer(button), offer(ad)
+                if alerts then
+                    local cost, balance
+                    if voucherState == "Offered" then
+                        local ok, price, amount = pcall(function()
+                            if read("Revives", "IsReady") then return read("Revives", "Cost", action), read("Revives", "Balance") end
+                        end)
+                        if ok then cost, balance = price, amount end
+                    end
+                    alertOffer(action, voucherState == "Offered", adState == "Offered", cost, balance)
+                end
+                local text = "Voucher: " .. voucherState .. " · Watch Ad: " .. adState
+                for _, source in pairs({ad, button}) do
+                    local cd = source:FindFirstChild("Cooldown", true)
+                    if shown(cd) and cd:IsA("TextLabel") and cd.Text ~= "" then
+                        return text .. " · Cooldown: " .. cd.Text
+                    end
+                end
+                return text .. " · Cooldown: unknown"
+            end
+            local _, setRevive = textLabel(survival, "Loading...", "Self revive")
+            local _, setRespawn = textLabel(survival, "Loading...", "Respawn")
+            local slot, nextCheck = nil, 0
+            local function checkOffers()
+                local viewing = top.page.group.Visible and survival.card.Visible
+                local auto = S.autoSelfRevive or S.autoSpawnRespawn
+                if not (alerts or auto or viewing) then return end
+                local now = os.clock()
+                if now < nextCheck then return end
+                nextCheck = now + 0.5
+                local ui = respawnUI()
+                local home = LP.PlayerGui:FindFirstChild("HomePage")
+                if not home or not slot or not slot:IsDescendantOf(home) then
+                    slot = home and home:FindFirstChild("RespawnSlot", true)
+                end
+                local downedRoot = ui and ui:FindFirstChild("Downed")
+                local respawnRoot = slot and slot.Parent
+                local revive = offers(downedRoot, "Revive")
+                local respawn = offers(respawnRoot, "Respawn")
+                local reviveShown = downedRoot ~= nil and shown(downedRoot)
+                local respawnShown = (ui ~= nil and shown(ui:FindFirstChild("Death")))
+                    or (respawnRoot ~= nil and shown(respawnRoot))
+                if not reviveShown then autoTried.Revive = nil end
+                if not respawnShown then autoTried.Respawn = nil end
+                if S.autoSelfRevive and reviveShown then
+                    tryAuto("Revive", downedRoot:FindFirstChild("Revive", true), downedRoot:FindFirstChild("ReviveAd", true))
+                end
+                if S.autoSpawnRespawn and respawnShown then
+                    tryAuto("Respawn", respawnRoot and respawnRoot:FindFirstChild("Respawn", true), respawnRoot and respawnRoot:FindFirstChild("RespawnAd", true))
+                end
+                if viewing then
+                    put("Self revive", setRevive, revive)
+                    put("Respawn", setRespawn, respawn)
+                end
+            end
+            local questRows = {}
+            row(quests, "Quests", function()
+                local ok, view = pcall(read, "Quests", "GetView")
+                local n = 0
+                if ok and view then
+                    for _, line in ipairs(view.Lines) do
+                        for _, q in ipairs(line.Quests) do
+                            n += 1
+                            if not questRows[n] then
+                                local label, set = textLabel(quests, "", "Quest " .. n)
+                                questRows[n] = {label = label, set = set, bar = progressBar(quests)}
+                            end
+                            local r, def = questRows[n], q.Def or {}
+                            local ratio = q.Completed and 1 or math.clamp(q.Ratio or 0, 0, 1)
+                            r.label:set_visible(true)
+                            r.label:set_title(def.Title or def.Name or def.Description or "Quest " .. n)
+                            r.set(q.Completed and "Completed" or string.format("Active · %.0f%%", ratio*100))
+                            r.bar(ratio)
+                        end
+                    end
+                end
+                for i = n+1, #questRows do
+                    questRows[i].label:set_visible(false)
+                    questRows[i].bar(nil)
+                end
+                if not ok then return "Data unavailable" end
+                return view and string.format("%d/%d complete", view.Completed, view.Total) or "No active quests"
+            end)
+            row(medal, "Medal Quest", function()
+                local m = read("MedalQuest", "Get")
+                if not m.Offered and not m.Claimed then return "Not offered on this account" end
+                local lines = {m.Claimed and "Claimed" or m.Completed and "Complete" or m.Linked and "Linked" or "Not linked"}
+                for i, step in ipairs(m.Steps or {}) do
+                    if type(step) == "table" then
+                        table.insert(lines, (step.Title or step.Name or "Step " .. i) .. (step.Completed and " · Done" or " · Pending"))
+                    end
+                end
+                if m.Reward then table.insert(lines, "Reward: " .. itemLabel(m.Reward)) end
+                return table.concat(lines, "\n")
+            end)
+            row(account, "Daily login", function()
+                return string.format("Streak: %d days · %s", read("DailyLogin", "Streak"), read("DailyLogin", "CanClaim") and "Ready to claim" or "Not claimable")
+            end)
+            row(account, "PlayWave", function()
+                return string.format("%s · XP ×%g · Currency ×%g", read("PlayWave", "IsVerified") and "Verified" or "Unverified", read("PlayWave", "GetXpMultiplier"), read("PlayWave", "GetCurrencyMultiplier"))
+            end)
+            row(boosters, "Boosters", function()
+                local lines = {}
+                for id, expiry in pairs(read("Boosters", "Active")) do
+                    table.insert(lines, itemLabel(id) .. " · " .. fmtDur(expiry - serverNow()))
+                end
+                table.sort(lines)
+                return #lines > 0 and table.concat(lines, "\n") or "No active boosters"
+            end)
+            row(boosters, "Multipliers", function()
+                local lines = {}
+                for _, m in ipairs(read("Multipliers", "GetDisplayAll")) do
+                    table.insert(lines, string.format("%s ×%g", m.Title or "Bonus", m.Mult))
+                end
+                return #lines > 0 and table.concat(lines, "\n") or "No active multipliers"
+            end)
+            row(event, "Featured Missions", function()
+                local lines = {}
+                for _, m in ipairs(read("Event", "GetFeaturedMissions")) do
+                    local def = m.Def or {}
+                    table.insert(lines, string.format("%s · %d/%d", def.Title or "Mission", m.Progress or 0, m.Requirement or def.Requirement or 0))
+                end
+                return #lines > 0 and table.concat(lines, "\n") or "No featured missions"
+            end)
+            row(event, "Tier details", function()
+                local lines = {"Skipped tiers: " .. read("Event", "GetSkippedTiers")}
+                for _, t in ipairs(read("Event", "GetTierProgress")) do
+                    local progress = t.required > 0 and string.format(" · %d/%d from previous tier", t.ownedFromPrevious, t.required) or ""
+                    table.insert(lines, string.format("Tier %d · %s%s", t.index, t.status, progress))
+                end
+                return table.concat(lines, "\n")
+            end)
+            local nextRefresh = 0
+            for _, group in ipairs({quests, survival, boosters, event, account}) do
+                group.card:GetPropertyChangedSignal("Visible"):Connect(function() nextRefresh = 0 end)
+            end
+            return function()
+                local character = localChar()
+                local dr = character and character.DataRegistry
+                local state = dr and dr:Get("State")
+                local down = dr and (dr:Get("Downed") == true or state == "Carried" or state == "Downed")
+                updateDowned(character, down, os.clock())
+                checkOffers()
+                if not top.page.group.Visible or os.clock() < nextRefresh then return end
+                nextRefresh = os.clock() + (survival.card.Visible and 0.5 or 2)
+                local function value(module, method, format)
+                    local ok, v = pcall(read, module, method)
+                    return ok and type(v) == "number" and string.format(format, v) or "—"
+                end
+                summary(value("DailyLogin", "Streak", "%d days"), value("PlayWave", "GetXpMultiplier", "×%g"), value("PlayWave", "GetCurrencyMultiplier", "×%g"))
+                for _, refresh in ipairs(readers) do refresh() end
+            end
+        end
+        S.refreshTrackers = buildTrackers()
+
+        local gStatus, eventPage = dashboard(tab, "Event", {"Overview", "Missions", "Shop", "Exchange"})
+        local eventMetrics = metrics(gStatus, {"Stars", "Tier", "Time left"})
+        local _, setEvStatus = textLabel(gStatus, "Waiting for event data...")
+        local eventBar = progressBar(gStatus, "Event progress")
+        eventBar(nil)
+        local gCollect = eventPage("Overview", "Auto-collect")
+        local information = eventPage("Overview", "Event information", 900)
+        local _, setEvTimers = textLabel(information, "-", "Countdown")
+        local _, setEvProgress = textLabel(gStatus, "-")
+
+        local _, setCollectStatus = textLabel(gCollect, "-", "Pickups")
+        S.eventAutoChk = chk(gCollect, {
+            Label = "Auto-collect Stars & Elf (teleport)",
+            Description = "Teleports to pickups. The game handles collection.",
+            Value = S.eventAutoCollect,
+            Callback = function(_, v)
+                S.eventAutoCollect = v and true or false
+                if not S.eventAutoCollect then
+                    S.eventTarget, S.eventTargetLabel, S.eventTargetDist, S.eventTargetKind = nil, nil, nil, nil
+                    S.eventAutoStatus = "Off"
+                end
+                say("event auto-collect " .. (S.eventAutoCollect and "on" or "off"))
+                S.refreshSoon()
+            end,
+        })
+        S.eventBoostChk = chk(gCollect, {
+            Label = "Also teleport to Speed / Jump / Invincibility boosts",
+            Value = S.eventCollectBoosts,
+            Callback = function(_, v)
+                S.eventCollectBoosts = v and true or false
+                S.eventTarget, S.eventTargetLabel, S.eventTargetDist, S.eventTargetKind = nil, nil, nil, nil
+                say("event boost pickups " .. (S.eventCollectBoosts and "on" or "off"))
+                S.refreshSoon()
+            end,
+        })
+        textLabel(information, "Pauses near nextbots, when downed or ragdolled, in lobby, or during movement macros.", "Auto-collect safety")
+
+        local gMissions = eventPage("Missions", "Weekly missions")
+        local _, setMissionStatus = textLabel(gMissions, "-", "Missions")
+        local helperRow = hbox(gMissions, h, 6)
+        local idleBtn = btnIn(helperRow, tab, {
+            Text = "Auto Idle: Off",
+            Size = UDim2.fromOffset(132, h),
+            LayoutOrder = 1,
+            Callback = function()
+                S.autoIdle = not S.autoIdle
+                S.lastAutoAt = os.clock()
+                if S.autoIdleChk then setTicked(S.autoIdleChk, S.autoIdle) end
+                say("idle emote " .. (S.autoIdle and "on" or "off"))
+                S.refreshSoon()
+            end,
+        })
+        local reviveBtn = btnIn(helperRow, tab, {
+            Text = "Auto Revive: Off",
+            Size = UDim2.fromOffset(132, h),
+            LayoutOrder = 2,
+            Callback = function()
+                S.autoRevive = not S.autoRevive
+                if S.autoReviveChk then setTicked(S.autoReviveChk, S.autoRevive) end
+                say("auto revive " .. (S.autoRevive and "on" or "off"))
+                S.refreshSoon()
+            end,
+        })
+        textLabel(gMissions, "Uses the existing Idle Emote and Auto Revive features only. Mission progress is never spoofed; other missions stay manual.", "Mission helpers")
+        local missionRows = {}
+
+        local gShop = eventPage("Shop", "Event shop")
+        local _, setShopNote = textLabel(gShop, "Loading event shop...", "Manual purchase")
+        local shopRows, shopKey = nil, nil
+        local tierFilter, query = "All tiers", ""
+        local function filterShop()
+            local header, matched
+            for _, r in ipairs(shopRows or {}) do
+                if r.kind == "head" then
+                    if header then header.Visible = matched end
+                    header, matched = r.row, false
+                else
+                    r.row.Visible = (tierFilter == "All tiers" or tierFilter == "Tier " .. r.index)
+                        and r.name.Text:lower():find(query, 1, true) ~= nil
+                    if r.row.Visible then matched = true end
+                end
+            end
+            if header then header.Visible = matched end
+        end
+        local tierPicker = gShop:create_dropdown({title = "Tier", options = {tierFilter}, default = tierFilter,
+            callback = function(v) tierFilter = v; filterShop() end})
+        inputIn(gShop, tab, {PlaceHolder = "Search items", Callback = function(_, v) query = v:lower(); filterShop() end})
+        local buyItem
+
+        local gMeter = eventPage("Overview", "Gifting meter", 600)
+        local _, setMeterText = textLabel(gMeter, "-", "Meter")
+        local gExchange = eventPage("Exchange", "Exchange rates")
+        local _, setExchangeText = textLabel(gExchange, "-", "Exchange")
+
+        local function ensureMissionRows(n)
+            while #missionRows < n do
+                local i = #missionRows + 1
+                local w, setter = textLabel(gMissions, "", "Weekly mission " .. i)
+                missionRows[i] = { bar = progressBar(gMissions), w = w, set = setter, title = "", body = "", vis = false }
+            end
+            for i, row in ipairs(missionRows) do
+                local vis = i <= n
+                if row.vis ~= vis then
+                    row.vis = vis
+                    if not vis then row.bar(nil) end
+                    pcall(function() row.w:set_visible(vis) end)
+                end
+            end
+        end
+
+        local function ensureSubscribed(E)
+            if S.eventSubscribed or not E then return end
+            S.eventSubscribed = true
+            local function onChange()
+                if not alive() then return end
+                S.eventDirty = true
+                if S.refreshSoon then S.refreshSoon() end
+            end
+            for _, name in ipairs({ "OnChanged", "OnPhaseChanged" }) do
+                local fn = E[name]
+                if type(fn) == "function" then
+                    local ok, unsub = pcall(fn, onChange)
+                    if ok and type(unsub) == "function" then
+                        table.insert(S.eventUnsubs, unsub)
+                    end
+                end
+            end
+            S.eventDirty = true
+        end
+
+        local function readSnapshot(E)
+            local okC, curName, cfg = pcall(function() return E.GetCurrent() end)
+            if not okC or curName == nil or cfg == nil then
+                return nil, "No active event"
+            end
+            local okP, phase = pcall(function() return E.GetPhase() end)
+            if not okP then return nil, "Event phase unavailable" end
+            phase = tostring(phase or "")
+            local okB, bal = pcall(function() return E.Balance() end)
+            local balance = okB and (tonumber(bal) or 0) or 0
+            local okTier, tier = pcall(E.GetProgressTier)
+            local okE, endsAt = pcall(function() return E.GetEndsAt() end)
+            endsAt = okE and tonumber(endsAt) or nil
+            local okS, secs = pcall(function() return E.SecondsUntilPhaseChange() end)
+            secs = okS and tonumber(secs) or nil
+            local okN, nextWeek = pcall(function() return E.GetNextWeekAt() end)
+            nextWeek = okN and tonumber(nextWeek) or nil
+            local okT, rawTiers = pcall(function() return E.GetTiers() end)
+            rawTiers = okT and type(rawTiers) == "table" and rawTiers or {}
+            local now = serverNow()
+            local evName = tostring((type(cfg) == "table" and cfg.Name) or (type(curName) == "string" and curName) or "Event")
+
+            local tiers = {}
+            local tierMap = {}
+            local prevIds = nil
+            local totalItems, ownedItems, completedTiers, openTiers = 0, 0, 0, 0
+            for i, raw in ipairs(rawTiers) do
+                if type(raw) == "table" then
+                    local index = tonumber(raw.Index) or i
+                    local rawItems = type(raw.Items) == "table" and raw.Items or {}
+                    local prevOwned = 0
+                    if i > 1 and prevIds then
+                        for _, pid in ipairs(prevIds) do
+                            if realOwned(pid) then prevOwned = prevOwned + 1 end
+                        end
+                    end
+                    local required = tonumber(raw.RequiredFromPrevious) or 0
+                    local timeOpen = raw.IsTimeOpen == true
+                    local chain = (i == 1) or (prevOwned >= required)
+                    local items, ids = {}, {}
+                    local owned = 0
+                    for _, it in ipairs(rawItems) do
+                        if type(it) == "table" then
+                            local id = tonumber(it.ItemId)
+                            if id then
+                                local price = tonumber(it.Price) or 0
+                                local own = realOwned(id)
+                                if own then owned = owned + 1 end
+                                items[#items + 1] = { id = id, price = price, owned = own, name = itemLabel(id) }
+                                ids[#ids + 1] = id
+                            end
+                        end
+                    end
+                    local allOwned = #items > 0 and owned == #items
+                    totalItems = totalItems + #items
+                    ownedItems = ownedItems + owned
+                    local tier = {
+                        Index = index,
+                        Items = items,
+                        Owned = owned,
+                        Total = #items,
+                        AllOwned = allOwned,
+                        TimeOpen = timeOpen,
+                        OpensAt = tonumber(raw.OpensAt),
+                        Required = required,
+                        PrevOwned = prevOwned,
+                        Chain = chain,
+                        Status = "Locked",
+                        Reason = "",
+                    }
+                    if allOwned then
+                        tier.Status = "Completed"
+                        completedTiers = completedTiers + 1
+                    elseif phase ~= "Active" then
+                        tier.Status = "Locked"
+                        tier.Reason = "Event not active"
+                    elseif not timeOpen then
+                        tier.Status = "Locked"
+                        if tier.OpensAt and tier.OpensAt > now then
+                            tier.Reason = "Opens in " .. fmtDur(tier.OpensAt - now)
+                        else
+                            tier.Reason = "Tier closed"
+                        end
+                    elseif not chain then
+                        tier.Status = "Locked"
+                        tier.Reason = string.format("Needs %d/%d from previous tier", prevOwned, required)
+                    else
+                        tier.Status = "Open"
+                        tier.Reason = "Open"
+                        openTiers = openTiers + 1
+                    end
+                    tiers[#tiers + 1] = tier
+                    tierMap[index] = tier
+                    prevIds = ids
+                end
+            end
+
+            local okM, missionWeeks = pcall(function() return E.GetMissionWeeks() end)
+            missionWeeks = okM and type(missionWeeks) == "table" and missionWeeks or {}
+            local weeks = {}
+            for _, wk in ipairs(missionWeeks) do
+                if type(wk) == "table" then
+                    local missions = {}
+                    local list = type(wk.Missions) == "table" and wk.Missions or {}
+                    local done = 0
+                    for _, mm in ipairs(list) do
+                        if type(mm) == "table" then
+                            local def = type(mm.Def) == "table" and mm.Def or {}
+                            local req = tonumber(mm.Requirement) or tonumber(def.Requirement) or 0
+                            local prog = tonumber(mm.Progress) or 0
+                            local completed = mm.Completed == true or (req > 0 and prog >= req)
+                            if completed then done = done + 1 end
+                            local mtype = tostring(def.Type or "")
+                            local hint = "Manual - not automated"
+                            if mtype == "Playtime" or mtype == "EmoteTime" then
+                                hint = "Helper: Auto Idle (toggle above or Automation tab)"
+                            elseif mtype == "Revives" then
+                                hint = "Helper: Auto Revive (toggle above or Automation tab)"
+                            end
+                            missions[#missions + 1] = {
+                                Id = tonumber(mm.Id) or 0,
+                                Title = tostring(def.Title or ("Mission " .. tostring(mm.Id or "?"))),
+                                Desc = tostring(def.Description or ""),
+                                Type = mtype,
+                                Progress = prog,
+                                Requirement = req,
+                                Completed = completed,
+                                Reward = rewardsLabel(def.Rewards),
+                                Hint = hint,
+                            }
+                        end
+                    end
+                    weeks[#weeks + 1] = {
+                        Week = tonumber(wk.Week) or (#weeks + 1),
+                        Missions = missions,
+                        Done = done,
+                        Total = #missions,
+                        Completed = wk.Completed == true or (#missions > 0 and done == #missions),
+                    }
+                end
+            end
+
+            local okMeter, meter = pcall(function() return E.GetMeter() end)
+            if not okMeter or type(meter) ~= "table" then meter = nil end
+            local okEx, exOpen = pcall(function() return E.IsExchangeOpen() end)
+            local exchangeOpen = okEx and exOpen == true
+
+            return {
+                Name = evName,
+                Phase = phase,
+                Balance = balance,
+                ValidBalance = okB and tonumber(bal) ~= nil,
+                ProgressTier = okTier and tonumber(tier) or nil,
+                EndsAt = endsAt,
+                PhaseSecs = secs,
+                NextWeekAt = nextWeek,
+                Now = now,
+                Tiers = tiers,
+                TierMap = tierMap,
+                CompletedTiers = completedTiers,
+                OpenTiers = openTiers,
+                TotalItems = totalItems,
+                OwnedItems = ownedItems,
+                Weeks = weeks,
+                Meter = meter,
+                ExchangeOpen = exchangeOpen,
+                GetExchangeRate = E.GetExchangeRate,
+                QuoteExchange = E.QuoteExchange,
+            }
+        end
+
+        local function destroyShopRows()
+            if not shopRows then return end
+            for _, r in ipairs(shopRows) do
+                if r.row then pcall(function() r.row:Destroy() end) end
+            end
+            shopRows, shopKey = nil, nil
+        end
+
+        local function buildShopRows(tiers)
+            local keyParts = {}
+            for _, t in ipairs(tiers) do
+                keyParts[#keyParts + 1] = tostring(t.Index) .. ":" .. tostring(#t.Items)
+            end
+            local key = table.concat(keyParts, "|")
+            if shopRows and shopKey == key then return end
+            destroyShopRows()
+            shopRows, shopKey = {}, key
+            local options = {"All tiers"}
+            for _, t in ipairs(tiers) do table.insert(options, "Tier " .. t.Index) end
+            if not table.find(options, tierFilter) then tierFilter = options[1] end
+            tierPicker:set_options(options, tierFilter)
+            for _, t in ipairs(tiers) do
+                local headRow = gShop._row(headH)
+                local headLbl = Instance.new("TextLabel")
+                headLbl.BackgroundTransparency = 1
+                headLbl.Position = UDim2.fromOffset(0, 0)
+                headLbl.Size = UDim2.new(1, 0, 1, 0)
+                headLbl.TextXAlignment = Enum.TextXAlignment.Left
+                headLbl.TextTruncate = Enum.TextTruncate.AtEnd
+                gui:style_inline(headLbl, true)
+                headLbl.Parent = headRow
+                shopRows[#shopRows + 1] = { kind = "head", row = headRow, lbl = headLbl, index = t.Index }
+                for _, it in ipairs(t.Items) do
+                    local row = gShop._row(itemH)
+                    local nameLbl = Instance.new("TextLabel")
+                    nameLbl.BackgroundTransparency = 1
+                    nameLbl.Position = UDim2.fromOffset(2, 0)
+                    nameLbl.Size = UDim2.new(1, -(btnW + 12), 0, 18)
+                    nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+                    nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+                    gui:style_inline(nameLbl)
+                    nameLbl.Parent = row
+                    local statLbl = Instance.new("TextLabel")
+                    statLbl.BackgroundTransparency = 1
+                    statLbl.Position = UDim2.fromOffset(2, 19)
+                    statLbl.Size = UDim2.new(1, -(btnW + 12), 0, 16)
+                    statLbl.TextXAlignment = Enum.TextXAlignment.Left
+                    statLbl.TextTruncate = Enum.TextTruncate.AtEnd
+                    gui:style_inline(statLbl)
+                    statLbl.TextSize = 11
+                    statLbl.Parent = row
+                    local buy = Instance.new("TextButton")
+                    buy.Name = "Buy"
+                    buy.AutoButtonColor = false
+                    buy.TextTruncate = Enum.TextTruncate.AtEnd
+                    buy.AnchorPoint = Vector2.new(1, 0.5)
+                    buy.Position = UDim2.new(1, 0, 0.5, 0)
+                    buy.Size = UDim2.fromOffset(btnW, btnH)
+                    gui:style_inline(buy)
+                    gui:select_inline(buy, false)
+                    local itemId = it.id
+                    buy.Activated:Connect(function() buyItem(itemId) end)
+                    buy.Parent = row
+                    shopRows[#shopRows + 1] = {
+                        kind = "item", row = row, name = nameLbl, stat = statLbl,
+                        buy = buy, index = t.Index, itemId = itemId,
+                    }
+                end
+            end
+        end
+
+        local function findTierItem(tier, id)
+            for _, it in ipairs(tier.Items) do
+                if it.id == id then return it end
+            end
+            return nil
+        end
+
+        local function renderShop(snap)
+            if not snap.Tiers or #snap.Tiers == 0 then
+                destroyShopRows()
+                return
+            end
+            buildShopRows(snap.Tiers)
+            local now = snap.Now
+            for _, r in ipairs(shopRows) do
+                local tier = snap.TierMap[r.index]
+                if r.kind == "head" then
+                    local text = ""
+                    if tier then
+                        if tier.Status == "Completed" then
+                            text = string.format("Tier %d · Completed · %d/%d owned", tier.Index, tier.Owned, tier.Total)
+                        elseif tier.Status == "Locked" then
+                            text = string.format("Tier %d · Locked · %s · %d/%d", tier.Index, tier.Reason, tier.Owned, tier.Total)
+                        else
+                            text = string.format("Tier %d · Open · %d/%d owned", tier.Index, tier.Owned, tier.Total)
+                        end
+                    end
+                    if r.lbl.Text ~= text then r.lbl.Text = text end
+                elseif tier then
+                    local item = findTierItem(tier, r.itemId)
+                    if item then
+                        local reason, available = "", false
+                        if item.owned then
+                            reason = "Owned"
+                        elseif snap.Phase ~= "Active" then
+                            reason = "Locked · event not active"
+                        elseif not tier.TimeOpen then
+                            if tier.OpensAt and tier.OpensAt > now then
+                                reason = "Locked · tier opens in " .. fmtDur(tier.OpensAt - now)
+                            else
+                                reason = "Locked · tier closed"
+                            end
+                        elseif not tier.Chain then
+                            reason = string.format("Locked · needs %d/%d from previous tier", tier.PrevOwned, tier.Required)
+                        elseif item.price > snap.Balance then
+                            reason = string.format("%s Stars · need %s more", comma(item.price), comma(item.price - snap.Balance))
+                        else
+                            reason = comma(item.price) .. " Stars"
+                            available = true
+                        end
+                        if S.eventBusy and not item.owned then
+                            if S.eventBusy == item.id then
+                                reason = "Purchase request running..."
+                            else
+                                reason = reason .. " · request running"
+                            end
+                            available = false
+                        end
+                        if r.name.Text ~= item.name then r.name.Text = item.name end
+                        if r.stat.Text ~= reason then r.stat.Text = reason end
+                        r.stat.TextTransparency = (available or item.owned) and 0 or 0.35
+                        local bt = item.owned and "Owned" or ((S.eventBusy == item.id) and "..." or "Beli")
+                        if r.buy.Text ~= bt then r.buy.Text = bt end
+                        local can = available and not S.eventBusy
+                        r.buy.Interactable = can
+                        gui:select_inline(r.buy, can)
+                        r.buy.TextTransparency = can and 0 or 0.55
+                    end
+                end
+            end
+            filterShop()
+        end
+
+        local function checkBuy(itemId)
+            itemId = tonumber(itemId)
+            if not itemId then return false, "invalid item" end
+            if S.eventBusy then return false, "another request is running" end
+            local E = getEvent()
+            if not E then return false, "event module unavailable" end
+            local okP, phase = pcall(function() return E.GetPhase() end)
+            if not okP or phase ~= "Active" then return false, "event is not active" end
+            local okT, tiers = pcall(function() return E.GetTiers() end)
+            if not okT or type(tiers) ~= "table" then return false, "event shop unavailable" end
+            local foundTier, foundItem, foundIndex, foundPrev = nil, nil, 0, 0
+            local prevIds = nil
+            for i, raw in ipairs(tiers) do
+                if type(raw) == "table" then
+                    local ids = {}
+                    local prevOwned = 0
+                    if i > 1 and prevIds then
+                        for _, pid in ipairs(prevIds) do
+                            if realOwned(pid) then prevOwned = prevOwned + 1 end
+                        end
+                    end
+                    local items = type(raw.Items) == "table" and raw.Items or {}
+                    for _, it in ipairs(items) do
+                        if type(it) == "table" then
+                            local id = tonumber(it.ItemId)
+                            if id then
+                                ids[#ids + 1] = id
+                                if id == itemId then
+                                    foundTier, foundItem, foundIndex, foundPrev = raw, it, i, prevOwned
+                                end
+                            end
+                        end
+                    end
+                    prevIds = ids
+                    if foundItem then break end
+                end
+            end
+            if not foundItem or not foundTier then return false, "item is not in the event shop" end
+            if realOwned(itemId) then return false, "already owned" end
+            local required = tonumber(foundTier.RequiredFromPrevious) or 0
+            if foundTier.IsTimeOpen ~= true then return false, "tier is not open yet" end
+            if foundIndex > 1 and foundPrev < required then
+                return false, string.format("tier needs %d/%d items from previous tier", foundPrev, required)
+            end
+            local price = tonumber(foundItem.Price) or 0
+            local okB, bal = pcall(function() return E.Balance() end)
+            local balance = okB and (tonumber(bal) or 0) or 0
+            if price > balance then
+                return false, string.format("not enough Stars (%s/%s)", comma(balance), comma(price))
+            end
+            local shops = getShops()
+            if not shops or type(shops.Purchase) ~= "function" then
+                return false, "official shop path unavailable"
+            end
+            return true, nil, price
+        end
+
+        buyItem = function(itemId)
+            if S.eventBusy then
+                say("event shop: request already running", "warn")
+                return
+            end
+            local ok, why, price = checkBuy(itemId)
+            if not ok then
+                say("event buy: " .. tostring(why), "warn")
+                if gui.notify then
+                    pcall(function() gui:notify({ type = "warning", title = "Event shop", text = tostring(why) }) end)
+                end
+                S.eventDirty = true
+                S.refreshSoon()
+                return
+            end
+            local shops = getShops()
+            if not shops then
+                say("event buy: shop unavailable", "warn")
+                return
+            end
+            local token = {}
+            S.eventBusy = tonumber(itemId)
+            S.eventBuyToken = token
+            S.eventDirty = true
+            S.refreshSoon()
+            local labelName = itemLabel(itemId)
+            task.spawn(function()
+                local okCall, bought = pcall(function() return shops.Purchase(itemId) end)
+                if S.eventBuyToken ~= token then return end
+                S.eventBusy = nil
+                S.eventBuyToken = nil
+                if not alive() then return end
+                if okCall and bought then
+                    markRealOwned(itemId)
+                    say("event shop: purchased " .. labelName .. " for " .. tostring(price or "?") .. " Stars", "info")
+                    if gui.notify then
+                        pcall(function() gui:notify({ type = "success", title = "Event shop", text = "Purchased " .. labelName }) end)
+                    end
+                else
+                    local whyFail = okCall and "server declined purchase" or tostring(bought)
+                    say("event shop: purchase failed - " .. tostring(whyFail), "warn")
+                    if gui.notify then
+                        pcall(function() gui:notify({ type = "warning", title = "Event shop", text = tostring(whyFail) }) end)
+                    end
+                end
+                S.eventDirty = true
+                S.refreshSoon()
+            end)
+        end
+
+        local function partPos(obj)
+            if obj:IsA("Model") then
+                local p = obj.PrimaryPart
+                return p and p.Position or nil
+            elseif obj:IsA("BasePart") then
+                return obj.Position
+            end
+            return nil
+        end
+
+        local function isBoostModel(model)
+            local nm = tostring(model.Name or "")
+            if nm:find("Speed") or nm:find("Jump") or nm:find("Invinc") then return true end
+            if model:FindFirstChild("Milk", true) or model:FindFirstChild("Milk2", true) then return true end
+            for _, key in ipairs({ "RewardType", "Subtype", "SubType", "Type", "TicketType" }) do
+                local ok, v = pcall(function() return model:GetAttribute(key) end)
+                if ok and type(v) == "string" then
+                    local low = v:lower()
+                    if low:find("speed") or low:find("jump") or low:find("invinc") then return true end
+                end
+            end
+            return false
+        end
+
+        local function isElfModel(m)
+            if not m or not m:IsA("Model") then return false end
+            local team = m:GetAttribute("Team")
+            if team == "Fleer" or m:GetAttribute("RoundFleer") == true then return true end
+            local ok, tagged = pcall(function() return CollectionService:HasTag(m, "TouchReward") end)
+            return ok and tagged == true
+        end
+
+        local function findElf(origin)
+            local folder = workspace:FindFirstChild("Players")
+            if not folder then return nil, nil, nil end
+            local best, bestPos, bestDist = nil, nil, math.huge
+            for _, m in ipairs(folder:GetChildren()) do
+                if m:IsA("Model") and m.PrimaryPart and isElfModel(m) and not S.eventSkip[m] and not S.eventElfTouched[m] then
+                    local pos = partPos(m)
+                    if pos then
+                        local d = origin and (pos - origin).Magnitude or 0
+                        if d < bestDist then best, bestPos, bestDist = m, pos, d end
+                    end
+                end
+            end
+            return best, bestPos, bestDist
+        end
+
+        local function findNearBot(origin, maxDist)
+            local folder = workspace:FindFirstChild("Players")
+            if not folder then return nil, math.huge end
+            local nearName, nearDist = nil, maxDist or math.huge
+            for _, m in ipairs(folder:GetChildren()) do
+                if m:IsA("Model") and not isElfModel(m) then
+                    local team = m:GetAttribute("Team")
+                    local isBot = team == "Nextbot" or m:GetAttribute("AI") == true
+                        or (team ~= "PlayerTeam" and not Players:FindFirstChild(m.Name))
+                    if isBot then
+                        local pos = partPos(m)
+                        if pos then
+                            local d = (pos - origin).Magnitude
+                            if d < nearDist then nearName, nearDist = m.Name, d end
+                        end
+                    end
+                end
+            end
+            return nearName, nearDist
+        end
+
+        local function macroActive()
+            local mc = S.macro
+            if type(mc) ~= "table" then return false end
+            return (mc.edash and os.clock() - mc.edashLast < 0.5) or mc.bhop == true
+                or (mc.holdBhop and UserInputService:IsKeyDown(Enum.KeyCode.Space))
+                or mc.slide == true or mc.slideHop == true or mc.wallhop == true or mc.spam == true
+        end
+
+        local function teleportTo(lc, targetPos, height)
+            if not lc or not lc.PrimaryPart or not lc.Model then return false end
+            local dest = targetPos + Vector3.new(0, height or 2, 0)
+            local cur = lc.PrimaryPart.Position
+            local dir = Vector3.new(targetPos.X - cur.X, 0, targetPos.Z - cur.Z)
+            local cf
+            if dir.Magnitude > 0.1 then
+                cf = CFrame.lookAt(dest, dest + dir.Unit)
+            else
+                local base = lc.Model:GetPivot()
+                cf = CFrame.new(dest) * (base - base.Position)
+            end
+            local ok = false
+            if CharacterService and type(CharacterService.RunTask) == "function" then
+                ok = pcall(function()
+                    CharacterService:RunTask(lc, "Teleport", { cf, true })
+                end)
+            end
+            if ok then return true end
+            ok = pcall(function()
+                lc.Model:PivotTo(cf)
+                if lc.PrimaryPart then
+                    lc.PrimaryPart.CFrame = cf
+                    lc.PrimaryPart.AssemblyLinearVelocity = Vector3.zero
+                end
+            end)
+            return ok
+        end
+
+        local function syncHelpers()
+            local idleText = "Auto Idle: " .. (S.autoIdle and "On" or "Off")
+            if idleBtn.Text ~= idleText then idleBtn.Text = idleText end
+            local reviveText = "Auto Revive: " .. (S.autoRevive and "On" or "Off")
+            if reviveBtn.Text ~= reviveText then reviveBtn.Text = reviveText end
+            gui:select_inline(idleBtn, S.autoIdle == true)
+            gui:select_inline(reviveBtn, S.autoRevive == true)
+        end
+
+        local function syncEvent()
+            syncHelpers()
+            local E = getEvent()
+            if not E then
+                eventMetrics("—", "—", "—")
+                eventBar(nil)
+                ensureMissionRows(0)
+                destroyShopRows()
+                put("evStatus", setEvStatus, "Event service not available yet.")
+                put("evTimers", setEvTimers, "-")
+                put("evProgress", setEvProgress, "-")
+                put("collect", setCollectStatus, S.eventAutoCollect and (S.eventAutoStatus or "Scanning") or "Off")
+                put("missions", setMissionStatus, "-")
+                put("shop", setShopNote, "Event shop unavailable")
+                put("meter", setMeterText, "-")
+                put("exchange", setExchangeText, "-")
+                return
+            end
+            ensureSubscribed(E)
+            local snap, err = readSnapshot(E)
+            if not snap then
+                eventMetrics("—", "—", "—")
+                eventBar(nil)
+                ensureMissionRows(0)
+                put("evStatus", setEvStatus, tostring(err or "No active event"))
+                put("evTimers", setEvTimers, "-")
+                put("evProgress", setEvProgress, "-")
+                put("collect", setCollectStatus, S.eventAutoCollect and (S.eventAutoStatus or "Scanning") or "Off")
+                put("missions", setMissionStatus, "No weekly missions")
+                put("shop", setShopNote, "No active event")
+                put("meter", setMeterText, "No active event")
+                put("exchange", setExchangeText, "No active event")
+                if shopRows then destroyShopRows() end
+                return
+            end
+
+            local now = snap.Now
+            local phase = snap.Phase
+            put("evStatus", setEvStatus, snap.Name .. " · " .. phase)
+            local left = snap.EndsAt and (snap.EndsAt - now) or snap.PhaseSecs
+            local timeLine
+            if left and left > 0 then
+                timeLine = "Ends in " .. fmtDur(left)
+            elseif snap.EndsAt or snap.PhaseSecs then
+                timeLine = "Ended"
+            else
+                timeLine = "No timer"
+            end
+            local weekLine = ""
+            if #snap.Weeks > 0 then
+                local curWeek = snap.Weeks[1].Week
+                if snap.NextWeekAt and snap.NextWeekAt > now then
+                    weekLine = string.format(" · Week %d · next week in %s", curWeek, fmtDur(snap.NextWeekAt - now))
+                else
+                    weekLine = string.format(" · Week %d (final week)", curWeek)
+                end
+            end
+            eventMetrics(snap.ValidBalance and comma(snap.Balance) or "—", snap.ProgressTier or "—", (timeLine:gsub("^Ends in ", "")))
+            eventBar(snap.TotalItems > 0 and snap.OwnedItems / snap.TotalItems or nil)
+            put("evTimers", setEvTimers, timeLine .. weekLine)
+
+            put("evProgress", setEvProgress, string.format(
+                "Tiers: %d/%d completed · %d open · Items: %s/%s owned",
+                snap.CompletedTiers, #snap.Tiers, snap.OpenTiers,
+                comma(snap.OwnedItems), comma(snap.TotalItems)
+            ))
+
+            local collectText = S.eventAutoCollect and S.eventAutoStatus or "Off"
+            if S.eventAutoCollect and S.eventTargetLabel and S.eventTargetDist then
+                collectText ..= string.format("\nTarget: %s · %.0f studs", S.eventTargetLabel, S.eventTargetDist)
+            end
+            if snap.ValidBalance then
+                S.eventStartBalance = S.eventStartBalance or snap.Balance
+                collectText ..= string.format(" · Net Stars this session: %+d", snap.Balance - S.eventStartBalance)
+            end
+            put("collect", setCollectStatus, collectText)
+
+            local curWeekInfo = snap.Weeks[1]
+            local missionHead
+            if curWeekInfo then
+                missionHead = string.format("Week %d · %d/%d complete", curWeekInfo.Week, curWeekInfo.Done, curWeekInfo.Total)
+            else
+                missionHead = "No weekly missions available"
+            end
+            put("missions", setMissionStatus, missionHead)
+
+            if gMissions.card.Visible then
+                local flat = {}
+                for _, wk in ipairs(snap.Weeks) do
+                    for _, mm in ipairs(wk.Missions) do
+                        flat[#flat + 1] = { Week = wk.Week, Mission = mm }
+                    end
+                end
+                ensureMissionRows(#flat)
+                for i, entry in ipairs(flat) do
+                    local row = missionRows[i]
+                    local mm = entry.Mission
+                    local title = string.format("Week %d · %s%s", entry.Week, mm.Title, mm.Completed and " · Completed" or "")
+                    local req = mm.Requirement
+                    local prog = math.min(mm.Progress, req)
+                    local pct = req > 0 and math.floor(prog / req * 100) or (mm.Completed and 100 or 0)
+                    row.bar(pct/100)
+                    local stateText = mm.Completed and "Completed" or "In progress"
+                    local lines = {}
+                    if mm.Desc ~= "" then lines[#lines + 1] = mm.Desc end
+                    lines[#lines + 1] = string.format("Progress: %s / %s (%d%%) · %s", comma(prog), comma(req), pct, stateText)
+                    lines[#lines + 1] = "Reward: " .. mm.Reward
+                    lines[#lines + 1] = mm.Hint
+                    local body = table.concat(lines, "\n")
+                    if row.title ~= title then
+                        row.title = title
+                        pcall(function() row.w:set_title(title) end)
+                    end
+                    if row.body ~= body then
+                        row.body = body
+                        pcall(row.set, body)
+                    end
+                end
+
+            end
+            if #snap.Tiers > 0 then
+                if gShop.card.Visible then renderShop(snap) end
+            else
+                destroyShopRows()
+            end
+            local shopNote
+            if S.eventBusy then
+                shopNote = string.format("Manual only · request running: %s · balance %s Stars", itemLabel(S.eventBusy), comma(snap.Balance))
+            else
+                shopNote = string.format("Manual only (no auto-buy) · balance %s Stars", comma(snap.Balance))
+            end
+            put("shop", setShopNote, shopNote)
+
+            local meter = snap.Meter
+            if meter then
+                local value = tonumber(meter.Value) or 0
+                local milestones = type(meter.Milestones) == "table" and meter.Milestones or {}
+                local reached, paid = 0, 0
+                local nextMs, nextAt = nil, nil
+                for _, ms in ipairs(milestones) do
+                    if type(ms) == "table" then
+                        if ms.IsReached == true then reached = reached + 1 end
+                        if ms.IsPaid == true then paid = paid + 1 end
+                        local at = tonumber(ms.At)
+                        if at and at > value and (not nextAt or at < nextAt) then
+                            nextMs, nextAt = ms, at
+                        end
+                    end
+                end
+                local lines = {}
+                lines[#lines + 1] = string.format("Value: %s · milestones %d/%d reached · %d paid", comma(value), reached, #milestones, paid)
+                if nextMs and nextAt then
+                    lines[#lines + 1] = string.format("Next: %s (%s to go) · %s", comma(nextAt), comma(nextAt - value), rewardsLabel(nextMs.Rewards))
+                else
+                    lines[#lines + 1] = "All milestones reached"
+                end
+                local unseen = tonumber(meter.Unseen) or 0
+                if unseen > 0 then
+                    lines[#lines + 1] = string.format("Unseen rewards: %d (open the event page in-game)", unseen)
+                end
+                lines[#lines + 1] = "Filled by Robux gifting during the event; Star pickups do not add meter."
+                put("meter", setMeterText, table.concat(lines, "\n"))
+            else
+                put("meter", setMeterText, "No Gifting Meter data for this event.")
+            end
+
+            if snap.ExchangeOpen then
+                local lines = { "Exchange is OPEN" }
+                for _, target in ipairs({ "Tokens", "Points", "Experience" }) do
+                    local okR, rate = pcall(function() return snap.GetExchangeRate(target) end)
+                    rate = okR and tonumber(rate) or nil
+                    local okQ, need, gain = pcall(function()
+                        local a, b = snap.QuoteExchange(target, 100)
+                        return a, b
+                    end)
+                    need = okQ and tonumber(need) or 0
+                    gain = okQ and tonumber(gain) or 0
+                    local labelTxt = target == "Experience" and "XP" or target
+                    if rate and rate > 0 then
+                        if need > 0 and gain > 0 then
+                            lines[#lines + 1] = string.format("%s Stars -> %s %s (1 Star = %s)", comma(need), comma(gain), labelTxt, rateStr(rate))
+                        else
+                            lines[#lines + 1] = string.format("1 Star = %s %s", rateStr(rate), labelTxt)
+                        end
+                    end
+                end
+                if #lines == 1 then lines[2] = "No exchange rates available" end
+                put("exchange", setExchangeText, table.concat(lines, "\n"))
+            else
+                put("exchange", setExchangeText, "Closed · exchange opens after the event ends (phase Exchange).")
+            end
+        end
+
+        local E0 = getEvent()
+        if E0 then ensureSubscribed(E0) end
+
+        local lastSync = 0
+        S.eventRefresh = function(force)
+            if not force and not gStatus.page.group.Visible and S.eventStartBalance and not S.eventDirty then return end
+            local now = os.clock()
+            if not force and not S.eventDirty and (now - lastSync) < 0.7 then return end
+            S.eventDirty = false
+            lastSync = now
+            pcall(syncEvent, force)
+        end
+
+        local function clearTarget()
+            S.eventTarget, S.eventTargetLabel, S.eventTargetDist, S.eventTargetKind = nil, nil, nil, nil
+            S.eventTargetAttempts = 0
+        end
+
+        loop(function()
+            while alive() do
+                task.wait(0.25)
+                if not alive() then break end
+                if not S.eventAutoCollect then
+                    clearTarget()
+                    S.eventAutoStatus = "Off"
+                else
+                    local tickNow = os.clock()
+                    local lc = localChar()
+                    local hh = humanoid()
+                    local pause = nil
+                    if not lc or not lc.PrimaryPart then
+                        pause = "Waiting for round"
+                        hh = nil
+                    elseif not hh then
+                        pause = "Character not ready"
+                    elseif (tonumber(hh.Health) or 0) <= 0 then
+                        pause = "Downed"
+                    elseif isRagdolled() then
+                        pause = "Ragdolled"
+                    end
+                    if not pause and lc and lc.DataRegistry then
+                        local okSt, st = pcall(function() return lc.DataRegistry:Get("State") end)
+                        if okSt and (st == "Downed" or st == "Carried" or st == "Ragdolling" or st == "Stunned") then
+                            pause = "State: " .. tostring(st)
+                        end
+                        if not pause then
+                            local okD, downed = pcall(function() return lc.DataRegistry:Get("Downed") end)
+                            if okD and downed == true then pause = "Downed" end
+                        end
+                    end
+                    if not pause and macroActive() then pause = "Movement macro active" end
+                    local origin = (not pause and lc and lc.PrimaryPart) and lc.PrimaryPart.Position or nil
+
+                    if not pause and origin then
+                        local now = tickNow
+                        local nearName, nearDist = findNearBot(origin, DANGER_DIST)
+                        if nearName then
+                            pause = string.format("Nextbot nearby: %s (%d studs)", nearName, math.floor(nearDist + 0.5))
+                        else
+                            for obj, exp in pairs(S.eventSkip) do
+                                if exp <= now then S.eventSkip[obj] = nil end
+                            end
+                            local pick, pickPos, pickDist, pickLabel, pickKind = nil, nil, math.huge, nil, nil
+                            local current = S.eventTarget
+                            if current and current:IsDescendantOf(workspace) then
+                                local pos = partPos(current)
+                                if pos and not findNearBot(pos, DANGER_DIST) then
+                                    pick, pickPos, pickDist = current, pos, (pos - origin).Magnitude
+                                    pickLabel, pickKind = S.eventTargetLabel, S.eventTargetKind
+                                end
+                            end
+                            if not pick then
+                                local elf, elfPos = findElf(origin)
+                                if elf and elfPos then
+                                    if findNearBot(elfPos, DANGER_DIST) then
+                                        S.eventSkip[elf] = now + 5
+                                    else
+                                        pick, pickPos, pickDist, pickLabel, pickKind =
+                                            elf, elfPos, (elfPos - origin).Magnitude, "Elf", "Elf"
+                                    end
+                                end
+                            end
+                            if not pause and not pick then
+                                local effects = workspace:FindFirstChild("Effects")
+                                local tickets = effects and effects:FindFirstChild("Tickets")
+                                if not tickets then
+                                    pause = "Waiting for pickups"
+                                else
+                                    local nearBotBlocked = false
+                                    for _, m in ipairs(tickets:GetChildren()) do
+                                        local pos = partPos(m)
+                                        if pos then
+                                            local boost = m:IsA("Model") and isBoostModel(m) or false
+                                            local allow = (not boost) or S.eventCollectBoosts
+                                            local skipUntil = S.eventSkip[m]
+                                            if allow and (not skipUntil or skipUntil <= now) then
+                                                local d = (pos - origin).Magnitude
+                                                if d < pickDist then
+                                                    local botName = findNearBot(pos, DANGER_DIST)
+                                                    if botName then
+                                                        S.eventSkip[m] = now + 5
+                                                        nearBotBlocked = true
+                                                    else
+                                                        pick, pickPos, pickDist = m, pos, d
+                                                        pickLabel = boost and "Boost" or "Star"
+                                                        pickKind = boost and "Boost" or "Star"
+                                                    end
+                                                end
+                                            end
+                                        end
+                                    end
+                                    if not pick and nearBotBlocked then
+                                        pause = "Pickups near nextbot"
+                                    end
+                                end
+                            end
+
+                            if not pause then
+                                if not pick then
+                                    clearTarget()
+                                    S.eventAutoStatus = "No eligible pickups nearby"
+                                else
+                                    if pick ~= S.eventTarget then
+                                        S.eventTarget = pick
+                                        S.eventTargetKind = pickKind
+                                        S.eventTargetLastTp = -math.huge
+                                        S.eventTargetAttempts = 0
+                                    end
+                                    S.eventTargetLabel = pickLabel
+                                    S.eventTargetDist = pickDist
+                                    local reach = pickKind == "Elf"
+                                        and math.max(2, (tonumber(pick:GetAttribute("TouchRange")) or 6) - 1)
+                                        or 5
+                                    if pickDist <= reach then
+                                        S.eventAutoStatus = "Reached " .. pickLabel
+                                        if pickKind == "Elf" then S.eventElfTouched[pick] = true end
+                                        S.eventSkip[pick] = now + 5
+                                        clearTarget()
+                                    elseif now - S.eventTargetLastTp >= 1 then
+                                        if pickDist > 400 then
+                                            S.eventSkip[pick] = now + 10
+                                            S.eventAutoStatus = string.format("Skipping out-of-range %s (%d studs)", pickLabel, math.floor(pickDist + 0.5))
+                                            clearTarget()
+                                        elseif S.eventTargetAttempts >= 4 then
+                                            S.eventSkip[pick] = now + 10
+                                            S.eventAutoStatus = "Skipping unreachable " .. pickLabel
+                                            clearTarget()
+                                        else
+                                            S.eventTargetLastTp = now
+                                            S.eventTargetAttempts += 1
+                                            local okTp = teleportTo(lc, pickPos, pickKind == "Elf" and 1 or 2)
+                                            S.eventAutoStatus = okTp
+                                                and string.format("Checking %s · attempt %d/4", pickLabel, S.eventTargetAttempts)
+                                                or string.format("Teleport failed for %s", pickLabel)
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    if pause then
+                        clearTarget()
+                        S.eventAutoStatus = "Paused: " .. pause
+                    end
+                end
+            end
+        end)
+
+        pcall(syncEvent)
+    end
+
+    initEvent(T.Event, {
+        section = section,
+        textLabel = textLabel,
+        chk = chk,
+        hbox = hbox,
+        btnIn = btnIn,
         setTicked = setTicked,
     })
 end
@@ -5081,6 +6686,7 @@ local function refreshStatus()
         end
     end
     S.slotCount = slots
+    refreshEmotes(lo)
     local state = "-"
     if lc then
         local ok, v = pcall(function() return lc.DataRegistry:Get("State") end)
@@ -5113,35 +6719,6 @@ local function refreshStatus()
 	end
 end
 
-local function refreshSlots()
-    local lo = loadout()
-    local byId = S.emoteById or {}
-    for i = 1, 6 do
-        local b = UI.slotBtns[i]
-        if b then
-            local id = lo and tonumber(lo["EmoteSlot_" .. tostring(i)])
-            local name = id and (byId[id] and byId[id].name or tostring(id)) or "empty"
-            local text = tostring(i) .. " · " .. name
-            pcall(function() b.Text = text end)
-            local active = S.assignSlot == i
-            pcall(function()
-                gui:select_inline(b, active)
-            end)
-        end
-    end
-    if UI.playModeBtn then
-        local active = S.assignSlot == 0
-        pcall(function()
-            gui:select_inline(UI.playModeBtn, active)
-        end)
-    end
-    if S.assignSlot > 0 then
-        setSlotHint("click an emote to write slot " .. tostring(S.assignSlot))
-    else
-        setSlotHint("no slot selected - clicking an emote plays it")
-    end
-end
-
 local function refreshAuto()
     setAutoStatus(string.format(
         "idle emote %s   every %ds   last %s",
@@ -5157,79 +6734,6 @@ local function refreshAuto()
     ))
 end
 
-local function refreshCos()
-    local rig = rigModel()
-    local worn = cosWornCount()
-    local names = cosWornNames()
-    local shown = #names > 3 and (table.concat({ names[1], names[2], names[3] }, ", ") .. ", +" .. tostring(#names - 3))
-        or table.concat(names, ", ")
-    if shown == "" then shown = "nothing worn" end
-    setCosWorn(shown)
-    setCosStatus(string.format(
-        "in round %s   rig %s   worn %d   last %s",
-        localChar() and "yes" or "no",
-        rig and "yes" or "no",
-        worn,
-        S.cosLast
-    ))
-    local ownedCount = 0
-    local list = S.cosList or {}
-    for _, e in ipairs(list) do
-        if isOwned(e.id) then ownedCount = ownedCount + 1 end
-    end
-    setCosStatus2(string.format(
-        "%s   owned %d of %d   %s",
-        S.cosKind,
-        ownedCount,
-        #list,
-        S.cosError ~= "" and ("last error: " .. S.cosError) or "click an item to wear it"
-    ))
-    for i, k in ipairs(cosKinds) do
-        local b = kindBtns[i]
-        if b then
-            pcall(function()
-                gui:select_inline(b, S.cosKind == k.key)
-            end)
-        end
-    end
-    renderWorn()
-end
-
-local function refreshCarry()
-    local list = S.carryList or carryItems()
-    local rig = carryRig()
-    setCarryStatus(string.format(
-        "in round %s   rig %s   %s   playing %s",
-        localChar() and "yes" or "no",
-        rig and "yes" or "no",
-        (S.carryMode == "carried") and "carried pose" or "carry pose",
-        S.carryCurrentName
-    ))
-    local lc = localChar()
-    local charId = "-"
-    if lc and type(lc.DataRegistry) == "table" then
-        local okC, v = pcall(function() return lc.DataRegistry:Get("CarryItem") end)
-        if okC and v ~= nil then charId = tostring(v) end
-    end
-    setCarryHint(string.format(
-        "%d carries   %s   char %s   %s",
-        #list,
-        S.carrySlotWrote and ("slot " .. tostring(S.carrySlotWrote)) or "slot untouched",
-        charId,
-        S.carryError ~= "" and ("last error: " .. S.carryError) or "click a carry to play it"
-    ))
-    if carryCarrierBtn then
-        pcall(function()
-            gui:select_inline(carryCarrierBtn, S.carryMode == "carry")
-        end)
-    end
-    if carryCarriedBtn then
-        pcall(function()
-            gui:select_inline(carryCarriedBtn, S.carryMode == "carried")
-        end)
-    end
-end
-
 local function refreshInv()
     local live = 0
     if Inventory then
@@ -5238,23 +6742,17 @@ local function refreshInv()
     end
     local real = 0
     if S.unlockBase then real = #invBits(S.unlockBase) end
-    setInvStatus(string.format(
-        "spoof %s   shown owned %d   real owned %s",
-        S.unlockOn and "on" or "off",
-        live,
-        S.unlockOn and tostring(real) or tostring(live)
-    ))
     setInvStatus2(S.unlockOn
         and "registry shown as owned - local only; Equip is still the server's call"
         or "real inventory - nothing spoofed")
-    setInvCount(S.unlockOn and (tostring(S.unlockCount) .. " ids") or (tostring(live) .. " ids"))
     local touched = 0
     local lo = loadout()
     if lo then
         for _, v in pairs(lo) do
-            if v then touched = touched + 1 end
+            if v and v ~= 0 then touched = touched + 1 end
         end
     end
+    invMetrics(S.unlockOn and real or live, S.unlockOn and math.max(0, live-real) or 0, touched)
     setEqStatus(string.format(
         "slots %d filled   %s",
         touched,
@@ -5269,7 +6767,6 @@ end
 
 local function refreshAll()
 	pcall(refreshStatus)
-	pcall(refreshSlots)
 	pcall(refreshAuto)
 	if S.extrasRefresh then pcall(S.extrasRefresh) end
 	pcall(carryRegSync)
@@ -5279,9 +6776,8 @@ local function refreshAll()
 	if S.visRefresh then pcall(S.visRefresh) end
 	if S.moveRefresh then pcall(S.moveRefresh) end
 	if S.macroRefresh then pcall(S.macroRefresh) end
-	if S.pendingRender then pcall(renderGrid) end
-	if S.carryPendingRender then pcall(renderCarryGrid) end
-	if S.cosPendingRender then pcall(renderCosGrid) end
+	if S.eventRefresh then pcall(S.eventRefresh) end
+	if S.refreshTrackers then pcall(S.refreshTrackers) end
 end
 
 S.refreshAll = refreshAll
@@ -5306,6 +6802,16 @@ S.teardown = function(fromUi)
 	pcall(function() if S.macroStop then S.macroStop("reload") end end)
 	pcall(function() if S.moveStatsReset then S.moveStatsReset() end end)
 	pcall(function() if S.visReset then S.visReset() end end)
+	for _, unsub in ipairs(S.eventUnsubs or {}) do
+		pcall(unsub)
+	end
+	S.eventUnsubs = {}
+	S.eventSubscribed = false
+	S.eventDirty = false
+	S.eventTarget, S.eventTargetLabel, S.eventTargetDist, S.eventTargetKind = nil, nil, nil, nil
+	S.eventElfTouched = setmetatable({}, { __mode = "k" })
+	S.eventSkip = {}
+	S.eventBusy, S.eventBuyToken = nil, nil
 	pcall(stopEmote)
 	pcall(stopCarry)
 	pcall(restoreCarrySlot)

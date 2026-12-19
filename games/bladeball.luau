@@ -2612,14 +2612,14 @@ G.BBAP = api
 if headlessMode then return api end
 
 local guiLib = G.NSMW_GUI
-if type(guiLib) ~= "table" then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 then
 	local ok, body = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau") end)
 	if ok and type(body) == "string" then
 		local chunk = loadstring(body)
 		if chunk then local ok2, lib = pcall(chunk); if ok2 and type(lib) == "table" then guiLib = lib end end
 	end
 end
-if type(guiLib) ~= "table" then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 then
 	warn("[nsmw/bladeball] ui/lib.luau unavailable - autoparry keeps running headless.")
 	return api
 end

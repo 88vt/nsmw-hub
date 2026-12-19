@@ -1618,7 +1618,7 @@ end)
 
 -- UI bootstrap (NSMW standalone GUI)
 local guiLib = G.NSMW_GUI
-if type(guiLib) ~= "table" then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 then
     local okB, body = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau") end)
     if okB and type(body) == "string" then
         local chunk = loadstring(body, "=nsmw-gui")
@@ -1628,7 +1628,7 @@ if type(guiLib) ~= "table" then
         end
     end
 end
-if type(guiLib) ~= "table" then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 then
     warn("[nsmw/anime] ui/lib.luau unavailable (stopped)")
     S.teardown()
     return "nsmw/anime: ui unavailable"
@@ -1661,7 +1661,7 @@ local function buildUI()
     local claimTab = ui:create_tab("Claim", "file:mail", "Farm")
     local upgTab = ui:create_tab("Upgrade", "file:flame", "Farm")
     local crewTab = ui:create_tab("Crew", "file:player", "Crew")
-    local collTab = ui:create_tab("Collection", "file:scroll", "Crew")
+    local collTab = ui:create_tab("Collection", "file:collection", "Crew")
     local presetTab = ui:create_tab("Presets", "file:key", "Misc")
     local alertTab = ui:create_tab("Alerts", "file:info", "Misc")
     local codesTab = ui:create_tab("Codes & Info", "file:key", "Misc")

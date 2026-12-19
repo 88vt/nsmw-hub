@@ -16,53 +16,11 @@ local universes = {
     [9501409571] = "cursed",
     [10776692342] = "snipeanimals",
     [4777817887] = "bladeball",
+    [5166944221] = "deathball",
     [6739698191] = "violencedistrict",
 }
 
-local Players = game:GetService("Players")
-local TweenService = game:GetService("TweenService")
-local splashGui
-
-local function make(className, props)
-    local inst = Instance.new(className)
-    for k, v in pairs(props) do if k ~= "Parent" then inst[k] = v end end
-    if props.Parent then inst.Parent = props.Parent end
-    return inst
-end
-
-local function splashText(parent, text, y, size, color)
-    return make("TextLabel", {
-        Parent = parent, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, y),
-        Size = UDim2.new(0.9, 0, 0, size + 12), BackgroundTransparency = 1, Font = Enum.Font.GothamBold,
-        Text = text, TextColor3 = color, TextSize = size, TextStrokeColor3 = Color3.new(), TextStrokeTransparency = 0.45,
-    })
-end
-
-local function showSplash()
-    local lp = Players.LocalPlayer
-    local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
-    if not pg then return end
-    local gui = make("ScreenGui", { Name = "NSMW_Splash", IgnoreGuiInset = true, ResetOnSpawn = false, DisplayOrder = 100 })
-    local bg = make("Frame", { Parent = gui, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0 })
-    splashText(bg, "discord.gg/nsmw", 0.5, 26, Color3.fromRGB(255, 255, 255))
-    splashText(bg, "loading ...", 0.56, 14, Color3.fromRGB(200, 200, 210))
-    gui.Parent = pg
-    splashGui = gui
-    pcall(function() getgenv().__NSMW_SPLASH_AT = os.clock() end)
-end
-
-local function hideSplash()
-    local gui = splashGui
-    if not gui then return end
-    splashGui = nil
-    for _, d in ipairs(gui:GetDescendants()) do
-        if d:IsA("TextLabel") then TweenService:Create(d, TweenInfo.new(0.3), { TextTransparency = 1 }):Play() end
-    end
-    task.delay(0.45, function() pcall(function() gui:Destroy() end) end)
-end
-
 local function die(msg)
-    hideSplash()
     warn("[nsmw] " .. tostring(msg))
     return nil
 end
@@ -84,40 +42,30 @@ do
     if #missing > 0 then return die("executor missing: " .. table.concat(missing, ", ")) end
 end
 
-showSplash()
-
 local env = getgenv()
 env.__NSMW = env.__NSMW or {}
 
+local function compile(path)
+    local ok, body = pcall(function() return game:HttpGet(base .. path) end)
+    if not ok or type(body) ~= "string" or #body < 64 then return nil, path .. ": download failed: " .. tostring(body) end
+    return loadstring(body, "=" .. path)
+end
+
+local chunk, err = compile("games/" .. slug .. ".luau")
+if not chunk then return die(err) end
+local buildUI, uiErr = compile("ui/lib.luau")
+if not buildUI then return die(uiErr) end
+local ready, library = pcall(buildUI)
+if not ready or type(library) ~= "table" or library.version ~= 2 or type(library.new) ~= "function" then
+    return die("UI initialization failed: " .. tostring(library))
+end
+
 local prev = env.__NSMW[slug]
 if prev and type(prev.unload) == "function" then pcall(prev.unload) end
-
-local function fetch(path)
-    local ok, body = pcall(function() return game:HttpGet(base .. path) end)
-    if not ok or type(body) ~= "string" or #body < 64 then return nil, tostring(body) end
-    return body
-end
-
-local src, err = fetch("games/" .. slug .. ".luau")
-if not src then return die("download failed: " .. tostring(err)) end
-
-local function loadModule(path, chunkName, envKey)
-    local modSrc = fetch(path)
-    if not modSrc then return end
-    local modChunk = loadstring(modSrc, chunkName)
-    if not modChunk then return end
-    local okMod, mod = pcall(modChunk)
-    if okMod and type(mod) == "table" then env[envKey] = mod end
-end
-
-loadModule("ui/lib.luau", "=nsmw-gui", "NSMW_GUI")
-
-local chunk, parseErr = loadstring(src, "=" .. slug)
-if not chunk then return die("parse failed: " .. tostring(parseErr)) end
+env.NSMW_GUI = library
 
 local ok, result = xpcall(chunk, debug.traceback)
 if not ok then return die("runtime: " .. tostring(result)) end
-hideSplash()
 
 local handle = {
     slug = slug,

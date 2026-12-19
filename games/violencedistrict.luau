@@ -2328,7 +2328,7 @@ end
 -- ── UI ───────────────────────────────────────────────────────────────────────
 
 local guiLib = G.NSMW_GUI
-if type(guiLib) ~= "table" then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 then
     local okU, body = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau") end)
     if okU and type(body) == "string" then
         local fn = loadstring(body, "=nsmw-gui")
@@ -2397,7 +2397,7 @@ end
 
 pcall(loadConfig)
 
-if type(guiLib) == "table" then
+if type(guiLib) == "table" and guiLib.version == 2 then
     G.NSMW_GUI = guiLib
     ui = guiLib.new({
         title = "NSMW  ·  Violence District",
@@ -2417,7 +2417,7 @@ if type(guiLib) == "table" then
     local killerTab = ui:create_tab("Killer", "file:shield", "Combat")
     local visualsTab = ui:create_tab("Visuals", "file:camera", "Visuals")
     local utilityTab = ui:create_tab("Utility", "file:player", "Utility")
-    local emoteTab = ui:create_tab("Emotes", "file:cosmetics", "Utility")
+    local emoteTab = ui:create_tab("Emotes", "file:emotes", "Utility")
 
     -- ESP & Radar
     do

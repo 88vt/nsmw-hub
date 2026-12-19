@@ -1,8 +1,6 @@
 -- NSMW · Dance Now!
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService        = game:GetService("RunService")
-local UserInputService  = game:GetService("UserInputService")
 local ContentProvider   = game:GetService("ContentProvider")
 local SoundService      = game:GetService("SoundService")
 
@@ -2006,7 +2004,7 @@ function S.findSong(query)
     return nil
 end
 
-local audioProbe = {}
+local audioProbe, songLengths = {}, {}
 
 function S.songAudioOk(song)
     local id = song and tostring(song.ID or "") or ""
@@ -2025,6 +2023,7 @@ function S.songAudioOk(song)
     local deadline = os.clock() + 2.5
     while not snd.IsLoaded and os.clock() < deadline do task.wait(0.05) end
     local ok = snd.IsLoaded == true and (snd.TimeLength or 0) > 0
+    if ok then songLengths[id] = snd.TimeLength end
     snd:Destroy()
 
     audioProbe[id] = ok
@@ -2157,9 +2156,9 @@ function S.setMode(modeId)
     return false, "mode stayed " .. tostring(Controller.currentMode)
 end
 
--- UI bootstrap (NSMW standalone GUI + native mini HUD)
+-- UI bootstrap (NSMW shared GUI and HUD)
 local guiLib = G.NSMW_GUI
-if type(guiLib) ~= "table" then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 then
     local okB, body = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau") end)
     if okB and type(body) == "string" then
         local chunk = loadstring(body, "=nsmw-gui")
@@ -2169,7 +2168,7 @@ if type(guiLib) ~= "table" then
         end
     end
 end
-if type(guiLib) ~= "table" then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 then
     warn("[nsmw/dance] ui/lib.luau unavailable; hub logic installed without window.")
     return "nsmw/dance: ui unavailable"
 end
@@ -2188,11 +2187,13 @@ local ui = guiLib.new({
 S.mainWindow = ui
 S.ui = {}
 S.hudVisible = S.hudVisible == true
+local hud = ui:create_hud({ name = "DanceHUD", dock = "right", width = 254, height = 44, detail_height = 148 })
+hud:set_visible(S.hudVisible)
 
 S.notify = function(text, kind)
     local out = "[nsmw/dance] " .. tostring(text)
     if kind == "warning" or kind == "error" then warn(out) else print(out) end
-    if ui and not ui._unloaded then ui:notify({ title = "Dance Now!", text = tostring(text), duration = 2.2 }) end
+    if ui and not ui._unloaded then ui:notify({ title = "Dance Now!", type = kind, text = tostring(text), duration = 2.2 }) end
 end
 
 local function addToggle(group, key, title, default, cb, desc)
@@ -2237,7 +2238,7 @@ local gLive = engineTab:create_group("Live", "right")
 local lblLive = gLive:create_label(nil, { title = "Status", text = "state -" })
 addToggle(gLive, "hud", "Show Mini HUD", S.hudVisible, function(v)
     S.hudVisible = v
-    if S.hudFrame then S.hudFrame.Visible = v end
+    hud:set_visible(v)
 end, "Draggable compact overlay")
 
 -- Grade tab
@@ -2257,7 +2258,8 @@ local gJudged = gradeTab:create_group("Judge Telemetry", "right")
 local lblLock = gJudged:create_label(nil, { title = "Judged", text = "judged -" })
 addBtn(gJudged, "judgeWindows", "Read Judge Windows", "Read", function()
     local okM, CJ = pcall(require, Shared.ClassicJudge)
-    local ok, win = okM and pcall(CJ.Windows, 120, 0.016)
+    if not okM then say("ClassicJudge unavailable", "error"); return end
+    local ok, win = pcall(CJ.Windows, 120, 0.016)
     if not ok or type(win) ~= "table" then say("Windows() failed", "error"); return end
     local ks = {}
     for k, v in pairs(win) do ks[#ks + 1] = k .. " " .. string.format("%.3f", v) .. "s" end
@@ -2375,45 +2377,60 @@ ui:create_settings({
     version = "v5",
     description = "Auto play, grade control and timing for Classic, One Two, Beat Up, Beat Rush, Bubble, Freestyle, Touch and Groove.",
     notes = "Piano and Karaoke are unsupported. No trade/gifting or account-state changes.",
-    reset_hud = function() if S.hudFrame then S.hudFrame.Position = UDim2.fromOffset(16, 96) end end,
 })
 
--- Compact draggable mini-HUD (toggled from Engine -> Show Mini HUD)
-local hudFrame = Instance.new("Frame")
-hudFrame.Name, hudFrame.Position, hudFrame.Size = "NSMW_DanceHUD", UDim2.fromOffset(16, 96), UDim2.fromOffset(272, 92)
-hudFrame.BackgroundColor3, hudFrame.BackgroundTransparency, hudFrame.BorderSizePixel, hudFrame.ZIndex = Color3.fromRGB(14, 14, 14), 0.1, 0, 180
-hudFrame.Visible = S.hudVisible
-Instance.new("UICorner", hudFrame).CornerRadius = UDim.new(0, 6)
-local hudStroke = Instance.new("UIStroke", hudFrame)
-hudStroke.Color, hudStroke.Thickness = Color3.fromRGB(36, 36, 36), 1
-local hudAccent = Instance.new("Frame", hudFrame)
-hudAccent.Size, hudAccent.BackgroundColor3, hudAccent.BorderSizePixel, hudAccent.ZIndex = UDim2.new(0, 3, 1, 0), Color3.fromRGB(245, 245, 245), 0, 181
-local hudTitle = Instance.new("TextLabel", hudFrame)
-hudTitle.Position, hudTitle.Size, hudTitle.BackgroundTransparency, hudTitle.Font, hudTitle.TextSize = UDim2.fromOffset(12, 6), UDim2.new(1, -20, 0, 16), 1, Enum.Font.GothamBold, 12
-hudTitle.TextColor3, hudTitle.TextXAlignment, hudTitle.Text, hudTitle.ZIndex = Color3.fromRGB(245, 245, 245), Enum.TextXAlignment.Left, "NSMW  •  Dance Now!", 181
-local hudBody = Instance.new("TextLabel", hudFrame)
-hudBody.Position, hudBody.Size, hudBody.BackgroundTransparency, hudBody.Font, hudBody.TextSize = UDim2.fromOffset(12, 24), UDim2.new(1, -20, 1, -28), 1, Enum.Font.GothamMedium, 11
-hudBody.TextColor3, hudBody.TextXAlignment, hudBody.TextYAlignment, hudBody.Text, hudBody.ZIndex = Color3.fromRGB(190, 190, 195), Enum.TextXAlignment.Left, Enum.TextYAlignment.Top, "-", 181
-hudFrame.Parent = ui._gui
-S.hudFrame = hudFrame
-
-do
-    local drag, startIn, startPos = false, nil, nil
-    hudFrame.InputBegan:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            drag, startIn, startPos = true, i.Position, hudFrame.Position
+local function buildDanceHud()
+    local right = Enum.TextXAlignment.Right
+    local head, detail = hud.head, hud.detail
+    ui:inline_icon(head, "songs", 18).Position = UDim2.fromOffset(11, 22)
+    hud:label(head, "Dance Now!", 35, 12, 96, 15, nil, true)
+    local state = hud:label(head, "", 131, 12, 79, 13, right, true)
+    local song = hud:label(detail, "", 14, 9, 132, 14, nil, true)
+    local bar = hud:label(detail, "", 146, 9, 94, 12, right)
+    local progress = hud:meter(detail, 14, 35, 226)
+    hud:label(detail, "Score", 14, 46, 120, 12)
+    local score = hud:label(detail, "", 14, 65, 120, 19, nil, true)
+    local grade = hud:label(detail, "", 134, 46, 106, 14, right, true)
+    local timing = hud:label(detail, "", 134, 65, 106, 13, right)
+    local map = hud:label(detail, "", 14, 95, 109, 13)
+    local lock = hud:label(detail, "", 123, 95, 117, 13, right)
+    local arrows = hud:label(detail, "", 14, 117, 109, 13)
+    local space = hud:label(detail, "", 123, 117, 117, 13, right)
+    local function gradeText(value)
+        local text = tostring(value or "--")
+        return text:sub(1, 1) .. text:sub(2):lower()
+    end
+    return function()
+        local data = Controller.CurrentSongData
+        local index = tonumber(Controller.liveBarIndex) or 0
+        local total = data and tonumber(data.TotalBars or data.BarCount)
+        local seconds = data and songLengths[tostring(data.ID)]
+        local barDuration = tonumber(Controller.currentBarDuration)
+        local mode = S.freestyleActive and ("Freestyle · " .. tostring(S.fsChosen or "--"))
+            or S.mashOn and "Rush" or tostring(Controller.currentMode or "")
+        local title = data and (data.Name or data.Title or data.ID)
+        song.Text = title and not S.freestyleActive and (tostring(title) .. (mode ~= "" and " · " .. mode or "")) or mode
+        hud:status(state, tostring(Controller.State or "--"), Controller.State == "Playing" and "success" or nil)
+        if total and total > 0 then
+            bar.Text = string.format("Bar %d / %d", index, total)
+            progress(index / total)
+        else
+            bar.Text = "Bar " .. index
+            progress(seconds and barDuration and barDuration > 0 and index * barDuration / seconds or 0)
         end
-    end)
-    S.hudDragConn = UserInputService.InputChanged:Connect(function(i)
-        if drag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-            local d = i.Position - startIn
-            hudFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-        end
-    end)
-    S.hudDragEndConn = UserInputService.InputEnded:Connect(function(i)
-        if drag and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then drag = false end
-    end)
+        score.Text = fmt(S.myScore)
+        local last = S.lastWire
+        local good = last == "INSANE" or last == "PERFECT"
+        local bad = last == "MISS" or last == "BAD"
+        hud:status(grade, gradeText(last), good and "success" or bad and "error" or last and "warning" or nil)
+        timing.Text = S.lastJudgeErr and string.format("%+.0f ms", S.lastJudgeErr * 1000) or "--"
+        map.Text = "Map  ·  " .. (not S.mapEnabled and "Off" or S.randomGrades and not S.gradeLock and "Pass" or S.selective and "Lift" or "On")
+        lock.Text = "Lock  ·  " .. (S.gradeLock and gradeText(S.lockGrade) or "Off")
+        arrows.Text = "Arrows  ·  " .. (S.autoKeys and "On" or "Off")
+        space.Text = "Space  ·  " .. (not S.autoSpace and "Off" or S.randomGrades and ("Rand: " .. gradeText(S.lastRoll)) or gradeText(S.targetGrade))
+    end
 end
+local updateHud = buildDanceHud()
 
 -- Single consolidated UI & HUD refresh loop (replaces 8 separate while-true loops + Heartbeat HUD).
 task.spawn(function()
@@ -2422,16 +2439,7 @@ task.spawn(function()
         task.wait(0.25)
         tickN += 1
         pcall(function()
-            if S.hudVisible and hudBody.Parent then
-                local lines = {
-                    tostring(Controller.State) .. "  bar " .. tostring(Controller.liveBarIndex) .. "  |  score " .. fmt(S.myScore),
-                    "map " .. (S.mapEnabled and (S.randomGrades and not S.gradeLock and "pass" or (S.selective and "lift" or "on")) or "off") .. "  |  lock " .. (S.gradeLock and tostring(S.lockGrade) or "off"),
-                    "arrows " .. (S.autoKeys and "on" or "off") .. "  |  space " .. (S.autoSpace and (S.randomGrades and ("rand:" .. tostring(S.lastRoll or "-")) or tostring(S.targetGrade)) or "off") .. (S.mashOn and "  RUSH" or ""),
-                    tostring(S.lastWire or "-") .. "  |  err " .. string.format("%+.0fms", (S.lastJudgeErr or 0) * 1000) .. (S.freestyleActive and ("  fs " .. tostring(S.fsChosen or "-")) or ""),
-                }
-                local text = table.concat(lines, "\n")
-                if text ~= S.hudLastBody then S.hudLastBody = text; hudBody.Text = text end
-            end
+            if S.hudVisible then updateHud() end
             if tickN % 2 == 0 then
                 lblLive:set_text(string.format("state %s | bar %s | mode %s\nscore %s | wire %s", tostring(Controller.State), tostring(Controller.liveBarIndex), tostring(Controller.currentMode), fmt(S.myScore), tostring(S.lastWire or "-")))
                 lblLock:set_text(string.format("judged %s | lock %s | wire %s", tostring(S.lastJudged or "-"), tostring(S.gradeLock and S.lockGrade or "off"), tostring(S.lastWire or "-")))
@@ -2468,10 +2476,6 @@ function S.unload()
     if S._unloading then return end
     S._unloading = true
     if S.watchdog then pcall(task.cancel, S.watchdog); S.watchdog = nil end
-    for _, k in ipairs({ "hudKeyConn", "hudDragConn", "hudDragEndConn", "hudConn" }) do
-        if S[k] then pcall(function() S[k]:Disconnect() end); S[k] = nil end
-    end
-    if S.hudFrame then pcall(function() S.hudFrame:Destroy() end); S.hudFrame = nil end
     if ui and not ui._unloaded then pcall(function() ui:unload() end) end
     S._unloading = nil
 end
