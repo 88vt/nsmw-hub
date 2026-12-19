@@ -11,6 +11,7 @@ local places = {
 
 -- Matches all sub-places of multi-place experiences.
 local universes = {
+    [10776505075] = "buildanai",
     [3647333358] = "evade",
     [6170143659] = "demonology",
     [9501409571] = "cursed",

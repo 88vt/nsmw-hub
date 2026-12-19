@@ -36,6 +36,10 @@ local function popupBounds(w: number, h: number, x: number, y: number, fw: numbe
     return math.clamp(x + fw - width, 8, w - width - 8), up and y - height - 6 or y + fh + 6, width, height
 end
 
+local function cardGap(mode, twoCols)
+    return (mode == "Compact" or (mode == "Auto" and not twoCols)) and 8 or 12
+end
+
 local function rowHeight(mode, touch)
     if touch then return mode == "Comfortable" and 50 or 44 end
     return mode == "Compact" and 28 or mode == "Comfortable" and 38 or 32
@@ -176,6 +180,8 @@ if not game then
             assert(sheet and top + h == 352 or not sheet and (top + h < y or top > y + 40))
         end
     end
+    assert(cardGap("Compact", true) == 8 and cardGap("Comfortable", false) == 12)
+    assert(cardGap("Auto", false) == 8 and cardGap("Auto", true) == 12)
     assert(rowHeight("Compact", true) >= 44 and rowHeight("Compact", false) < rowHeight("Auto", false))
     assert(not toggleState({restore=false}, true))
     assert(not toggleState({default=true}, false) and toggleState({}, true))
@@ -916,10 +922,10 @@ local function attachButton(ctx, g, flag, opts)
         label.Position = UDim2.fromOffset(inset,0)
     end
     local b = makePillButton(ctx, r, opts.button_text or "Run")
-    b.Size = UDim2.new(0,64,1,-6)
+    b.Size = UDim2.new(0,64,1,-4)
     local original, busy, resetTask = b.Text, false, nil
     local function fitLabel()
-        if r.AbsoluteSize.X > 0 then label.Size = UDim2.new(math.max(0, 1 - b.AbsoluteSize.X / r.AbsoluteSize.X), -8-inset, 1, 0) end
+        if r.AbsoluteSize.X > 0 then label.Size = UDim2.new(math.max(0, 1 - b.AbsoluteSize.X / r.AbsoluteSize.X), -12-inset, 1, 0) end
     end
     b:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitLabel)
     r:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitLabel)
@@ -1781,6 +1787,11 @@ function Library.new(opts)
         applyFont(fold)
         pressFx(fold,tween)
         local x, y, width, height
+        local positionKey = spec.position_key
+        if positionKey then
+            x,y = tonumber(rt._flags[positionKey.."X"]),tonumber(rt._flags[positionKey.."Y"])
+        end
+        local hudZoom, locked, hudAccent, fills = 1, false, nil, {}
         local function position(px,py)
             local v = gui.AbsoluteSize
             local left = card.AnchorPoint.X * width
@@ -1789,7 +1800,7 @@ function Library.new(opts)
         function hud:layout(animate)
             local v = gui.AbsoluteSize
             if v.X < 48 or v.Y < 48 then return end
-            local zoom = math.max(uiMul,touchOnly and 1 or 0.8)
+            local zoom = math.max(uiMul,touchOnly and 1 or 0.8) * hudZoom
             local cw,ch,sc,wide = hudLayout(v.X,v.Y,zoom,w,h,ew,eh,top,self.folded)
             local topY = v.X < 700 and 60 or 8
             if top and self.folded == nil and not wide and topY+ch*sc > v.Y*0.45 then
@@ -1799,7 +1810,9 @@ function Library.new(opts)
             fold.Text = self.folded and "+" or "−"
             scale.Scale, width, height = sc, cw*sc, ch*sc
             detail.Position = wide and UDim2.fromOffset(w,0) or UDim2.fromOffset(0,h)
-            detail.Interactable = not self.folded
+            detail.Interactable = not self.folded and eh > 0
+            detail.Visible = eh > 0
+            fold.Visible = eh > 0
             head.Size = UDim2.fromOffset(wide and w or cw,h)
             line.Position = wide and UDim2.fromOffset(0,10) or UDim2.fromOffset(12,0)
             line.Size = wide and UDim2.new(0,1,1,-20) or UDim2.new(1,-24,0,1)
@@ -1819,7 +1832,16 @@ function Library.new(opts)
         end
         function hud:reset()
             x, y, self.folded = nil, nil, nil
+            if positionKey then rt._flags[positionKey.."X"],rt._flags[positionKey.."Y"] = nil,nil; markChanged() end
             self:layout(true)
+        end
+        function hud:configure(options)
+            w,h,ew,eh = options.width,options.height,options.width,options.detail_height
+            hudZoom,locked,hudAccent = options.zoom,options.locked,options.accent
+            surfaces[card].layer = nil
+            card.BackgroundTransparency = 1-options.opacity
+            for _,fill in ipairs(fills) do fill.BackgroundColor3 = hudAccent or ctx.acc end
+            self:layout()
         end
         function hud:set_visible(on)
             if card.Visible == on then return end
@@ -1832,11 +1854,13 @@ function Library.new(opts)
         end)
         local grip = new("TextButton", { Name = "Move", Parent = head, Size = UDim2.new(1,-hit,1,0), Text = "", BackgroundTransparency = 1, ZIndex = 7 })
         grip.InputBegan:Connect(function(i)
-            if not isPress(i) or ctx.drag then return end
+            if locked or not isPress(i) or ctx.drag then return end
             local dx, dy = card.Position.X.Offset-i.Position.X, card.Position.Y.Offset-i.Position.Y
             ctx.drag = { input = i, move = function(px,py)
                 local pos = position(px+dx,py+dy)
                 x, y, card.Position = pos.X.Offset, pos.Y.Offset, pos
+            end, finish = function()
+                if positionKey and x then rt._flags[positionKey.."X"],rt._flags[positionKey.."Y"] = x,y; markChanged() end
             end }
         end)
         function hud:label(parent, text, px, py, width, size, align, bold)
@@ -1853,9 +1877,12 @@ function Library.new(opts)
         function hud:meter(parent,px,py,width)
             local track = new("Frame", { Parent = parent, Position = UDim2.fromOffset(px,py), Size = UDim2.fromOffset(width,4), BackgroundColor3 = white, BackgroundTransparency = 0.88 }, { corner("full") })
             local fill = new("Frame", { Name = "Fill", Parent = track, Size = UDim2.fromScale(0,1) }, { corner("full") })
-            ctx.onAcc(fill,"BackgroundColor3")
+            table.insert(fills,fill)
+            ctx.onAcc(fill,"BackgroundColor3",function() return not hudAccent end)
             local last
-            return function(value)
+            return function(value,offsetY,visible)
+                if offsetY then track.Position = UDim2.fromOffset(px,offsetY) end
+                if visible ~= nil then track.Visible = visible end
                 value = math.clamp(value,0,1)
                 if value == last then return end
                 last = value
@@ -1984,6 +2011,7 @@ function Library.new(opts)
                 g.padding.PaddingBottom = UDim.new(0,mode == "Compact" and 6 or 12)
             end
         end
+        rt:rebalance()
         rt._flags.NSMW_UI_Density = mode
         markChanged()
     end
@@ -2003,7 +2031,12 @@ function Library.new(opts)
 
     local function rebalancePage(p)
         local split = twoCols and not p.singleColumn
-        p.cols[1].Size = split and UDim2.new(0.5,-6,0,0) or UDim2.fromScale(1,0)
+        local gap = cardGap(density, twoCols)
+        local size = UDim2.new(0.5, -gap / 2, 0, 0)
+        p.cols[1].Size = split and size or UDim2.fromScale(1,0)
+        p.cols[2].Size = size
+        p.cols[2].Position = UDim2.new(0.5, gap / 2, 0, 0)
+        for _, col in ipairs(p.cols) do col.UIListLayout.Padding = UDim.new(0, gap) end
         p.cols[2].Visible = split
         local heights, k = { 0, 0 }, 0
         for _, g in ipairs(p.groups) do
@@ -2012,7 +2045,7 @@ function Library.new(opts)
                 local col = split and (g.side or (heights[1] <= heights[2] and 1 or 2)) or 1
                 if g.card.Parent ~= p.cols[col] then g.card.Parent = p.cols[col] end
                 g.card.LayoutOrder = k
-                if g.card.Visible then heights[col] += cardHeight(g) + 10 end
+                if g.card.Visible then heights[col] += cardHeight(g) + gap end
             end
         end
     end
@@ -2233,7 +2266,7 @@ function Library.new(opts)
 
         local inner = new("Frame", { Parent = card, LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, ZIndex = 3 })
         local padding = new("UIPadding", { Parent = inner, PaddingBottom = UDim.new(0, density == "Compact" and 6 or 12), PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14) })
-        new("UIListLayout", { Parent = inner, SortOrder = Enum.SortOrder.LayoutOrder })
+        new("UIListLayout", { Parent = inner, Padding = UDim.new(0,4), SortOrder = Enum.SortOrder.LayoutOrder })
 
         local order, inlineCount = 0, 0
         local path = p.name .. " / " .. gTitle
@@ -2335,12 +2368,12 @@ function Library.new(opts)
             local pg = new("Frame", { Parent = content, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, ZIndex = 2 })
             local scroll = new("ScrollingFrame", { Parent = pg, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 2, ScrollBarImageColor3 = ctx.acc, ScrollBarImageTransparency = 0.3, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y, ZIndex = 2 })
             ctx.onAcc(scroll, "ScrollBarImageColor3")
-            local wrap = new("Frame", { Parent = scroll, Position = UDim2.fromOffset(11, 11), Size = UDim2.new(1, -23, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, ZIndex = 2 })
-            new("UIPadding", { Parent = wrap, PaddingBottom = UDim.new(0, 12) })
+            local wrap = new("Frame", { Parent = scroll, Position = UDim2.fromOffset(14, 14), Size = UDim2.new(1, -28, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, ZIndex = 2 })
+            new("UIPadding", { Parent = wrap, PaddingBottom = UDim.new(0, 14) })
             local cols = {}
             for c = 1, 2 do
-                cols[c] = new("Frame", { Parent = wrap, Position = UDim2.new((c - 1) * 0.5, c == 2 and 6 or 0, 0, 0), Size = UDim2.new(0.5, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, ZIndex = 2 })
-                new("UIListLayout", { Parent = cols[c], Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder })
+                cols[c] = new("Frame", { Parent = wrap, AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, ZIndex = 2 })
+                new("UIListLayout", { Parent = cols[c], SortOrder = Enum.SortOrder.LayoutOrder })
             end
             p = { group = pg, scroll = scroll, cols = cols, groups = {}, name = name, nextSide = 1, count = 0, iconId = iconId }
             rebalancePage(p)
