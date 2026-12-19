@@ -1,31 +1,29 @@
 <p align="center">
-  <img src="https://files.catbox.moe/8pwr0b.png" alt="NSMW" width="100%">
+  <img src="https://files.catbox.moe/8pwr0b.png" alt="natsumiworld (NSMW)" width="100%">
 </p>
 
-<h1 align="center">NSMW</h1>
+<h1 align="center">natsumiworld</h1>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-36845b?style=flat-square" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-475569?style=flat-square" alt="MIT License"></a>
   <a href="#supported-games"><img src="https://img.shields.io/badge/games-10-475569?style=flat-square" alt="10 supported games"></a>
-  <a href="https://luau.org/"><img src="https://img.shields.io/badge/Luau-2563eb?style=flat-square" alt="Luau"></a>
-  <a href="https://discord.gg/nsmw">
-    <img src="https://img.shields.io/badge/discord-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord">
-  </a>
+  <a href="https://luau.org/"><img src="https://img.shields.io/badge/Luau-475569?style=flat-square" alt="Luau"></a>
+  <a href="https://discord.gg/nsmw"><img src="https://img.shields.io/badge/Discord-475569?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
 </p>
 
-NSMW is a collection of Roblox scripts with a shared interface. The [loader](loader.luau) checks the current place ID, then the universe ID. If neither matches, it opens Universal.
+## Quick Start
 
-## Quick start
+**Requires:** `getgenv`, `loadstring`, and `game:HttpGet`.
 
-The loader requires `getgenv`, `loadstring`, and `game:HttpGet`. The command below downloads and runs code from the `main` branch. Review the loader and the relevant module before running it.
+Review the [loader](loader.luau) and [game module](#supported-games) before running code from `main`.
 
 ```lua
 loadstring(game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/loader.luau"))()
 ```
 
-Running the loader again unloads the previous instance for that game. Some hooks can remain active until you reconnect.
+## Supported Games
 
-## Supported games
+The loader checks the place ID first, then the universe ID. If neither matches, it opens Universal.
 
 | Game | Features | Module |
 | --- | --- | --- |
@@ -65,7 +63,7 @@ The game links above point to the main places. The loader also recognizes sub-pl
 </details>
 
 <details>
-<summary>Evade, My Anime Mine, and Death Ball</summary>
+<summary>Game notes: Evade, My Anime Mine, and Death Ball</summary>
 
 - **Evade:** Select a loadout slot, then choose an emote to assign it. Select the same slot again to cancel. With no slot selected, choosing an emote starts playback.
 - **My Anime Mine:** Mine, Crew, and Alerts share an ore-per-minute meter that works with auto mine off. Collection ranks the top 10 character stacks by game rank or sell value.
@@ -81,13 +79,23 @@ The game links above point to the main places. The loader also recognizes sub-pl
 | `Ctrl+K` | Search while the window is open |
 | `H` | Show or hide the Build an AI HUD |
 
-On touchscreens, tap the floating button to open the window. Narrow screens use a navigation drawer. **Density** changes the spacing between controls and groups.
+On touchscreens, tap the floating button to open the window. Narrow screens use a navigation drawer.
 
-Drag a HUD by its header. Use `−` to collapse it and `+` to expand it. **Settings → Interface → Reset Position** restores the window and HUD positions. Look for **Show Mini HUD** in Dance Now! and Cursed Blade, or **Show Top Detector HUD** in Demonology.
+### HUD Controls
+
+Drag the header to move a HUD. Use `−` to collapse it and `+` to expand it.
+
+| Game | Visibility setting |
+| --- | --- |
+| Build an AI | Dashboard → Training HUD → Show training HUD |
+| Cursed Blade, Dance Now! | Show Mini HUD |
+| Demonology | Show Top Detector HUD |
 
 ## Configuration
 
-With local file access and autosave enabled, NSMW stores shared appearance and interface preferences in `NSMW_UI/preferences.json`. Each game keeps its controls and favorites in a separate file, such as `NSMW_UI/buildanai.json` or `nsmw_deathball.luau`.
+- **Density** adjusts the spacing between controls and groups.
+- **Settings → Interface → Reset Position** restores the window and HUD positions.
+- **Autosave** requires local file access. NSMW saves shared appearance and interface preferences in `NSMW_UI/preferences.json`. Each game keeps its controls and favorites in a separate file, such as `NSMW_UI/buildanai.json` or `nsmw_deathball.luau`.
 
 ## Development
 
@@ -106,8 +114,12 @@ luau ui/lib.luau games/buildanai.luau
 
 These checks cover layout and calculation logic. They do not render the interface or run a Roblox session.
 
-## Credits and license
+## Notes
 
-NSMW code is available under the [MIT License](LICENSE).
+Running the loader again replaces the current window. Some hooks can remain active until you reconnect.
+
+## Credits & License
+
+natsumiworld is licensed under the [MIT License](LICENSE).
 
 Icons: [Font Awesome Free 7.3.1](https://fontawesome.com/) by Fonticons, Inc., licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). NSMW rasterizes the Solid and Brands SVGs, packs them into a sprite, and tints them at runtime.
