@@ -5,67 +5,109 @@
 <h1 align="center">NSMW</h1>
 
 <p align="center">
-  <sub>Hubs for a few Roblox games. One loader, one window, per-game features.</sub>
-</p>
-
-<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-36845b?style=flat-square" alt="MIT License"></a>
+  <a href="#supported-games"><img src="https://img.shields.io/badge/games-10-475569?style=flat-square" alt="10 supported games"></a>
+  <a href="https://luau.org/"><img src="https://img.shields.io/badge/Luau-2563eb?style=flat-square" alt="Luau"></a>
   <a href="https://discord.gg/nsmw">
     <img src="https://img.shields.io/badge/discord-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord">
   </a>
 </p>
 
-## Load
+NSMW is a collection of Roblox scripts with a shared interface. The [loader](loader.luau) checks the current place ID, then the universe ID. If neither matches, it opens Universal.
+
+## Quick start
+
+The loader requires `getgenv`, `loadstring`, and `game:HttpGet`. The command below downloads and runs code from the `main` branch. Review the loader and the relevant module before running it.
 
 ```lua
 loadstring(game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/loader.luau"))()
 ```
 
-The loader checks `game.PlaceId`, then `game.GameId` for multi-place games. Other experiences open Universal. The shared UI plays one transparent 10-second intro.
+Running the loader again unloads the previous instance for that game. Some hooks can remain active until you reconnect.
 
-## Games
+## Supported games
 
-| Game | Place ID | Extra |
-| :--- | :---: | :--- |
-| [Dance Now!](https://www.roblox.com/games/101348054552567) | `101348054552567` | `filtergc`, `debug.getupvalues` |
-| [Blade Ball](https://www.roblox.com/games/15234596844) | `15234596844` | `VirtualInputManager` |
-| [My Anime Mine](https://www.roblox.com/games/79389059854988) | `79389059854988` | none |
-| [Evade](https://www.roblox.com/games/9872472334) | `9872472334`<br>`10324347967` | `debug.getupvalue` |
-| [Cursed Blade](https://www.roblox.com/games/76864623342260) | `76864623342260` | none |
-| [Death Ball](https://www.roblox.com/games/15002061926) | `15002061926`<br>`71000936793663` | none |
-| [Demonology](https://www.roblox.com/games/18199615050) | `18199615050` | none |
-| [Snipe For Animals](https://www.roblox.com/games/134649509355224) | `134649509355224` | none |
-| [Violence District](https://www.roblox.com/games/93978595733734) | `93978595733734` | none |
-| Universal | Other places | none |
-
-Every hub also needs `getgenv`, `loadstring` and `game:HttpGet`.
-
-## Keys
-
-| Key | Action | Games |
+| Game | Features | Module |
 | --- | --- | --- |
-| `Ctrl+U` or `RightShift` (default) | show / hide window | all |
-| `Ctrl+K` | search while the window is open | all |
+| [Blade Ball](https://www.roblox.com/games/15234596844) | Parry, abilities, cosmetics, live stats | [bladeball](games/bladeball.luau) |
+| [Build an AI](https://www.roblox.com/games/125668991074299) | Training HUD, power alerts, upgrade planner | [buildanai](games/buildanai.luau) |
+| [Cursed Blade](https://www.roblox.com/games/76864623342260) | Quests, gear, loot, inventory | [cursed](games/cursed.luau) |
+| [Dance Now!](https://www.roblox.com/games/101348054552567) | Timing, grades, score tracking | [dance](games/dance.luau) |
+| [Death Ball](https://www.roblox.com/games/15002061926) | Auto parry, live ball stats | [deathball](games/deathball.luau) |
+| [Demonology](https://www.roblox.com/games/18199615050) | Ghost identification, wiki, detector HUD | [demonology](games/demonology.luau) |
+| [Evade](https://www.roblox.com/games/9872472334) | Emote loadouts, carry animations, outfits, trackers | [evade](games/evade.luau) |
+| [My Anime Mine](https://www.roblox.com/games/79389059854988) | Mining, crew, collection, alerts | [anime](games/anime.luau) |
+| [Snipe For Animals](https://www.roblox.com/games/134649509355224) | Auto snipe, upgrades, visuals | [snipeanimals](games/snipeanimals.luau) |
+| [Violence District](https://www.roblox.com/games/93978595733734) | Radar, survivor and killer tools, emotes | [violencedistrict](games/violencedistrict.luau) |
+| Universal | Avatar, animations, camera, lighting | [universal](games/universal.luau) |
 
-Drag a HUD by its header and use `−` to fold it. **Settings → Interface → Reset Position** resets the window and HUD. Dance Now! and Cursed Blade have **Show Mini HUD**; Demonology has **Show Top Detector HUD**.
+<details>
+<summary>Additional requirements and place IDs</summary>
 
-In Evade, select a loadout slot before choosing an emote to assign it. Select the same slot again to cancel. With no slot selected, choosing an emote starts playback.
-
-## Files
-
-| Path | Purpose |
+| Game | Additional APIs |
 | --- | --- |
-| `loader.luau` | game detection, shared library and module loading |
-| `ui/lib.luau` | intro, window, settings, notifications and HUDs |
-| `games/*.luau` | one hub per game |
-| `tests/gui/` | isolated preview with sample data and separate preferences |
+| Blade Ball | `VirtualInputManager` |
+| Dance Now! | `filtergc`, `debug.getupvalues` |
+| Evade | `debug.getupvalue` |
 
-A game file can be run directly, but `loader.luau` is the supported entry.
+The game links above point to the main places. The loader also recognizes sub-places by universe ID, including [Evade `10324347967`](https://www.roblox.com/games/10324347967) and [Death Ball `71000936793663`](https://www.roblox.com/games/71000936793663).
 
-## Notes
+</details>
 
-- Re-running the loader replaces the previous build for that game. Unload is best effort; hooks inside the game's own scripts can live until the client reconnects.
-- Narrow screens use a navigation drawer. Appearance and interface preferences are shared in `NSMW_UI/preferences.json`. Game controls and favorites stay in each game's config.
-- Icons: [Font Awesome Free 7.3.1](https://fontawesome.com/) by Fonticons, Inc. ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Solid and Brands SVGs are rasterized, packed into a sprite and tinted at runtime.
-- My Anime Mine: Mine, Crew and Alerts share an ore/min meter that works with auto mine off. Collection shows the top 10 character stacks by game rank or sell value.
-- Hubs only read or call what the game already exposes. No trading, gifting, or other account changes.
-- Death Ball: auto parry fires the game's own Deflect input when the ball is predicted to reach you; timing uses the live ball part, the game's target highlight, and its deflect cooldown/block settings. Config saves to `nsmw_deathball.luau`.
+<details>
+<summary>Build an AI: training, power, and upgrades</summary>
+
+- **AI Training** tracks up to 50 runs per session. Grades appear only when the game displays them. The estimated time to 100% can differ from the game's test countdown.
+- **Dashboard → Training HUD** controls visibility and the keyboard shortcut. Under **HUD**, choose Minimal, Compact, or Detailed and adjust scale, opacity, accent, and position lock.
+- **Automation → Power Protection** reads visible breaker warnings. `Unknown` means the game HUD is unavailable. Zero compute alone does not confirm a trip. Reset the breaker at the in-game panel.
+- **Upgrades** and **Shopping list** use prices, wattage, and compute values you enter. The planner compares two components and checks the combined cost and power draw. Purchases are manual.
+
+</details>
+
+<details>
+<summary>Evade, My Anime Mine, and Death Ball</summary>
+
+- **Evade:** Select a loadout slot, then choose an emote to assign it. Select the same slot again to cancel. With no slot selected, choosing an emote starts playback.
+- **My Anime Mine:** Mine, Crew, and Alerts share an ore-per-minute meter that works with auto mine off. Collection ranks the top 10 character stacks by game rank or sell value.
+- **Death Ball:** Auto parry uses the ball's position, target highlight, and deflect cooldown to estimate when to trigger Deflect.
+
+</details>
+
+## Controls
+
+| Default shortcut | Action |
+| --- | --- |
+| `RightShift` or `Ctrl+U` | Show or hide the main window |
+| `Ctrl+K` | Search while the window is open |
+| `H` | Show or hide the Build an AI HUD |
+
+On touchscreens, tap the floating button to open the window. Narrow screens use a navigation drawer. **Density** changes the spacing between controls and groups.
+
+Drag a HUD by its header. Use `−` to collapse it and `+` to expand it. **Settings → Interface → Reset Position** restores the window and HUD positions. Look for **Show Mini HUD** in Dance Now! and Cursed Blade, or **Show Top Detector HUD** in Demonology.
+
+## Configuration
+
+With local file access and autosave enabled, NSMW stores shared appearance and interface preferences in `NSMW_UI/preferences.json`. Each game keeps its controls and favorites in a separate file, such as `NSMW_UI/buildanai.json` or `nsmw_deathball.luau`.
+
+## Development
+
+```text
+loader.luau     Game detection and module loading
+ui/lib.luau     Shared window, controls, notifications, and HUDs
+games/          Game modules and the Universal fallback
+tests/gui/      Standalone UI preview with sample data
+```
+
+Run the shared UI and Build an AI checks from the repository root with the [Luau CLI](https://luau.org/):
+
+```sh
+luau ui/lib.luau games/buildanai.luau
+```
+
+These checks cover layout and calculation logic. They do not render the interface or run a Roblox session.
+
+## Credits and license
+
+NSMW code is available under the [MIT License](LICENSE).
+
+Icons: [Font Awesome Free 7.3.1](https://fontawesome.com/) by Fonticons, Inc., licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). NSMW rasterizes the Solid and Brands SVGs, packs them into a sprite, and tints them at runtime.
