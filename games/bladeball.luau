@@ -102,24 +102,24 @@ local defaults = {
     potatoMode = false,
 }
 
-local cfgFile = "nsmw_bladeball.luau"
+local cfgFile = "nsmw_bladeball.json"
+local json = game:GetService("HttpService")
+local version, build = "v68", "r31"
+local keyNames = { "X", "C", "V", "E", "R", "T", "LeftShift", "LeftControl" }
 
 local function loadConfigFile()
-    if type(readfile) ~= "function" or type(loadstring) ~= "function" then
+    if type(readfile) ~= "function" then
         return nil
     end
     local ok, src = pcall(readfile, cfgFile)
     if not ok or type(src) ~= "string" or src == "" then
         return nil
     end
-    local fn = loadstring(src)
-    if not fn then
-        return nil
-    end
-    local ok2, t = pcall(fn)
+    local ok2, t = pcall(json.JSONDecode, json, src)
     if ok2 and type(t) == "table" then
         return t
     end
+    warn("[nsmw] Invalid " .. cfgFile .. "; using defaults")
     return nil
 end
 
@@ -131,8 +131,16 @@ if type(C) ~= "table" then
     if saved then
         for k, v in pairs(saved) do
             if defaults[k] ~= nil then
-                if k == "manualSpamKey" and type(v) == "string" and Enum.KeyCode[v] then
-                    C[k] = Enum.KeyCode[v]
+                if k == "manualSpamKey" then
+                    if table.find(keyNames, v) then
+                        C[k] = Enum.KeyCode[v]
+                    end
+                elseif type(v) == "number" and type(defaults[k]) == "number" then
+                    if v >= 0 and v < math.huge and (k ~= "shield" or v >= 0.46)
+                        and (k ~= "triggerTime" or v <= 0.20) and (k ~= "maxPressDist" or v <= 420)
+                        and (k ~= "fastPressDist" or v <= 420) then
+                        C[k] = v
+                    end
                 elseif type(v) == type(defaults[k]) then
                     C[k] = v
                 end
@@ -150,26 +158,14 @@ local function saveConfigFile()
     if type(writefile) ~= "function" then
         return false, "writefile unavailable"
     end
-    local lines = { "return {" }
-    local keys = {}
+    local data = {}
     for k in pairs(defaults) do
-        keys[#keys + 1] = k
+        data[k] = C[k]
     end
-    table.sort(keys)
-    for _, k in ipairs(keys) do
-        local v = C[k]
-        if k == "manualSpamKey" and typeof(v) == "EnumItem" then
-            lines[#lines + 1] = string.format("  %s = %q,", k, v.Name)
-        elseif type(v) == "boolean" then
-            lines[#lines + 1] = string.format("  %s = %s,", k, v and "true" or "false")
-        elseif type(v) == "number" then
-            lines[#lines + 1] = string.format("  %s = %s,", k, tostring(v))
-        elseif type(v) == "string" then
-            lines[#lines + 1] = string.format("  %s = %q,", k, v)
-        end
-    end
-    lines[#lines + 1] = "}"
-    local ok, err = pcall(writefile, cfgFile, table.concat(lines, "\n") .. "\n")
+    local ok, err = pcall(function()
+        data.manualSpamKey = C.manualSpamKey.Name
+        writefile(cfgFile, json:JSONEncode(data))
+    end)
     return ok, ok and "config saved" or tostring(err)
 end
 
@@ -180,8 +176,13 @@ local function resetConfigDefaults()
     if C.parryDistance <= 0 then
         C.parryDistance = workspace:GetAttribute("PARRY_RANGE") or 9.5
     end
-    if type(delfile) == "function" then
-        pcall(delfile, cfgFile)
+    local ok, err = pcall(function()
+        if type(isfile) ~= "function" or isfile(cfgFile) then
+            delfile(cfgFile)
+        end
+    end)
+    if not ok then
+        return false, "defaults restored in memory; delete failed: " .. tostring(err)
     end
     return true, "defaults restored"
 end
@@ -701,7 +702,9 @@ local defensiveAbilities = {
     ["Singularity"] = true,
 }
 
--- Legacy P2W config selects a preset, not a purchase history.
+if C.abilityMode == "P2W" then
+    C.abilityMode = "Legacy Preset"
+end
 local presetAbilities = {
     ["Raging Deflection"] = true,
     ["Calming Deflection"] = true,
@@ -1724,7 +1727,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         local speed = abilityBall.AssemblyLinearVelocity.Magnitude
         local eq = equippedAbility() or ""
         local allowed = C.abilityMode == "Any"
-            or (C.abilityMode == "P2W" and presetAbilities[eq] == true)
+            or (C.abilityMode == "Legacy Preset" and presetAbilities[eq] == true)
             or defensiveAbilities[eq] == true
         if
             allowed
@@ -1839,7 +1842,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
 end)
 
 L(
-    "autoparry v65 mode="
+    "autoparry " .. version .. " " .. build .. " mode="
         .. C.pressMode
         .. " ttr="
         .. C.ttrLo
@@ -1852,6 +1855,14 @@ L(
         .. " clash="
         .. tostring(C.clashSpam)
 )
+
+local function abilityLabel(name)
+    local label = name:match("^%s*(.-)%s*$"):gsub("%s+", " ")
+    if label:lower() == "phase bypass" then
+        return "Phase Bypass [P2W]", Color3.fromRGB(255, 90, 90)
+    end
+    return label, Color3.fromRGB(140, 220, 255)
+end
 
 local ESP = { conn = nil, items = {}, active = false }
 
@@ -1973,10 +1984,11 @@ local function espTick()
                 end
                 if C.espAbility and abilText then
                     local a = plr:GetAttribute("CurrentlyEquippedAbility")
-                    if a and #a > 0 then
-                        abilText.Text = tostring(a)
-                        abilText.Color = presetAbilities[a] and Color3.fromRGB(255, 90, 90)
-                            or Color3.fromRGB(140, 220, 255)
+                    if type(a) == "string" and a ~= "" then
+                        if it.abilityName ~= a then
+                            abilText.Text, abilText.Color = abilityLabel(a)
+                            it.abilityName = a
+                        end
                         abilText.Position = Vector2.new(sp.X, sp.Y - 4)
                         abilText.Visible = onScreen
                     else
@@ -2312,15 +2324,15 @@ local function playVisualSwordAudio(swordName)
         for _, d in ipairs(fxInst:GetDescendants()) do
             if d:IsA("Sound") and d.SoundId ~= "" then
                 local s = d:Clone()
+                s.Looped = false
+                s.Ended:Once(function()
+                    s:Destroy()
+                end)
                 s.Parent = hrp or game:GetService("SoundService")
                 pcall(function()
                     s:Play()
                 end)
-                task.delay(math.clamp((s.TimeLength > 0 and s.TimeLength or 2) + 0.5, 1, 5), function()
-                    pcall(function()
-                        s:Destroy()
-                    end)
-                end)
+                game:GetService("Debris"):AddItem(s, math.max(30, s.TimeLength / math.max(s.PlaybackSpeed, 0.01) + 1))
                 played = true
             end
         end
@@ -2348,13 +2360,14 @@ local function getAllEmotes()
         end
     end
     table.sort(list)
-    COSM.emoteList = list
+    if #list > 0 then
+        COSM.emoteList = list
+    end
     COSM.emoteByLabel = byLabel
     return list
 end
 
-local function searchEmotes(query, limit)
-    local all = getAllEmotes()
+local function searchNames(all, query, limit)
     local q = tostring(query or ""):lower():match("^%s*(.-)%s*$")
     local out = {}
     local cap = limit or 25
@@ -2367,6 +2380,10 @@ local function searchEmotes(query, limit)
         end
     end
     return out
+end
+
+local function searchEmotes(query, limit)
+    return searchNames(getAllEmotes(), query, limit)
 end
 
 local function stopVisualEmote()
@@ -2402,10 +2419,14 @@ local function playVisualEmote(label)
         return false, tostring(trackObj)
     end
     COSM.activeEmoteTrack = trackObj
-    pcall(function()
+    local started, err = pcall(function()
         trackObj.Priority = Enum.AnimationPriority.Action
         trackObj:Play(0.15)
     end)
+    if not started then
+        stopVisualEmote()
+        return false, tostring(err)
+    end
     return true, "playing " .. tostring(label)
 end
 
@@ -2444,19 +2465,7 @@ local function getAllExplosionNames()
 end
 
 local function searchExplosions(query, limit)
-    local all = getAllExplosionNames()
-    local q = tostring(query or ""):lower():match("^%s*(.-)%s*$")
-    local out = {}
-    local cap = limit or 25
-    for _, name in ipairs(all) do
-        if q == "" or name:lower():find(q, 1, true) then
-            out[#out + 1] = name
-            if #out >= cap then
-                break
-            end
-        end
-    end
-    return out
+    return searchNames(getAllExplosionNames(), query, limit)
 end
 
 local function playVisualExplosion(expName, atPos)
@@ -2545,7 +2554,7 @@ local function playVisualExplosion(expName, atPos)
             end
         end
     end
-    task.delay(math.clamp(math.max(maxLife, maxSound) + 0.6, 2, 15), function()
+    task.delay(math.max(maxLife, maxSound) + 0.6, function()
         pcall(function()
             clone:Destroy()
         end)
@@ -2577,19 +2586,7 @@ local function getAllSwordNames()
 end
 
 local function searchSwords(query, limit)
-    local all = getAllSwordNames()
-    local q = tostring(query or ""):lower():match("^%s*(.-)%s*$")
-    local out = {}
-    local cap = limit or 25
-    for _, name in ipairs(all) do
-        if q == "" or name:lower():find(q, 1, true) then
-            out[#out + 1] = name
-            if #out >= cap then
-                break
-            end
-        end
-    end
-    return out
+    return searchNames(getAllSwordNames(), query, limit)
 end
 
 local function unhookVisualSword()
@@ -2816,7 +2813,12 @@ local function restoreRealSword(ch)
         -- Equip can change the model before returning. Restore only after it finishes.
         COSM.restorePending = pendingEquip
         pendingEquip.cancelled = true
+        local deadline = os.clock() + 5
         while COSM.swordApplying == pendingEquip do
+            if os.clock() >= deadline then
+                COSM.restorePending = nil
+                return false, "sword restore timed out"
+            end
             task.wait()
         end
         if COSM.restorePending ~= pendingEquip then
@@ -2943,6 +2945,15 @@ local function applyPotatoMode()
     return n
 end
 
+local function mapChanged(child)
+    if child.Name == "Map" and C.potatoMode and not COSM.stopped then
+        task.defer(applyPotatoMode)
+    end
+end
+track(workspace.ChildAdded:Connect(mapChanged))
+track(workspace.ChildRemoved:Connect(mapChanged))
+applyPotatoMode()
+
 -- Acquisition routes listed at https://bladeball.fandom.com/wiki/Abilities
 local abilitySources = {}
 for source, names in pairs({
@@ -2964,6 +2975,13 @@ for source, names in pairs({
     for name in names:gmatch("[^|]+") do
         abilitySources[name:lower()] = source
     end
+end
+
+abilitySources["titan blade"] = abilitySources.titan
+
+local function abilitySource(name)
+    local key = name:lower():match("^%s*(.-)%s*$"):gsub("%s+", " "):gsub("’", "'")
+    return abilitySources[key] or "Unknown"
 end
 
 local watchedAbilities = {
@@ -3132,10 +3150,16 @@ local function applyHeadless(ch)
         return
     end
     COSM.hidden = COSM.hidden or {}
-    for _, part in ipairs({ head, head:FindFirstChildOfClass("Decal") }) do
+    local function hide(part)
         if part.Transparency ~= 1 then
             COSM.hidden[part] = part.Transparency
             part.Transparency = 1
+        end
+    end
+    hide(head)
+    for _, child in ipairs(head:GetChildren()) do
+        if child:IsA("Decal") then
+            hide(child)
         end
     end
 end
@@ -3296,10 +3320,12 @@ local function refreshCosmetics()
 end
 
 track(lp.CharacterAdded:Connect(function(ch)
-    task.wait(0.35)
+    ch:WaitForChild("HumanoidRootPart", 5)
     applyCosmetics(ch)
 end))
+track(lp.CharacterAppearanceLoaded:Connect(applyCosmetics))
 local function clearCharacterCosmetics()
+    stopVisualEmote()
     COSM.swordApplying = false
     COSM.restorePending = nil
     COSM.realSwordName, COSM.appliedSwordName = nil, nil
@@ -3455,8 +3481,8 @@ if remotesFolder then
 end
 
 local api = {
-    version = "v68",
-    build = "r31",
+    version = version,
+    build = build,
     cfg = C,
     st = ST,
     presets = presets,
@@ -3477,6 +3503,7 @@ local api = {
     log = LOG,
     clearLog = clearLog,
     reset = function()
+        ST.blocked, ST.rejected = 0, 0
         ST.press, ST.deflect, ST.whiff, ST.death, ST.abort = 0, 0, 0, 0, 0
         ST.spam, ST.clash, ST.ability, ST.panic = 0, 0, 0, 0
         for k in pairs(ST.byReason) do
@@ -3514,10 +3541,16 @@ local api = {
 function api.resetConfig()
     local ok, message = resetConfigDefaults()
     if COSM.appliedSwordName or COSM.swordApplying then
-        ok, message = restoreRealSword(lp.Character)
+        local restored, reason = restoreRealSword(lp.Character)
+        if not restored then
+            ok, message = false, message .. "; " .. reason
+        end
     end
     applyPotatoMode()
     refreshCosmetics()
+    if api.espSync then
+        api.espSync()
+    end
     if api.repaint then
         api.repaint("Custom")
     end
@@ -3529,15 +3562,19 @@ function api.unload(fromUi)
         return
     end
     COSM.stopped = true
-    if COSM.restorePending or (COSM.swordApplying and COSM.swordApplying.restoring) then
-        while COSM.restorePending or COSM.swordApplying do
-            task.wait()
+    if not COSM.restorePending and not (COSM.swordApplying and COSM.swordApplying.restoring)
+        and (COSM.appliedSwordName or COSM.swordApplying) then
+        task.spawn(restoreRealSword, lp.Character)
+    end
+    local deadline = os.clock() + 5
+    while COSM.restorePending or COSM.swordApplying do
+        if os.clock() >= deadline then
+            warn("[nsmw] Sword restore timed out during unload")
+            break
         end
-    elseif COSM.appliedSwordName or COSM.swordApplying then
-        restoreRealSword(lp.Character)
+        task.wait()
     end
     applyPotatoMode()
-    stopVisualEmote()
     applyFov()
     clearCharacterCosmetics()
     if COSM.fury then
@@ -3578,7 +3615,7 @@ end
 local guiLib = G.NSMW_GUI
 if type(guiLib) ~= "table" or guiLib.version ~= 2 then
     local ok, body = pcall(function()
-        return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau")
+        return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/e4a5a30ba35da2ce5095ed1b4df79ff75255c87a/ui/lib.luau")
     end)
     if ok and type(body) == "string" then
         local chunk = loadstring(body)
@@ -3627,38 +3664,26 @@ api.espSync = espSync
 
 local function repaint(presetName)
     local map = {
-        parryDistance = C.parryDistance,
-        cooldownMs = C.cooldownMs,
+        preset = presetName or "Custom",
+        triggerTime = C.triggerTime * 1000,
+        manualSpamKey = C.manualSpamKey.Name,
+        humanize = C.jitter > 0 or C.skipChance > 0,
+        abilitySpeed = C.abilityMinSpeed,
         curveDir = curveMode(),
-        minReactionMs = C.minReactionMs,
         jitterMs = C.jitter * 1000,
-        cooldownJitterPct = C.cooldownJitterPct,
         whiffPct = C.skipChance * 100,
-        clashDist = C.clashDist,
-        autoSpamDist = C.autoSpamDist,
-        abilityDist = C.abilityDist,
-        maxPressDist = C.maxPressDist,
-        ttrHi = C.ttrHi,
-        potatoMode = C.potatoMode,
-        customFov = C.customFov,
-        fovValue = C.fovValue,
-        headless = C.headless,
-        korblox = C.korblox,
-        fakeStreak = C.fakeStreak,
-        darkAngelWings = C.darkAngelWings,
     }
-    for k, v in pairs(map) do
-        local w = S.ui[k]
-        if w and w.set_value then
-            pcall(function()
-                w:set_value(v, true)
-            end)
+    for k, w in pairs(S.ui) do
+        local v = map[k]
+        if v == nil then
+            v = C[k]
         end
-    end
-    if S.ui.preset and S.ui.preset.set_value then
-        pcall(function()
-            S.ui.preset:set_value(presetName or "Custom", true)
-        end)
+        if v ~= nil and w.set_value then
+            local ok, err = pcall(w.set_value, w, v, true)
+            if not ok then
+                warn("[nsmw] repaint " .. k .. ": " .. tostring(err))
+            end
+        end
     end
 end
 api.repaint = repaint
@@ -3744,8 +3769,8 @@ local function buildParryClashTabs()
     local gPreset = pTab:create_group("Preset", "right")
     S.ui.preset = gPreset:create_dropdown({
         title = "Apply Preset",
-        options = { "OP", "Safe", "Balanced", "Human", "Clash" },
-        default = "Balanced",
+        options = { "Custom", "OP", "Safe", "Balanced", "Human", "Clash" },
+        default = "Custom",
         callback = function(v)
             if v ~= "Custom" and applyPreset(v) then
                 repaint(v)
@@ -3819,7 +3844,7 @@ local function buildParryClashTabs()
     local curSpamKey = (typeof(C.manualSpamKey) == "EnumItem" and C.manualSpamKey.Name) or "X"
     S.ui.manualSpamKey = gSpam:create_dropdown({
         title = "Manual Spam Key (Hold)",
-        options = { "X", "C", "V", "E", "R", "T", "LeftShift", "LeftControl" },
+        options = keyNames,
         default = curSpamKey,
         callback = function(v)
             C.manualSpamKey = Enum.KeyCode[v] or Enum.KeyCode.X
@@ -3882,8 +3907,8 @@ local function buildAbilityVisualTabs()
         end,
     })
     S.ui.abilityMode = gAb:create_dropdown({
-        title = "Cast Mode (P2W = legacy preset)",
-        options = { "Off", "Defensive", "P2W", "Any" },
+        title = "Cast Mode",
+        options = { "Off", "Defensive", "Legacy Preset", "Any" },
         default = C.abilityMode,
         callback = function(v)
             C.abilityMode = v
@@ -3916,7 +3941,7 @@ local function buildAbilityVisualTabs()
     local gLoad = aTab:create_group("Server Loadouts", "right")
     local threatLbl = gLoad:create_label({ title = "Loadout status", text = "Reading loadouts..." })
     R.threat = function()
-        local watched, p2w = {}, {}
+        local watched, robuxOnly = {}, {}
         for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= lp then
                 local ab = plr:GetAttribute("CurrentlyEquippedAbility")
@@ -3924,22 +3949,22 @@ local function buildAbilityVisualTabs()
                     if watchedAbilities[ab] then
                         watched[#watched + 1] = "  " .. plr.Name .. ": " .. ab
                     end
-                    if presetAbilities[ab] then
-                        p2w[#p2w + 1] = "  " .. plr.Name .. ": " .. ab
+                    if abilitySource(ab) == "Cyber Pack (Robux)" then
+                        robuxOnly[#robuxOnly + 1] = "  " .. plr.Name .. ": " .. ab
                     end
                 end
             end
         end
         table.sort(watched)
-        table.sort(p2w)
+        table.sort(robuxOnly)
         local equipped = tostring(equippedAbility() or "?")
         threatLbl:set_text(
             string.format(
-                "Equipped: %s · %s\n\nWatchlist:\n%s\n\nLegacy preset matches:\n%s",
+                "Equipped: %s · %s\n\nWatchlist:\n%s\n\nRobux-only abilities:\n%s",
                 equipped,
-                abilitySources[equipped:lower()] or "Unknown",
+                abilitySource(equipped),
                 #watched > 0 and table.concat(watched, "\n") or "  none",
-                #p2w > 0 and table.concat(p2w, "\n") or "  none"
+                #robuxOnly > 0 and table.concat(robuxOnly, "\n") or "  none"
             )
         )
     end
@@ -4026,24 +4051,11 @@ local function buildAbilityVisualTabs()
         title = "Potato Mode (Strip Textures & Shadows)",
         default = C.potatoMode,
         callback = function(on)
-            if on and not workspace:FindFirstChild("Map") then
-                C.potatoMode = false
-                S.ui.potatoMode:set_value(false, true)
-                ui:notify({ type = "warning", text = "Wait for the map to load." })
-                return
-            end
             C.potatoMode = on
             local count = applyPotatoMode()
             ST.last = on and ("Potato mode: " .. count .. " changes") or "Potato mode off"
         end,
     })
-    track(workspace.ChildRemoved:Connect(function(child)
-        if child.Name == "Map" and C.potatoMode then
-            C.potatoMode = false
-            S.ui.potatoMode:set_value(false, true)
-            applyPotatoMode()
-        end
-    end))
     local furyLbl = gCam:create_label({ title = "Effect preview", text = "Local effect preview." })
     gCam:create_button({
         title = "Preview Slashes of Fury",
@@ -4089,7 +4101,7 @@ local function buildCosmeticsTab()
             refreshCosmetics()
         end,
     })
-    gAv:create_textbox({
+    S.ui.fakeStreakValue = gAv:create_textbox({
         title = "Shown Streak",
         placeholder = "e.g. 10, 999",
         default = tostring(C.fakeStreakValue),
@@ -4482,7 +4494,7 @@ local function buildHumanLiveSettingsTabs()
             end
         end,
     })
-    gUtil:create_textbox({
+    S.ui.codeInput = gUtil:create_textbox({
         title = "Promo Code",
         placeholder = "enter code...",
         default = C.codeInput,
@@ -4512,7 +4524,6 @@ local function buildHumanLiveSettingsTabs()
         button_text = "Reset",
         callback = function()
             local _, msg = api.resetConfig()
-            espSync()
             ST.last = msg
         end,
     })
@@ -4531,17 +4542,26 @@ buildHumanLiveSettingsTabs()
 
 task.spawn(function()
     local lastSlow = 0
+    local nextWarning = {}
+    local function update(name)
+        local ok, err = pcall(R[name])
+        local now = os.clock()
+        if not ok and now >= (nextWarning[name] or 0) then
+            nextWarning[name] = now + 10
+            warn("[nsmw] " .. name .. ": " .. tostring(err))
+        end
+    end
     while not COSM.stopped do
         task.wait(0.35)
         if COSM.stopped then
             break
         end
-        pcall(R.ping)
-        pcall(R.session)
+        update("ping")
+        update("session")
         local now = os.clock()
         if now - lastSlow >= 1.0 then
             lastSlow = now
-            pcall(R.threat)
+            update("threat")
         end
     end
 end)
