@@ -7,6 +7,10 @@ local VIM = game:GetService("VirtualInputManager")
 local UIS = game:GetService("UserInputService")
 local Stats = game:GetService("Stats")
 local lp = Players.LocalPlayer
+while not lp do
+    Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+    lp = Players.LocalPlayer
+end
 local G = getgenv()
 
 local headlessMode = G.BBAP_HEADLESS == true
@@ -21,7 +25,6 @@ local defaults = {
     ttrHi = 0.21,
     minClosing = 12,
     minNet = 25,
-    curveMax = 1.45,
     contactMargin = 2.5,
     shield = 0.55,
     whiffLock = 2.10,
@@ -53,20 +56,15 @@ local defaults = {
     skipChance = 0.0,
     cooldownJitterPct = 5,
 
-    inputPath = "Keypress",
-    curveDir = "Camera",
-
     pressMode = "Predictive",
     triggerTime = 0.10,
+    curveDir = "Camera",
 
     clashSpam = true,
     clashDist = 24,
     clashEnemyDist = 16,
     clashSpacing = false,
-    clashCurve = true,
-    clashCurveDir = "Up",
     clashAbility = true,
-    dualBindSpam = true,
 
     manualSpamKey = Enum.KeyCode.X,
     autoSpam = false,
@@ -288,17 +286,16 @@ pcall(function()
 end)
 
 local pressing, pressAt, lockUntil, readyAt, nextPressAt, deflectBypassUntil, lastDeflectAt = false, 0, 0, 0, 0, 0, 0
-local clashState =
-    { flipAt = 0, flips = 0, activeUntil = 0, dualToggle = false, strafeSign = 1, strafeAt = 0, lastJumpAt = 0 }
+local clashState = { flipAt = 0, flips = 0, activeUntil = 0, strafeSign = 1, strafeAt = 0, lastJumpAt = 0 }
 local pending = nil
+local recentDeflects = setmetatable({}, { __mode = "k" })
 local hist = {}
 local bstate = {}
-local lastNear, prevNear, prevNearT = {}, {}, 0
+local lastNear, prevNear = {}, {}
 local lastDiag = 0
 local lastPing = 0
 local lastHp, lastAlive = nil, false
 local lastPressInfo = nil
-local lastPressPath = nil
 local deathHits = 0
 
 local conns = {}
@@ -409,73 +406,26 @@ if lp.Character then
 end
 
 local remotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
-local parryAttemptRemote = remotesFolder and remotesFolder:FindFirstChild("ParryAttempt")
-local parryButtonPress = remotesFolder and remotesFolder:FindFirstChild("ParryButtonPress")
 
-local controllers = ReplicatedStorage:FindFirstChild("Controllers")
-local swordsController = nil
-if controllers then
-    for _, child in ipairs(controllers:GetChildren()) do
-        if child.Name:find("Swords", 1, true) then
-            swordsController = child
-            break
-        end
-    end
+local curveModes = { "Camera", "Up", "Backwards", "Left", "Right", "Nearest", "Farthest", "Random" }
+local curveModeSet = {}
+for _, mode in ipairs(curveModes) do
+    curveModeSet[mode] = true
 end
 
-local swingFn, timingMod = nil, nil
-if swordsController then
-    local pry = swordsController:FindFirstChild("PRY")
-    local timing = swordsController:FindFirstChild("ParryFuncTiming")
-    if pry then
-        pcall(function()
-            swingFn = require(pry)
-        end)
+local function curveMode()
+    local mode = C.curveDir
+    if curveModeSet[mode] then
+        return mode
     end
-    if timing then
-        pcall(function()
-            timingMod = require(timing)
-        end)
-    end
+    return "Camera"
 end
-
-local function findBlockPressInput()
-    local packages = ReplicatedStorage:FindFirstChild("Packages")
-    local index = packages and packages:FindFirstChild("_Index")
-    if not index then
-        return nil
-    end
-    for _, pkg in ipairs(index:GetChildren()) do
-        if pkg.Name:find("sleitnick_net", 1, true) then
-            local netPkg = pkg:FindFirstChild("net")
-            local remote = netPkg and netPkg:FindFirstChild("RE/BlockPressInput")
-            if remote and remote:IsA("RemoteEvent") then
-                return remote
-            end
-        end
-    end
-    return nil
-end
-
-local blockPressInput = findBlockPressInput()
-
-local lastRemoteType = nil
-
-local function remoteInputType()
-    if lp:GetAttribute("ParryLogRate") ~= nil then
-        return "Keyboard"
-    end
-    lastRemoteType = (lastRemoteType == "Keyboard") and "Mouse" or "Keyboard"
-    return lastRemoteType
-end
-
-local directSwingReady = swingFn ~= nil and timingMod ~= nil
 
 local function pickCurveCFrame(cam, overrideMode)
-    local mode = overrideMode or C.curveDir or "Camera"
+    local mode = overrideMode or curveMode()
     if mode == "Random" then
         local dirs = { "Up", "Backwards", "Left", "Right" }
-        mode = dirs[math.random(1, 4)]
+        mode = dirs[math.random(1, #dirs)]
     end
     if mode == "Camera" then
         return cam.CFrame
@@ -491,14 +441,15 @@ local function pickCurveCFrame(cam, overrideMode)
         return CFrame.lookAt(pos, pos + cam.CFrame.RightVector + Vector3.new(0, 0.25, 0))
     end
     local alive = workspace:FindFirstChild("Alive")
-    local myRoot = root()
+    local ch = lp.Character
+    local myRoot = ch and ch:FindFirstChild("HumanoidRootPart")
     if not alive or not myRoot then
         return cam.CFrame
     end
     local me = myRoot.Position
     local bestRoot, bestD = nil, (mode == "Farthest") and -1 or math.huge
     for _, other in ipairs(alive:GetChildren()) do
-        if other ~= lp.Character then
+        if other ~= ch then
             local hrp = other:FindFirstChild("HumanoidRootPart")
             if hrp then
                 local d = (hrp.Position - me).Magnitude
@@ -514,186 +465,166 @@ local function pickCurveCFrame(cam, overrideMode)
     return cam.CFrame
 end
 
--- Runs the game's own swing and timing calls in-process, then fires the parry press.
--- withTelemetry replays the native packet order: swing -> BlockPressInput -> ParryAttempt.
-local function pressDirectSwing(withTelemetry)
-    if not directSwingReady then
-        return false, "swing unavailable"
-    end
-    local ch = lp.Character
-    local humanoid = ch and ch:FindFirstChildOfClass("Humanoid")
-    local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
-    if not animator then
-        return false, "no animator"
-    end
+local pressAttempt = nil
+local curveHook = nil
+local curveHookCalls = 0
 
-    local cam = workspace.CurrentCamera
-    if not cam then
-        return false, "no camera"
+local function acceptNativePress()
+    local a = pressAttempt
+    if not a then
+        return
     end
+    local now = os.clock()
+    pressAttempt = nil
+    if now - a.at > 0.20 or not C.enabled then
+        return
+    end
+    ST.press = ST.press + 1
+    bump(a.reason, "press")
+    pending = {
+        ball = a.b,
+        t = now,
+        d0 = a.d0,
+        minD = a.d0,
+        tMin = now,
+        hp0 = a.hp,
+        hp = a.hp,
+        range = C.parryDistance,
+        reason = a.reason,
+        strict = (a.reason == "Predictive" or a.reason == "Reactive"),
+        life = math.clamp(a.d0 / math.max(40, a.v) + 0.30, 0.45, 1.5),
+    }
+    if a.st then
+        a.st.handled = true
+        a.st.handledAt = now
+        a.st.handledD = a.d0
+    end
+    lastPressInfo = string.format("%s d0=%.0f v=%.0f", a.reason, a.d0, a.v)
+    L(string.format("PRESS[%s] d=%.0f ttr=%.2f |v|=%.0f from=%s", a.reason, a.d0, a.ttr or 0, a.v, a.from))
+end
 
-    local targets = {}
-    local mode = workspace:GetAttribute("CurrentlySelectedMode")
-    if mode ~= "Hovergoal" and mode ~= "Soccer" then
-        local alive = workspace:FindFirstChild("Alive")
-        if alive then
-            for _, other in ipairs(alive:GetChildren()) do
-                local oRoot = other:FindFirstChild("HumanoidRootPart")
-                if oRoot then
-                    targets[other.Name] = cam:WorldToScreenPoint(oRoot.Position)
-                end
-            end
+local function restoreCurveHook()
+    local h = curveHook
+    curveHook = nil
+    if not h then
+        return
+    end
+    pcall(function()
+        if type(restorefunction) == "function" then
+            restorefunction(h.fn)
+        else
+            h.hookFn(h.fn, h.original)
+        end
+    end)
+end
+
+local function installCurveHook()
+    if curveHook then
+        return true
+    end
+    local hookFn = hookfunction or detour_function or detourfunction
+    if type(hookFn) ~= "function" then
+        return false
+    end
+    local controllers = ReplicatedStorage:FindFirstChild("Controllers")
+    if not controllers then
+        return false
+    end
+    local swords = nil
+    for _, c in ipairs(controllers:GetChildren()) do
+        if c.Name:find("SwordsController", 1, true) then
+            swords = c
+            break
         end
     end
+    if not swords then
+        return false
+    end
+    local pryModule = swords:FindFirstChild("PRY")
+    if not pryModule then
+        return false
+    end
+    local ok, fn = pcall(require, pryModule)
+    if not ok or type(fn) ~= "function" then
+        return false
+    end
+    local original = nil
+    local function aimFor(orig)
+        local cam = workspace.CurrentCamera
+        if not cam or curveMode() == "Camera" then
+            return orig
+        end
+        local okAim, cf = pcall(pickCurveCFrame, cam)
+        if okAim and typeof(cf) == "CFrame" then
+            return cf
+        end
+        return orig
+    end
+    local function wrapper(...)
+        curveHookCalls = curveHookCalls + 1
+        acceptNativePress()
+        local args = table.pack(...)
+        if args.n >= 5 then
+            if typeof(args[2]) == "CFrame" then
+                args[2] = aimFor(args[2])
+            end
+        elseif args.n >= 3 then
+            if typeof(args[1]) == "CFrame" then
+                args[1] = aimFor(args[1])
+            end
+            if typeof(args[2]) == "CFrame" then
+                args[2] = aimFor(args[2])
+            end
+        end
+        if not original then
+            return nil
+        end
+        return original(table.unpack(args, 1, args.n))
+    end
+    local okHook, orig = pcall(hookFn, fn, wrapper)
+    if not okHook or orig == nil then
+        return false
+    end
+    original = orig
+    curveHook = { fn = fn, original = orig, hookFn = hookFn }
+    return true
+end
 
-    local aimCF = pickCurveCFrame(cam)
-    local mouse = UIS:GetMouseLocation()
-    local ok = pcall(function()
-        local t0, frame0 = timingMod:Begin()
-        swingFn(0.5, aimCF, targets, { mouse.X, mouse.Y }, nil)
-        timingMod:Finish(t0, frame0)
+if not installCurveHook() then
+    task.spawn(function()
+        for _ = 1, 20 do
+            task.wait(0.5)
+            if installCurveHook() or not G.BBAP then
+                break
+            end
+        end
     end)
-    if not ok then
-        return false, "swing error"
-    end
-
-    if withTelemetry and blockPressInput then
-        pcall(function()
-            blockPressInput:FireServer(remoteInputType(), nil, nil)
-        end)
-    end
-
-    if parryButtonPress then
-        pcall(function()
-            parryButtonPress:Fire()
-        end)
-    elseif parryAttemptRemote then
-        pcall(function()
-            parryAttemptRemote:FireServer()
-        end)
-    end
-    return true, withTelemetry and "DirectSwing+Telemetry" or "DirectSwing"
 end
 
-local function pressRemote()
-    local kind = remoteInputType()
-    if blockPressInput then
-        local ok = pcall(function()
-            blockPressInput:FireServer(kind, nil, nil)
-        end)
-        return ok, "BlockPressInput:" .. kind
-    end
-    if parryAttemptRemote then
-        local ok = pcall(function()
-            parryAttemptRemote:FireServer()
-        end)
-        return ok, "ParryAttempt"
-    end
-    return false, "no remote"
-end
-
-local function press(fastClash, curveOverride)
+local function press(fastClash)
     if pressing then
         return false
     end
     pressing = true
-    local path = C.inputPath
-    if
-        path == "DirectSwing"
-        or path == "DirectSwing+Telemetry"
-        or path == "BlockPressInput"
-        or path == "ParryAttempt"
-    then
-        local ok, how
-        if path == "DirectSwing" or path == "DirectSwing+Telemetry" then
-            ok, how = pressDirectSwing(path == "DirectSwing+Telemetry")
-            if not ok then
-                -- Fallback to real F keypress if DirectSwing hits a transient error
-                lastPressPath = "Keypress(fallback:" .. tostring(how) .. ")"
-                local holdSec = fastClash and 0.008 or math.max(0.015, C.holdMs / 1000)
-                task.defer(function()
-                    pcall(function()
-                        VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
-                    end)
-                    pcall(function()
-                        VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game)
-                    end)
-                    task.delay(holdSec, function()
-                        pcall(function()
-                            VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
-                        end)
-                        pressing = false
-                    end)
-                end)
-                return true
-            end
-        else
-            ok, how = pressRemote()
-        end
-        lastPressPath = how
-        pressing = false
-        return ok
-    end
-    local cam = workspace.CurrentCamera
-    local origCF = nil
-    local effCurve = curveOverride or C.curveDir
-    if cam and effCurve and effCurve ~= "Camera" then
-        origCF = cam.CFrame
-        pcall(function()
-            cam.CFrame = pickCurveCFrame(cam, effCurve)
-        end)
-    end
-    local useClick = false
-    if fastClash and C.dualBindSpam and cam and not UIS:GetFocusedTextBox() then
-        clashState.dualToggle = not clashState.dualToggle
-        useClick = clashState.dualToggle
-    end
-    if useClick then
-        lastPressPath = "Keypress(Click)"
-        local vp = cam.ViewportSize
-        local cx, cy = math.floor(vp.X * 0.5), math.floor(vp.Y * 0.5)
-        pcall(function()
-            VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-        end)
+    pcall(function()
+        VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
+    end)
+    pcall(function()
+        VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game)
+    end)
+    if fastClash then
         task.defer(function()
             pcall(function()
-                VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+                VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
             end)
             pressing = false
         end)
     else
-        lastPressPath = "Keypress"
-        pcall(function()
-            VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
-        end)
-        pcall(function()
-            VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game)
-        end)
-        if fastClash then
-            -- Fast-release on next scheduler tick: 100% genuine InputBegan telemetry, zero holdMs bottleneck
-            task.defer(function()
-                pcall(function()
-                    VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
-                end)
-                pressing = false
-            end)
-        else
-            task.delay(math.max(0.015, C.holdMs / 1000), function()
-                pcall(function()
-                    VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
-                end)
-                pressing = false
-            end)
-        end
-    end
-    if origCF and cam then
-        -- Hold aimed camera for 1 render frame so Blade Ball's InputBegan reads it, then restore
-        task.delay(0.016, function()
+        task.delay(math.max(0.015, C.holdMs / 1000), function()
             pcall(function()
-                if workspace.CurrentCamera == cam then
-                    cam.CFrame = origCF
-                end
+                VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
             end)
+            pressing = false
         end)
     end
     return true
@@ -770,7 +701,8 @@ local defensiveAbilities = {
     ["Singularity"] = true,
 }
 
-local p2wAbilities = {
+-- Legacy P2W config selects a preset, not a purchase history.
+local presetAbilities = {
     ["Raging Deflection"] = true,
     ["Calming Deflection"] = true,
     ["Absolute Confidence"] = true,
@@ -787,7 +719,6 @@ local p2wAbilities = {
     ["Fracture"] = true,
     ["Aerodynamic Slash"] = true,
     ["Rapture"] = true,
-    ["Singularity"] = true,
 }
 
 local function stateOf(b, now)
@@ -890,6 +821,9 @@ local function onDeflectConfirmed(now, b, tag)
     if pending then
         bump(pending.reason, "deflect")
     end
+    if b then
+        recentDeflects[b] = now
+    end
     hist[b] = nil
     local dst = bstate[b]
     if dst then
@@ -920,7 +854,7 @@ local function onDeflectConfirmed(now, b, tag)
         )
         pending = nil
     end
-    if C.visualSwordAudio and C.visualSwordName ~= "" and G.BBAP and G.BBAP.playVisualSwordAudio then
+    if C.visualSword and C.visualSwordName ~= "" and G.BBAP and G.BBAP.playVisualSwordAudio then
         task.spawn(G.BBAP.playVisualSwordAudio, C.visualSwordName)
     end
 end
@@ -1084,7 +1018,7 @@ local function settlePending(now, nextBall, reason)
     local isClashMode = (reason == "clash" or reason == "panic" or reason == "autospam")
     if pending.ball == nextBall then
         -- Wait for sig-retarget (which clears pending at 0ms on deflect); never double-tap an in-flight parry
-        local minGap = isClashMode and math.max(0.18, latency * 1.8 + 0.06) or C.shield
+        local minGap = isClashMode and math.max(0.05, latency * 1.2 + 0.02) or C.shield
         if now - pending.t <= minGap then
             return false
         end
@@ -1123,8 +1057,8 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
             return false
         end
         pending = nil
-        local curveOv = (C.clashCurve and (d0 or 999) <= 14) and C.clashCurveDir or nil
-        if not press(true, curveOv) then
+        pressAttempt = nil
+        if not press(true) then
             return false
         end
         ST.press = ST.press + 1
@@ -1169,13 +1103,29 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     if not settlePending(now, b, reason) then
         return false
     end
-    local curveOv = (C.clashCurve and isCloseClash and (d0 or 999) <= 13) and C.clashCurveDir or nil
-    if not press(isFastReason or isSpamReason, curveOv) then
+    local fastCd = isCloseClash and math.clamp(interval or 0.018, 0.016, 0.036) or 0.032
+    local confirmWithHook = curveHook ~= nil and reason ~= "autospam" and b ~= nil and r ~= nil and h ~= nil
+    pressAttempt = nil
+    if confirmWithHook then
+        pressAttempt = {
+            b = b,
+            r = r,
+            h = h,
+            reason = reason,
+            d0 = d0,
+            st = st,
+            ttr = ttr,
+            v = b.AssemblyLinearVelocity.Magnitude,
+            from = tostring(b:GetAttribute("from")),
+            hp = h.Health,
+            at = now,
+        }
+    end
+    if not press(isFastReason or isSpamReason) then
+        pressAttempt = nil
         return false
     end
-    ST.press = ST.press + 1
     pressAt = now
-    local fastCd = isCloseClash and math.clamp(interval or 0.018, 0.016, 0.036) or 0.032
     readyAt = now + (isFastReason and fastCd or (isSpamReason and spamSec or C.shield))
     local cd = isFastReason and fastCd
         or (isSpamReason and spamSec or math.max(C.shield, interval or (C.cooldownMs / 1000)))
@@ -1185,12 +1135,17 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     nextPressAt = now + cd
 
     if reason == "autospam" then
+        ST.press = ST.press + 1
         bump(reason, "spam")
         ST.spam = ST.spam + 1
         lastPressInfo = string.format("%s d0=%.0f", reason, d0 or 0)
         L(string.format("PRESS[%s] d=%.0f (probe, no slot)", reason, d0 or 0))
         return true
     end
+    if confirmWithHook then
+        return true
+    end
+    ST.press = ST.press + 1
     bump(reason, "press")
     if b and r and h then
         pending = {
@@ -1391,7 +1346,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
     local blocked = charAttr("Stunned") == true or charAttr("DoNotParry") == true
 
     table.clear(lastNear)
-    local cand, candT, candNet, candSt = nil, math.huge, nil, nil
+    local cand, candT, candSt = nil, math.huge, nil
     local nFast, nTgt, nLate, nBlocked = 0, 0, 0, 0
     local clashBall, clashSt, clashD = nil, nil, math.huge
     local spamBall, spamSt, spamD = nil, nil, math.huge
@@ -1495,7 +1450,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
 
                 -- Guard against Frozen/Infinity/Time Hole stationary balls outside point-blank
                 local ballMoving = v.Magnitude >= 6 or d <= 3.5
-                local straightDur = straightFor(st, relV, now)
+                straightFor(st, relV, now)
                 local extraLat = math.max(0, latency - baseLat)
                 local clashDistEff = C.clashDist + extraLat * 100
                 local fromMe = b:GetAttribute("from") == lp.Name
@@ -1587,7 +1542,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                                     local thr = math.min(C.shield - 0.06, lead + (latency - baseLat) + C.latPad)
                                     if t0 <= thr and t0 >= 0.0 and d <= pressCap(est0, false, thr) and not blocked then
                                         if t0 < candT then
-                                            cand, candT, candNet, candSt = b, t0, net, st
+                                            cand, candT, candSt = b, t0, st
                                         end
                                     end
                                 end
@@ -1687,7 +1642,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                                             end
                                             if take then
                                                 if t < candT then
-                                                    cand, candT, candNet, candSt = b, t, net, st
+                                                    cand, candT, candSt = b, t, st
                                                 end
                                             else
                                                 nLate = nLate + 1
@@ -1708,7 +1663,6 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
             return a[1] < b[1]
         end)
         prevNear = table.clone(lastNear)
-        prevNearT = now
     end
 
     local fired = false
@@ -1770,7 +1724,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         local speed = abilityBall.AssemblyLinearVelocity.Magnitude
         local eq = equippedAbility() or ""
         local allowed = C.abilityMode == "Any"
-            or (C.abilityMode == "P2W" and p2wAbilities[eq] == true)
+            or (C.abilityMode == "P2W" and presetAbilities[eq] == true)
             or defensiveAbilities[eq] == true
         if
             allowed
@@ -2021,7 +1975,7 @@ local function espTick()
                     local a = plr:GetAttribute("CurrentlyEquippedAbility")
                     if a and #a > 0 then
                         abilText.Text = tostring(a)
-                        abilText.Color = p2wAbilities[a] and Color3.fromRGB(255, 90, 90)
+                        abilText.Color = presetAbilities[a] and Color3.fromRGB(255, 90, 90)
                             or Color3.fromRGB(140, 220, 255)
                         abilText.Position = Vector2.new(sp.X, sp.Y - 4)
                         abilText.Visible = onScreen
@@ -2194,6 +2148,7 @@ local COSM = {
     swordMod = nil,
     swordNames = nil,
     realSwordName = nil,
+    appliedSwordName = nil,
     swordConns = {},
     swordApplying = false,
     swordPending = false,
@@ -2215,7 +2170,7 @@ local function getSwordMod()
     local ok, mod = pcall(function()
         return require(ReplicatedStorage.Shared.ReplicatedInstances.Swords)
     end)
-    COSM.swordMod = (ok and type(mod) == "table") and mod or false
+    COSM.swordMod = (ok and type(mod) == "table") and mod or nil
     return COSM.swordMod or nil
 end
 
@@ -2226,13 +2181,110 @@ local function getSwordFxMod()
     local ok, mod = pcall(function()
         return require(ReplicatedStorage.Shared.ReplicatedInstances.SwordFX)
     end)
-    COSM.swordFxMod = (ok and type(mod) == "table") and mod or false
+    COSM.swordFxMod = (ok and type(mod) == "table") and mod or nil
     return COSM.swordFxMod or nil
 end
 
-local lastSwordSfxAt = 0
+local function effectOrigin(root)
+    if root:IsA("BasePart") then
+        return root.CFrame
+    end
+    if root:IsA("Model") and root.PrimaryPart then
+        return root.PrimaryPart.CFrame
+    end
+    for _, d in ipairs(root:GetDescendants()) do
+        if d:IsA("BasePart") then
+            return d.CFrame
+        end
+    end
+    return nil
+end
+
+local function resolveSwordFx(sm, fm, name)
+    local info = sm.GetSword and sm:GetSword(name)
+    local slashName = type(info) == "table" and info.SlashName or nil
+    local candidates = {}
+    if type(slashName) == "string" and slashName ~= "" then
+        candidates[#candidates + 1] = slashName
+    end
+    if name ~= slashName then
+        candidates[#candidates + 1] = name
+    end
+    candidates[#candidates + 1] = "SlashEffect"
+    local seen = {}
+    for _, candidate in ipairs(candidates) do
+        if not seen[candidate] then
+            seen[candidate] = true
+            local ok, fxInst = pcall(function()
+                return fm:GetInstance(candidate)
+            end)
+            if ok and fxInst then
+                return fxInst
+            end
+        end
+    end
+    return nil
+end
+
+local function playSwordSlashFx(fxInst, hrp)
+    local fxClone = fxInst:Clone()
+    fxClone.Name = "NSMW_SwordSlashFX"
+    local slashCF = hrp.CFrame * CFrame.new(0, 0, -4)
+    local baseCF = effectOrigin(fxClone)
+    local parts = {}
+    if fxClone:IsA("BasePart") then
+        parts[#parts + 1] = fxClone
+    end
+    local hasEmitter = false
+    local maxLife = 1.2
+    for _, d in ipairs(fxClone:GetDescendants()) do
+        if d:IsA("Sound") then
+            d:Destroy()
+        elseif d:IsA("BasePart") then
+            parts[#parts + 1] = d
+        elseif d:IsA("ParticleEmitter") then
+            hasEmitter = true
+            maxLife = math.max(maxLife, d.Lifetime.Max)
+        end
+    end
+    if not hasEmitter then
+        fxClone:Destroy()
+        return false
+    end
+    for _, part in ipairs(parts) do
+        part.Anchored = true
+        part.CanCollide = false
+        part.CanQuery = false
+        part.CanTouch = false
+        if part == fxClone then
+            part.Transparency = 1
+        end
+        if baseCF then
+            part.CFrame = slashCF * baseCF:ToObjectSpace(part.CFrame)
+        else
+            part.CFrame = slashCF
+        end
+    end
+    fxClone.Parent = workspace
+    for _, d in ipairs(fxClone:GetDescendants()) do
+        if d:IsA("ParticleEmitter") then
+            local cnt = tonumber(d:GetAttribute("EmitCount")) or 12
+            pcall(function()
+                d:Emit(math.clamp(math.floor(cnt), 1, 40))
+            end)
+        end
+    end
+    task.delay(math.clamp(maxLife + 0.4, 1, 3.5), function()
+        pcall(function()
+            fxClone:Destroy()
+        end)
+    end)
+    return true
+end
+
+local lastSwordSfxAt = -math.huge
 local function playVisualSwordAudio(swordName)
-    if COSM.stopped or not C.visualSwordAudio then
+    if COSM.stopped then
         return false
     end
     local now = os.clock()
@@ -2243,93 +2295,38 @@ local function playVisualSwordAudio(swordName)
     if name == "" then
         return false
     end
+    lastSwordSfxAt = now
     local sm = getSwordMod()
     local fm = getSwordFxMod()
     if not sm or not fm then
         return false
     end
-    local info = sm.GetSword and sm:GetSword(name)
-    local slashName = (type(info) == "table" and info.SlashName) or name
-    local ok, fxInst = pcall(function()
-        return fm:GetInstance(slashName)
-    end)
-    if not ok or not fxInst then
-        ok, fxInst = pcall(function()
-            return fm:GetInstance(name)
-        end)
-    end
-    if not ok or not fxInst then
+    local fxInst = resolveSwordFx(sm, fm, name)
+    if not fxInst or COSM.stopped or name ~= COSM.appliedSwordName then
         return false
     end
     local ch = lp.Character
     local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
     local played = false
-    for _, d in ipairs(fxInst:GetDescendants()) do
-        if d:IsA("Sound") and d.SoundId ~= "" then
-            local s = d:Clone()
-            s.Parent = hrp or game:GetService("SoundService")
-            pcall(function()
-                s:Play()
-            end)
-            task.delay(math.clamp((s.TimeLength > 0 and s.TimeLength or 2) + 0.5, 1, 5), function()
+    if C.visualSwordAudio then
+        for _, d in ipairs(fxInst:GetDescendants()) do
+            if d:IsA("Sound") and d.SoundId ~= "" then
+                local s = d:Clone()
+                s.Parent = hrp or game:GetService("SoundService")
                 pcall(function()
-                    s:Destroy()
+                    s:Play()
                 end)
-            end)
-            played = true
-        end
-    end
-    -- Also emit the sword's slash ParticleEmitters locally in front of the player
-    if hrp then
-        local fxClone = fxInst:Clone()
-        fxClone.Name = "NSMW_SwordSlashFX"
-        local slashCF = hrp.CFrame * CFrame.new(0, 0, -4)
-        if fxClone:IsA("BasePart") then
-            fxClone.Anchored = true
-            fxClone.CanCollide = false
-            fxClone.CanQuery = false
-            fxClone.CanTouch = false
-            fxClone.Transparency = 1
-            fxClone.CFrame = slashCF
-        end
-        local hasEmitter = false
-        local maxLife = 1.2
-        for _, d in ipairs(fxClone:GetDescendants()) do
-            if d:IsA("Sound") then
-                d:Destroy()
-            elseif d:IsA("BasePart") then
-                d.Anchored = true
-                d.CanCollide = false
-                d.CanQuery = false
-                d.CanTouch = false
-                d.CFrame = slashCF
-            elseif d:IsA("ParticleEmitter") then
-                hasEmitter = true
-                maxLife = math.max(maxLife, d.Lifetime.Max)
-            end
-        end
-        if hasEmitter then
-            fxClone.Parent = workspace
-            for _, d in ipairs(fxClone:GetDescendants()) do
-                if d:IsA("ParticleEmitter") then
-                    local cnt = tonumber(d:GetAttribute("EmitCount")) or 12
+                task.delay(math.clamp((s.TimeLength > 0 and s.TimeLength or 2) + 0.5, 1, 5), function()
                     pcall(function()
-                        d:Emit(math.clamp(math.floor(cnt), 1, 40))
+                        s:Destroy()
                     end)
-                end
-            end
-            task.delay(math.clamp(maxLife + 0.4, 1, 3.5), function()
-                pcall(function()
-                    fxClone:Destroy()
                 end)
-            end)
-            played = true
-        else
-            fxClone:Destroy()
+                played = true
+            end
         end
     end
-    if played then
-        lastSwordSfxAt = now
+    if hrp and playSwordSlashFx(fxInst, hrp) then
+        played = true
     end
     return played
 end
@@ -2419,7 +2416,7 @@ local function getExpMod()
     local ok, mod = pcall(function()
         return require(ReplicatedStorage.Shared.ReplicatedInstances.Explosions)
     end)
-    COSM.expMod = (ok and type(mod) == "table") and mod or false
+    COSM.expMod = (ok and type(mod) == "table") and mod or nil
     return COSM.expMod or nil
 end
 
@@ -2477,6 +2474,9 @@ local function playVisualExplosion(expName, atPos)
     local ok, template = pcall(function()
         return m:GetInstance(name)
     end)
+    if COSM.stopped then
+        return false, "stopped"
+    end
     if not ok or not template then
         return false, "explosion not found"
     end
@@ -2493,38 +2493,59 @@ local function playVisualExplosion(expName, atPos)
 
     local clone = template:Clone()
     clone.Name = "NSMW_ExplosionPreview"
-    local maxLife = 2.5
+    local baseCF = effectOrigin(clone)
+    local offset = baseCF and pos - baseCF.Position or Vector3.zero
+    local parts = {}
+    if clone:IsA("BasePart") then
+        parts[#parts + 1] = clone
+    end
     for _, d in ipairs(clone:GetDescendants()) do
         if d:IsA("BasePart") then
-            d.Anchored = true
-            d.CanCollide = false
-            d.CanQuery = false
-            d.CanTouch = false
-            d.CFrame = CFrame.new(pos)
+            parts[#parts + 1] = d
         end
     end
-    if clone:IsA("BasePart") then
-        clone.Anchored = true
-        clone.CanCollide = false
-        clone.CanQuery = false
-        clone.CanTouch = false
-        clone.CFrame = CFrame.new(pos)
+    for _, part in ipairs(parts) do
+        part.Anchored = true
+        part.CanCollide = false
+        part.CanQuery = false
+        part.CanTouch = false
+        part.CFrame = part.CFrame + offset
     end
     clone.Parent = workspace
+    local maxLife = 2.5
+    local maxSound = 0
     for _, d in ipairs(clone:GetDescendants()) do
         if d:IsA("ParticleEmitter") then
             local cnt = tonumber(d:GetAttribute("EmitCount")) or 20
-            pcall(function()
-                d:Emit(math.clamp(math.floor(cnt), 1, 80))
+            local delay = math.clamp(tonumber(d:GetAttribute("EmitDelay")) or 0, 0, 15)
+            local duration = math.clamp(tonumber(d:GetAttribute("EnableTime")) or 0, 0, 15)
+            d.Enabled = false
+            task.delay(delay, function()
+                if COSM.stopped or not clone.Parent or not d.Parent then
+                    return
+                end
+                if duration > 0 then
+                    d.Enabled = true
+                    task.delay(duration, function()
+                        if d.Parent then
+                            d.Enabled = false
+                        end
+                    end)
+                end
+                d:Emit(math.clamp(math.floor(cnt), 0, 80))
             end)
-            maxLife = math.max(maxLife, d.Lifetime.Max)
+            maxLife = math.max(maxLife, delay + duration + d.Lifetime.Max)
         elseif d:IsA("Sound") and d.SoundId ~= "" then
             pcall(function()
                 d:Play()
             end)
+            local len = tonumber(d.TimeLength) or 0
+            if len > maxSound then
+                maxSound = len
+            end
         end
     end
-    task.delay(math.clamp(maxLife + 0.6, 2, 6), function()
+    task.delay(math.clamp(math.max(maxLife, maxSound) + 0.6, 2, 15), function()
         pcall(function()
             clone:Destroy()
         end)
@@ -2632,25 +2653,48 @@ local function applyVisualSword(ch, swordName)
     if name == "" then
         return false, "no sword selected"
     end
+    if COSM.swordApplying or COSM.restorePending then
+        return false, "sword busy"
+    end
+    local request = {}
+    COSM.swordApplying = request
     local m = getSwordMod()
+    if COSM.swordApplying ~= request then
+        return false, "equip cancelled"
+    end
+    if request.cancelled or COSM.stopped or not ch.Parent then
+        COSM.swordApplying = false
+        return false, "equip cancelled"
+    end
     if not m or type(m.ForceEquipSwordTo) ~= "function" then
+        COSM.swordApplying = false
         return false, "Swords module unavailable"
     end
-    if COSM.swordApplying then
-        return true, "equipping"
-    end
-    if not COSM.realSwordName then
-        local cur = ch:GetAttribute("CurrentlyEquippedSword") or lp:GetAttribute("CurrentlyEquippedSword")
-        if type(cur) == "string" and cur ~= "" and cur ~= name then
+    local cur = ch:GetAttribute("CurrentlyEquippedSword") or lp:GetAttribute("CurrentlyEquippedSword")
+    if type(cur) == "string" and cur ~= "" then
+        if COSM.appliedSwordName == nil or cur ~= COSM.appliedSwordName then
             COSM.realSwordName = cur
         end
     end
-    COSM.swordApplying = true
-    cleanForeignSwords(ch, nil)
+    if hasOnlySword(ch, name) then
+        COSM.swordApplying = false
+        COSM.appliedSwordName = name
+        if C.visualSword and hookVisualSword then
+            hookVisualSword(ch)
+        end
+        return true, "equipped " .. name
+    end
     local ok, res = pcall(function()
         return m:ForceEquipSwordTo(ch, name)
     end)
-    if ok and res ~= nil then
+    if COSM.swordApplying ~= request then
+        return false, "equip cancelled"
+    end
+    if request.cancelled or COSM.stopped or not ch.Parent then
+        COSM.swordApplying = false
+        return false, "equip cancelled"
+    end
+    if ok and res then
         -- Strip any duplicate/server-replicated sword that raced during ForceEquipSwordTo
         cleanForeignSwords(ch, name)
         pcall(function()
@@ -2659,15 +2703,16 @@ local function applyVisualSword(ch, swordName)
         pcall(function()
             lp:SetAttribute("CurrentlyEquippedSword", name)
         end)
+        COSM.appliedSwordName = name
     end
     COSM.swordApplying = false
-    if ok and res ~= nil then
+    if ok and res then
         if C.visualSword and hookVisualSword then
             hookVisualSword(ch)
         end
         return true, "equipped " .. name
     end
-    return false, tostring(res)
+    return false, ok and "equip failed" or tostring(res)
 end
 
 hookVisualSword = function(ch)
@@ -2709,14 +2754,14 @@ hookVisualSword = function(ch)
             return
         end
         if child:GetAttribute("_equippedSword") == true and child.Name ~= C.visualSwordName then
-            if not COSM.realSwordName then
+            if not COSM.realSwordName and child.Name ~= COSM.appliedSwordName then
                 COSM.realSwordName = child.Name
             end
             scheduleReapply(0.03)
         elseif child:IsA("Model") and child.Name ~= C.visualSwordName then
             task.defer(function()
                 if child.Parent == ch and child:GetAttribute("_equippedSword") == true then
-                    if not COSM.realSwordName then
+                    if not COSM.realSwordName and child.Name ~= COSM.appliedSwordName then
                         COSM.realSwordName = child.Name
                     end
                     scheduleReapply(0.03)
@@ -2730,7 +2775,7 @@ hookVisualSword = function(ch)
             return
         end
         local cur = ch:GetAttribute("CurrentlyEquippedSword")
-        if type(cur) == "string" and cur ~= "" and cur ~= C.visualSwordName then
+        if type(cur) == "string" and cur ~= "" and cur ~= C.visualSwordName and cur ~= COSM.appliedSwordName then
             COSM.realSwordName = cur
             scheduleReapply(0.05)
         end
@@ -2741,7 +2786,7 @@ hookVisualSword = function(ch)
             return
         end
         local cur = lp:GetAttribute("CurrentlyEquippedSword")
-        if type(cur) == "string" and cur ~= "" and cur ~= C.visualSwordName then
+        if type(cur) == "string" and cur ~= "" and cur ~= C.visualSwordName and cur ~= COSM.appliedSwordName then
             COSM.realSwordName = cur
             scheduleReapply(0.08)
         end
@@ -2760,9 +2805,38 @@ end
 local function restoreRealSword(ch)
     unhookVisualSword()
     local targetCh = ch or lp.Character
+    if COSM.restorePending then
+        return false, "restore already pending"
+    end
+    local pendingEquip = COSM.swordApplying
+    if pendingEquip then
+        if pendingEquip.restoring or pendingEquip.cancelled then
+            return false, "restore already pending"
+        end
+        -- Equip can change the model before returning. Restore only after it finishes.
+        COSM.restorePending = pendingEquip
+        pendingEquip.cancelled = true
+        while COSM.swordApplying == pendingEquip do
+            task.wait()
+        end
+        if COSM.restorePending ~= pendingEquip then
+            return false, "restore superseded"
+        end
+        COSM.restorePending = nil
+        if COSM.swordApplying or targetCh ~= lp.Character then
+            return false, "restore superseded"
+        end
+    end
+    if not targetCh or not targetCh.Parent then
+        return false, "no character"
+    end
     local realName = COSM.realSwordName
-        or (targetCh and targetCh:GetAttribute("CurrentlyEquippedSword"))
-        or lp:GetAttribute("CurrentlyEquippedSword")
+    if type(realName) ~= "string" or realName == "" then
+        local cur = targetCh:GetAttribute("CurrentlyEquippedSword") or lp:GetAttribute("CurrentlyEquippedSword")
+        if type(cur) == "string" and cur ~= "" and cur ~= COSM.appliedSwordName then
+            realName = cur
+        end
+    end
     if type(realName) ~= "string" or realName == "" then
         return false, "no real sword attr"
     end
@@ -2770,71 +2844,126 @@ local function restoreRealSword(ch)
     if not m or type(m.ForceEquipSwordTo) ~= "function" then
         return false, "Swords module unavailable"
     end
-    COSM.swordApplying = true
-    cleanForeignSwords(targetCh, nil)
+    if hasOnlySword(targetCh, realName) then
+        COSM.realSwordName = nil
+        COSM.appliedSwordName = nil
+        return true, "restored " .. realName
+    end
+    local request = { restoring = true }
+    COSM.swordApplying = request
     local ok, res = pcall(function()
         return m:ForceEquipSwordTo(targetCh, realName)
     end)
-    if ok and targetCh then
+    if COSM.swordApplying ~= request then
+        return false, "restore cancelled"
+    end
+    if ok and res then
+        cleanForeignSwords(targetCh, realName)
         pcall(function()
             targetCh:SetAttribute("CurrentlyEquippedSword", realName)
         end)
         pcall(function()
             lp:SetAttribute("CurrentlyEquippedSword", realName)
         end)
+        COSM.realSwordName = nil
+        COSM.appliedSwordName = nil
     end
     COSM.swordApplying = false
-    return ok and res ~= nil, ok and ("restored " .. realName) or tostring(res)
+    if ok and res then
+        return true, "restored " .. realName
+    end
+    return false, ok and "equip failed" or tostring(res)
 end
 
 local function applyFov()
     local cam = workspace.CurrentCamera
-    if not cam then
-        return
+    local active = C.customFov and not COSM.stopped
+    local old = COSM.camera
+    if old and (old ~= cam or not active) then
+        if old.FieldOfView == COSM.appliedFov then
+            old.FieldOfView = COSM.originalFov
+        end
+        COSM.camera = nil
     end
-    if C.customFov then
+    if active and cam then
+        if not COSM.camera or cam.FieldOfView ~= COSM.appliedFov then
+            COSM.camera, COSM.originalFov = cam, cam.FieldOfView
+        end
         cam.FieldOfView = math.clamp(tonumber(C.fovValue) or 85, 70, 120)
-    else
-        cam.FieldOfView = 70
+        COSM.appliedFov = cam.FieldOfView
     end
 end
 
+track(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(applyFov))
+
 local function applyPotatoMode()
-    if not C.potatoMode then
+    if COSM.graphics then
+        for object, changes in pairs(COSM.graphics) do
+            for key, change in pairs(changes) do
+                if object[key] == change[2] then
+                    object[key] = change[1]
+                end
+            end
+        end
+        COSM.graphics = nil
+    end
+    local map = workspace:FindFirstChild("Map")
+    if not C.potatoMode or COSM.stopped or not map then
         return 0
     end
+    COSM.graphics = {}
     local n = 0
-    local map = workspace:FindFirstChild("Map") or workspace
+    local function change(object, key, value)
+        if object[key] == value then
+            return
+        end
+        local changes = COSM.graphics[object] or {}
+        changes[key] = { object[key], value }
+        COSM.graphics[object] = changes
+        object[key] = value
+        n += 1
+    end
     for _, d in ipairs(map:GetDescendants()) do
         if d:IsA("Texture") or d:IsA("Decal") then
-            pcall(function()
-                d.Transparency = 1
-                n += 1
-            end)
+            change(d, "Transparency", 1)
         elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Smoke") or d:IsA("Fire") then
-            if not d:IsDescendantOf(lp.Character or workspace) then
-                pcall(function()
-                    d.Enabled = false
-                    n += 1
-                end)
-            end
-        elseif d:IsA("BasePart") and not d:IsDescendantOf(workspace:FindFirstChild("Alive") or workspace) then
-            pcall(function()
-                d.Material = Enum.Material.SmoothPlastic
-                d.CastShadow = false
-            end)
+            change(d, "Enabled", false)
+        elseif d:IsA("BasePart") then
+            change(d, "Material", Enum.Material.SmoothPlastic)
+            change(d, "CastShadow", false)
         end
     end
-    pcall(function()
-        local Lgt = game:GetService("Lighting")
-        Lgt.GlobalShadows = false
-        for _, fx in ipairs(Lgt:GetChildren()) do
-            if fx:IsA("PostEffect") then
-                fx.Enabled = false
-            end
+    local lighting = game:GetService("Lighting")
+    change(lighting, "GlobalShadows", false)
+    for _, fx in ipairs(lighting:GetChildren()) do
+        if fx:IsA("PostEffect") then
+            change(fx, "Enabled", false)
         end
-    end)
+    end
     return n
+end
+
+-- Acquisition routes listed at https://bladeball.fandom.com/wiki/Abilities
+local abilitySources = {}
+for source, names in pairs({
+    Starter = "Dash",
+    Coins = "Invisibility|Super Jump|Platform|Quad Jump|Luck|Thunder Dash|Shadow Step|Freeze|Wind Cloak|Blink|Forcefield"
+        .. "|Reaper|Raging Deflection|Martyrdom|Scopophobia|Misfortune|Ninja Dash|Swap|Telekinesis|Pull|Virus"
+        .. "|Aerodynamic Slash|Golden Ball|Gale's Edge|Hell Hook|Qi-Charge|Pulse|Chieftain's Totem|Blade Trap"
+        .. "|Flash Counter|Absolute Confidence|Guardian Angel",
+    Wheel = "Rapture",
+    ["Cyber Pack (Robux)"] = "Phase Bypass",
+    Spins = "Infinity|Phantom|Death Slash|Titan|Dribble|Time Hole|Dragon Spirit|Singularity|Bunny Leap"
+        .. "|Slash of Duality|Slashes of Fury|Necromancer|Fracture|Tsunami",
+    ["Welcome Back"] = "Force",
+    ["Clan Shop"] = "Waypoint|Quantum Arena|Calming Deflection",
+    ["Regular Selection Crate"] = "Serpent Shadow Clone|Tact|Quasar|Encrypted Clone|Bounty|Displace",
+    ["Premium Selection Crate"] = "Event Horizon|Zeus' Storm",
+    Event = "Freeze Trap|Continuity Zero|Doppelgänger|Doppelganger",
+}) do
+    for name in names:gmatch("[^|]+") do
+        abilitySources[name:lower()] = source
+    end
 end
 
 local watchedAbilities = {
@@ -2948,33 +3077,53 @@ local function previewFury()
     return true
 end
 
+local function removeKorblox()
+    if not COSM.legMesh then
+        return
+    end
+    COSM.legMesh:Destroy()
+    COSM.legMesh = nil
+    for _, mesh in ipairs(COSM.originalMeshes) do
+        if not mesh.Parent and COSM.leg.Parent then
+            pcall(function()
+                mesh.Parent = COSM.leg
+            end)
+        end
+    end
+    COSM.leg, COSM.originalMeshes = nil, nil
+end
+
 local function applyKorblox(ch)
     local leg = ch and (ch:FindFirstChild("Right Leg") or ch:FindFirstChild("RightLeg"))
+    if leg and COSM.legMesh and COSM.legMesh.Parent == leg then
+        return
+    end
+    removeKorblox()
     if not leg then
         return
     end
+    COSM.leg, COSM.originalMeshes = leg, {}
     for _, c in ipairs(leg:GetChildren()) do
         if c:IsA("SpecialMesh") or c:IsA("Mesh") then
-            c:Destroy()
+            table.insert(COSM.originalMeshes, c)
+            c.Parent = nil
         end
     end
     local m = Instance.new("SpecialMesh")
     m.MeshId = korbloxMesh
     m.TextureId = korbloxTex
     m.Scale = Vector3.new(1, 1, 1)
+    COSM.legMesh = m
     m.Parent = leg
 end
 
-local function removeKorblox(ch)
-    local leg = ch and (ch:FindFirstChild("Right Leg") or ch:FindFirstChild("RightLeg"))
-    if not leg then
-        return
-    end
-    for _, c in ipairs(leg:GetChildren()) do
-        if c:IsA("SpecialMesh") and c.MeshId == korbloxMesh then
-            c:Destroy()
+local function removeHeadless()
+    for part, transparency in pairs(COSM.hidden or {}) do
+        if part.Parent and part.Transparency == 1 then
+            part.Transparency = transparency
         end
     end
+    COSM.hidden = nil
 end
 
 local function applyHeadless(ch)
@@ -2982,22 +3131,12 @@ local function applyHeadless(ch)
     if not head then
         return
     end
-    head.Transparency = 1
-    local dec = head:FindFirstChildOfClass("Decal")
-    if dec then
-        dec.Transparency = 1
-    end
-end
-
-local function removeHeadless(ch)
-    local head = ch and ch:FindFirstChild("Head")
-    if not head then
-        return
-    end
-    head.Transparency = 0
-    local dec = head:FindFirstChildOfClass("Decal")
-    if dec then
-        dec.Transparency = 0
+    COSM.hidden = COSM.hidden or {}
+    for _, part in ipairs({ head, head:FindFirstChildOfClass("Decal") }) do
+        if part.Transparency ~= 1 then
+            COSM.hidden[part] = part.Transparency
+            part.Transparency = 1
+        end
     end
 end
 
@@ -3006,6 +3145,7 @@ local function streakText(n)
 end
 
 local function unhookStreak()
+    COSM.streakToken = nil
     if COSM.streakConn then
         COSM.streakConn:Disconnect()
         COSM.streakConn = nil
@@ -3047,11 +3187,16 @@ end
 
 local function hookStreak(ch)
     unhookStreak()
-    if not ch then
+    if not ch or COSM.stopped then
         return
     end
+    local token = {}
+    COSM.streakToken = token
     task.spawn(function()
         local w = ch:FindFirstChild("WinStreakDisplay") or ch:WaitForChild("WinStreakDisplay", 5)
+        if COSM.streakToken ~= token or lp.Character ~= ch or not C.fakeStreak then
+            return
+        end
         local m = w and w:FindFirstChild("Main")
         local v = m and m:FindFirstChild("Value")
         local ic = m and m:FindFirstChild("Icon")
@@ -3120,16 +3265,19 @@ local function applyCosmetics(ch)
 end
 
 local function refreshCosmetics()
+    if COSM.stopped then
+        return
+    end
     local ch = lp.Character
     if C.korblox then
         applyKorblox(ch)
     else
-        removeKorblox(ch)
+        removeKorblox()
     end
     if C.headless then
         applyHeadless(ch)
     else
-        removeHeadless(ch)
+        removeHeadless()
     end
     if C.fakeStreak then
         hookStreak(ch)
@@ -3151,10 +3299,18 @@ track(lp.CharacterAdded:Connect(function(ch)
     task.wait(0.35)
     applyCosmetics(ch)
 end))
-track(lp.CharacterRemoving:Connect(function()
+local function clearCharacterCosmetics()
+    COSM.swordApplying = false
+    COSM.restorePending = nil
+    COSM.realSwordName, COSM.appliedSwordName = nil, nil
+    table.clear(recentDeflects)
+    unhookStreak()
+    removeHeadless()
+    removeKorblox()
     unhookVisualSword()
     clearWings()
-end))
+end
+track(lp.CharacterRemoving:Connect(clearCharacterCosmetics))
 if lp.Character then
     task.spawn(function()
         task.wait(0.2)
@@ -3246,7 +3402,7 @@ if remotesFolder then
     local psClient = remotesFolder:FindFirstChild("ParrySuccessClient")
     if psClient and psClient:IsA("BindableEvent") then
         track(psClient.Event:Connect(function()
-            if C.visualSwordAudio and C.visualSwordName ~= "" then
+            if C.visualSword and C.visualSwordName ~= "" then
                 task.spawn(playVisualSwordAudio, C.visualSwordName)
             end
         end))
@@ -3254,16 +3410,44 @@ if remotesFolder then
     local psRemote = remotesFolder:FindFirstChild("ParrySuccess")
     if psRemote and psRemote:IsA("RemoteEvent") then
         track(psRemote.OnClientEvent:Connect(function()
-            if C.visualSwordAudio and C.visualSwordName ~= "" then
+            local now = os.clock()
+            if pending and pending.ball then
+                onDeflectConfirmed(now, pending.ball, " parry-success")
+            else
+                readyAt = now
+                nextPressAt = now
+                lockUntil = 0
+                deflectBypassUntil = now + 1.5
+                lastDeflectAt = now
+            end
+            if C.visualSword and C.visualSwordName ~= "" then
                 task.spawn(playVisualSwordAudio, C.visualSwordName)
             end
         end))
     end
     local ballExp = remotesFolder:FindFirstChild("BallExplode")
     if ballExp and ballExp:IsA("RemoteEvent") then
-        track(ballExp.OnClientEvent:Connect(function(pos)
-            if C.visualExplosion and C.visualExplosionName ~= "" then
-                local p = typeof(pos) == "Vector3" and pos or nil
+        track(ballExp.OnClientEvent:Connect(function(ball, victim)
+            local last = recentDeflects[ball]
+            if not last then
+                return
+            end
+            recentDeflects[ball] = nil
+            -- ponytail: recent deflection estimates credit until a confirmed kill event is available.
+            if not C.visualExplosion or C.visualExplosionName == "" or os.clock() - last > 2 then
+                return
+            end
+            if typeof(victim) ~= "Instance" or victim == lp or victim == lp.Character then
+                return
+            end
+            local ch = victim:IsA("Player") and victim.Character or victim
+            local target = ch and ch:FindFirstChild("BALL_TARGET", true)
+            local root = ch and ch:FindFirstChild("HumanoidRootPart")
+            local body = ball:IsA("BasePart") and ball or ball:FindFirstChild("Body")
+            local p = (target and target:IsA("Attachment") and target.WorldPosition)
+                or (root and root:IsA("BasePart") and root.Position)
+                or (body and body:IsA("BasePart") and body.Position)
+            if p then
                 task.spawn(playVisualExplosion, C.visualExplosionName, p)
             end
         end))
@@ -3278,7 +3462,6 @@ local api = {
     presets = presets,
     applyPreset = applyPreset,
     saveConfig = saveConfigFile,
-    resetConfig = resetConfigDefaults,
     claimAllRewards = claimAllRewards,
     redeemPromoCode = redeemPromoCode,
     searchSwords = searchSwords,
@@ -3319,16 +3502,44 @@ local api = {
             end)
             return ok and c or nil
         end,
+        curveHook = function()
+            return curveHook ~= nil
+        end,
+        curveHookCalls = function()
+            return curveHookCalls
+        end,
     },
 }
+
+function api.resetConfig()
+    local ok, message = resetConfigDefaults()
+    if COSM.appliedSwordName or COSM.swordApplying then
+        ok, message = restoreRealSword(lp.Character)
+    end
+    applyPotatoMode()
+    refreshCosmetics()
+    if api.repaint then
+        api.repaint("Custom")
+    end
+    return ok, message
+end
 
 function api.unload(fromUi)
     if COSM.stopped then
         return
     end
     COSM.stopped = true
+    if COSM.restorePending or (COSM.swordApplying and COSM.swordApplying.restoring) then
+        while COSM.restorePending or COSM.swordApplying do
+            task.wait()
+        end
+    elseif COSM.appliedSwordName or COSM.swordApplying then
+        restoreRealSword(lp.Character)
+    end
+    applyPotatoMode()
     stopVisualEmote()
-    clearWings()
+    applyFov()
+    clearCharacterCosmetics()
     if COSM.fury then
         COSM.fury:Destroy()
         COSM.fury = nil
@@ -3340,8 +3551,7 @@ function api.unload(fromUi)
         G.BBAP_CONN = nil
     end
     pcall(espStop)
-    pcall(unhookStreak)
-    pcall(unhookVisualSword)
+    restoreCurveHook()
     for _, c in ipairs(conns) do
         pcall(function()
             c:Disconnect()
@@ -3419,6 +3629,7 @@ local function repaint(presetName)
     local map = {
         parryDistance = C.parryDistance,
         cooldownMs = C.cooldownMs,
+        curveDir = curveMode(),
         minReactionMs = C.minReactionMs,
         jitterMs = C.jitter * 1000,
         cooldownJitterPct = C.cooldownJitterPct,
@@ -3428,6 +3639,13 @@ local function repaint(presetName)
         abilityDist = C.abilityDist,
         maxPressDist = C.maxPressDist,
         ttrHi = C.ttrHi,
+        potatoMode = C.potatoMode,
+        customFov = C.customFov,
+        fovValue = C.fovValue,
+        headless = C.headless,
+        korblox = C.korblox,
+        fakeStreak = C.fakeStreak,
+        darkAngelWings = C.darkAngelWings,
     }
     for k, v in pairs(map) do
         local w = S.ui[k]
@@ -3464,22 +3682,17 @@ local function buildParryClashTabs()
             C.pressMode = v
         end,
     })
-    S.ui.inputPath = gParry:create_dropdown({
-        title = "Input Path",
-        options = { "Keypress", "DirectSwing", "DirectSwing+Telemetry", "BlockPressInput", "ParryAttempt" },
-        default = C.inputPath,
-        callback = function(v)
-            C.inputPath = v
-        end,
-    })
     S.ui.curveDir = gParry:create_dropdown({
-        title = "Curve Aim",
-        options = { "Camera", "Nearest", "Farthest", "Up", "Backwards" },
-        default = C.curveDir,
+        title = "Curve Type",
+        options = curveModes,
+        default = curveMode(),
         callback = function(v)
-            C.curveDir = v
+            if curveModeSet[v] then
+                C.curveDir = v
+            end
         end,
     })
+    gParry:create_label({ title = "Parry input", text = "Keypress (F) · Camera stays stable" })
     S.ui.parryDistance = gParry:create_slider({
         title = "Parry Distance (studs)",
         min = 5,
@@ -3584,33 +3797,11 @@ local function buildParryClashTabs()
             C.clashSpacing = v
         end,
     })
-    S.ui.clashCurve = gClash:create_toggle({
-        title = "Auto Clash Curve Flick",
-        default = C.clashCurve,
-        callback = function(v)
-            C.clashCurve = v
-        end,
-    })
-    S.ui.clashCurveDir = gClash:create_dropdown({
-        title = "Clash Curve Direction",
-        options = { "Up", "Random", "Backwards", "Left", "Right" },
-        default = C.clashCurveDir,
-        callback = function(v)
-            C.clashCurveDir = v
-        end,
-    })
     S.ui.clashAbility = gClash:create_toggle({
         title = "Lethal-RTT Auto Ability",
         default = C.clashAbility,
         callback = function(v)
             C.clashAbility = v
-        end,
-    })
-    S.ui.dualBindSpam = gClash:create_toggle({
-        title = "Dual-Bind Keypress (F + Click)",
-        default = C.dualBindSpam,
-        callback = function(v)
-            C.dualBindSpam = v
         end,
     })
     S.ui.clashDist = gClash:create_slider({
@@ -3691,7 +3882,7 @@ local function buildAbilityVisualTabs()
         end,
     })
     S.ui.abilityMode = gAb:create_dropdown({
-        title = "Cast Mode",
+        title = "Cast Mode (P2W = legacy preset)",
         options = { "Off", "Defensive", "P2W", "Any" },
         default = C.abilityMode,
         callback = function(v)
@@ -3733,7 +3924,7 @@ local function buildAbilityVisualTabs()
                     if watchedAbilities[ab] then
                         watched[#watched + 1] = "  " .. plr.Name .. ": " .. ab
                     end
-                    if p2wAbilities[ab] then
+                    if presetAbilities[ab] then
                         p2w[#p2w + 1] = "  " .. plr.Name .. ": " .. ab
                     end
                 end
@@ -3741,10 +3932,12 @@ local function buildAbilityVisualTabs()
         end
         table.sort(watched)
         table.sort(p2w)
+        local equipped = tostring(equippedAbility() or "?")
         threatLbl:set_text(
             string.format(
-                "Equipped: %s\n\nWatchlist:\n%s\n\nP2W in server:\n%s",
-                equippedAbility() or "?",
+                "Equipped: %s · %s\n\nWatchlist:\n%s\n\nLegacy preset matches:\n%s",
+                equipped,
+                abilitySources[equipped:lower()] or "Unknown",
                 #watched > 0 and table.concat(watched, "\n") or "  none",
                 #p2w > 0 and table.concat(p2w, "\n") or "  none"
             )
@@ -3762,7 +3955,7 @@ local function buildAbilityVisualTabs()
         end,
     })
     S.ui.espAbility = gEsp:create_toggle({
-        title = "Equipped Ability (Red = P2W)",
+        title = "Equipped Ability (Red = legacy preset)",
         default = C.espAbility,
         callback = function(v)
             C.espAbility = v
@@ -3829,14 +4022,28 @@ local function buildAbilityVisualTabs()
             applyFov()
         end,
     })
-    gCam:create_button({
+    S.ui.potatoMode = gCam:create_toggle({
         title = "Potato Mode (Strip Textures & Shadows)",
-        button_text = "Apply",
-        callback = function()
-            C.potatoMode = true
-            ST.last = "potato mode (" .. tostring(applyPotatoMode()) .. " stripped)"
+        default = C.potatoMode,
+        callback = function(on)
+            if on and not workspace:FindFirstChild("Map") then
+                C.potatoMode = false
+                S.ui.potatoMode:set_value(false, true)
+                ui:notify({ type = "warning", text = "Wait for the map to load." })
+                return
+            end
+            C.potatoMode = on
+            local count = applyPotatoMode()
+            ST.last = on and ("Potato mode: " .. count .. " changes") or "Potato mode off"
         end,
     })
+    track(workspace.ChildRemoved:Connect(function(child)
+        if child.Name == "Map" and C.potatoMode then
+            C.potatoMode = false
+            S.ui.potatoMode:set_value(false, true)
+            applyPotatoMode()
+        end
+    end))
     local furyLbl = gCam:create_label({ title = "Effect preview", text = "Local effect preview." })
     gCam:create_button({
         title = "Preview Slashes of Fury",
@@ -3980,15 +4187,24 @@ local function buildCosmeticsTab()
         title = "Keep Sword on Respawn",
         default = C.visualSword,
         callback = function(v)
-            C.visualSword = v
-            if v and pickedSw ~= "" then
-                C.visualSwordName = pickedSw
-                local _, msg = applyVisualSword(lp.Character, pickedSw)
-                swLbl:set_text(msg)
-            elseif not v then
+            if not v then
+                C.visualSword, C.visualSwordName = false, ""
                 local _, msg = restoreRealSword(lp.Character)
-                swLbl:set_text("restored: " .. tostring(msg))
+                swLbl:set_text(msg)
+                return
             end
+            local target = pickedSw
+            local ok, msg = applyVisualSword(lp.Character, target)
+            if COSM.stopped or msg == "equip cancelled" then
+                return
+            end
+            if ok then
+                C.visualSword, C.visualSwordName = true, target
+                hookVisualSword(lp.Character)
+            else
+                S.ui.visualSword:set_value(false, true)
+            end
+            swLbl:set_text(msg)
         end,
     })
     S.ui.visualSwordAudio = gSw:create_toggle({
@@ -4007,9 +4223,9 @@ local function buildCosmeticsTab()
                 swLbl:set_text("no sword matched")
                 return
             end
-            C.visualSwordName = target
             local ok, msg = applyVisualSword(lp.Character, target)
-            if ok and C.visualSwordAudio then
+            if ok then
+                C.visualSwordName = target
                 task.spawn(playVisualSwordAudio, target)
             end
             swLbl:set_text(ok and ("equipped: " .. target) or ("failed: " .. tostring(msg)))
@@ -4064,7 +4280,7 @@ local function buildCosmeticsTab()
         end,
     })
     S.ui.visualExplosion = gExp:create_toggle({
-        title = "Play Explosion on Kills",
+        title = "Explosion After Recent Deflect",
         default = C.visualExplosion,
         callback = function(v)
             C.visualExplosion = v
@@ -4082,7 +4298,6 @@ local function buildCosmeticsTab()
                 expLbl:set_text("no explosion matched")
                 return
             end
-            C.visualExplosionName = target
             local _, msg = playVisualExplosion(target)
             expLbl:set_text(msg)
         end,
@@ -4141,42 +4356,19 @@ local function buildHumanLiveSettingsTabs()
     })
     gHum:create_label("Whiff causes a 2.1s lock; 0% is safest.")
 
-    local pathInfo = {
-        DirectSwing = "DirectSwing [RISKY]: skips InputBegan/BlockPressInput telemetry.",
-        ["DirectSwing+Telemetry"] = "DirectSwing+Telemetry: replays native swing -> telemetry -> ParryAttempt.",
-        Keypress = "Keypress (default): real F via VirtualInputManager for full native telemetry.",
-        BlockPressInput = "BlockPressInput: telemetry packet only (for comparison).",
-        ParryAttempt = "ParryAttempt (bare): flagged path, not recommended.",
-    }
-    local gPath = hTab:create_group("Input Path", "right")
-    local pathInfoLbl =
-        gPath:create_label({ title = "Current path", text = pathInfo[C.inputPath] or pathInfo.Keypress })
-    local pathLiveLbl = gPath:create_label({ title = "Last input", text = "Last press: -" })
-    R.pathLive = function()
-        pathLiveLbl:set_text(string.format("Last press: %s  (path %s)", tostring(lastPressPath or "-"), C.inputPath))
-    end
-    gPath:create_button({
-        title = "Switch Input Path",
-        button_text = "Switch",
-        callback = function()
-            local order = { "Keypress", "DirectSwing", "DirectSwing+Telemetry", "BlockPressInput", "ParryAttempt" }
-            local idx = 1
-            for i, name in ipairs(order) do
-                if name == C.inputPath then
-                    idx = i
-                    break
-                end
-            end
-            C.inputPath = order[(idx % #order) + 1]
-            pathInfoLbl:set_text(pathInfo[C.inputPath] or "")
-            if S.ui.inputPath then
-                S.ui.inputPath:set_value(C.inputPath, true)
-            end
-        end,
-    })
-
     local lTab = ui:create_tab("Live", "file:chart", "SYSTEM")
     local gSess = lTab:create_group("Session", "left")
+    local performance = gSess:create_label({ title = "Rendering", text = "Sampling frames…" })
+    local frames, elapsed, longest = 0, 0, 0
+    track(RunService.RenderStepped:Connect(function(dt)
+        frames += 1
+        elapsed += dt
+        longest = math.max(longest, dt)
+        if elapsed >= 1 then
+            performance:set_text(string.format("%.0f FPS · Longest frame %.1f ms", frames / elapsed, longest * 1000))
+            frames, elapsed, longest = 0, 0, 0
+        end
+    end))
     local hotbarLbl = gSess:create_label({ title = "Hotbar", text = "Parry hotbar: unavailable" })
     local liveLbl = gSess:create_label({ title = "Session stats", text = "starting..." })
     R.session = function()
@@ -4319,9 +4511,7 @@ local function buildHumanLiveSettingsTabs()
         title = "Reset Config to Defaults",
         button_text = "Reset",
         callback = function()
-            local _, msg = resetConfigDefaults()
-            repaint("Custom")
-            refreshCosmetics()
+            local _, msg = api.resetConfig()
             espSync()
             ST.last = msg
         end,
@@ -4347,7 +4537,6 @@ task.spawn(function()
             break
         end
         pcall(R.ping)
-        pcall(R.pathLive)
         pcall(R.session)
         local now = os.clock()
         if now - lastSlow >= 1.0 then
@@ -4362,15 +4551,5 @@ refreshCosmetics()
 
 api.ui = S.ui
 api.controls = S.controls
-api.remotes = {
-    blockPressInput = blockPressInput,
-    parryAttempt = parryAttemptRemote,
-    pressRemote = pressRemote,
-    pressDirectSwing = pressDirectSwing,
-    swingReady = directSwingReady,
-    swingFn = swingFn,
-    timing = timingMod,
-}
-
-print(string.format("[nsmw/bladeball] online — path %s | mode %s", C.inputPath, C.pressMode))
+print(string.format("[nsmw/bladeball] online — Keypress (F) | mode %s", C.pressMode))
 return api

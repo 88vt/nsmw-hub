@@ -1499,21 +1499,46 @@ local cosSlot = {
     Nametags = "NametagSlot",
 }
 
-function cosTagApply(rig, id)
-    local head = rig:FindFirstChild("Head")
-    if not head or not head:IsA("BasePart") then
-        return nil, "rig has no head"
-    end
+local function tagLabel(root)
+    return root:IsA("TextLabel") and root or root:FindFirstChildWhichIsA("TextLabel", true)
+end
+
+local function cloneTag(id)
     local okR, entry = pcall(function()
         return Registry.TryGetById(id)
     end)
     local mod = okR and type(entry) == "table" and entry.Module or nil
     if typeof(mod) ~= "Instance" then
-        return nil, "no module for this nametag"
+        return nil
     end
     local src = mod:FindFirstChild("Nametag")
-    if not src or not src:IsA("TextLabel") then
+    if not src or not src:IsA("GuiObject") or not tagLabel(src) then
+        return nil
+    end
+    local tag = src:Clone()
+    tag.AnchorPoint = Vector2.zero
+    tag.Position = UDim2.fromScale(0, 0)
+    tag.Size = UDim2.fromScale(1, 1)
+    tag.Visible = true
+    tagLabel(tag).Text = S.tagText ~= "" and S.tagText or LP.DisplayName
+    return tag
+end
+
+function cosTagApply(rig, id)
+    local head = rig:FindFirstChild("Head")
+    if not head or not head:IsA("BasePart") then
+        return nil, "rig has no head"
+    end
+    local label = cloneTag(id)
+    if not label then
         return nil, "no nametag label"
+    end
+    if S.rowTag and S.rowTag ~= id then
+        cosRemove(S.rowTag)
+    end
+    local previous = head:FindFirstChild("NSMW_Nametag")
+    if previous then
+        previous:Destroy()
     end
 
     local bb = Instance.new("BillboardGui")
@@ -1524,11 +1549,6 @@ function cosTagApply(rig, id)
     bb.AlwaysOnTop = true
     bb.MaxDistance = 300
 
-    local label = src:Clone()
-    label.Name = "Nametag"
-    label.Size = UDim2.fromScale(1, 1)
-    label.BackgroundTransparency = 1
-    label.Text = (S.tagText ~= "" and S.tagText or LP.DisplayName)
     label.Parent = bb
     bb.Parent = head
     S.rowTag = id
@@ -1558,8 +1578,8 @@ function nameTagApply()
         return
     end
     if existing then
-        local l = existing:FindFirstChild("Nametag")
-        if l and l:IsA("TextLabel") and l.Text ~= S.tagText then
+        local l = tagLabel(existing)
+        if l and l.Text ~= S.tagText then
             l.Text = S.tagText
         end
         return
@@ -1591,8 +1611,9 @@ local function tagTextUpdate()
     for _, list in pairs(S.cosWorn) do
         for _, d in ipairs(list) do
             if d and d.Parent then
-                local l = d:FindFirstChild("Nametag")
-                if l and l:IsA("TextLabel") then
+                local tag = d:FindFirstChild("Nametag")
+                local l = tag and tagLabel(tag)
+                if l then
                     l.Text = text
                 end
             end
@@ -1631,9 +1652,8 @@ function nameTextPatch()
         if want == real or S.nameHooks[lbl] then
             return
         end
-        S.nameHooks[lbl] = true
         local busy = false
-        local conn = lbl:GetPropertyChangedSignal("Text"):Connect(function()
+        S.nameHooks[lbl] = lbl:GetPropertyChangedSignal("Text"):Connect(function()
             if busy or S.dead then
                 return
             end
@@ -1646,7 +1666,6 @@ function nameTextPatch()
             lbl.Text = target
             busy = false
         end)
-        table.insert(S.conns, conn)
     end
 
     local pg = LP.PlayerGui
@@ -1685,8 +1704,9 @@ function nameTextPatch()
         end
     end
 
-    for lbl in pairs(S.nameHooks) do
-        if typeof(lbl) ~= "Instance" or not lbl.Parent then
+    for lbl, listener in pairs(S.nameHooks) do
+        if not lbl.Parent or want == real then
+            listener:Disconnect()
             S.nameHooks[lbl] = nil
         end
     end
@@ -1717,11 +1737,25 @@ function rowTagPatch()
     local playerName = row:FindFirstChild("PlayerName")
     local host = row:FindFirstChild("Frame")
 
-    local want = S.rowTag
+    local want = not S.dead and (S.rowTag or S.equipWant.NametagSlot) or nil
+    local mine = row:FindFirstChild("NSMW_RowTag")
+    if mine and mine:GetAttribute("ItemId") ~= want then
+        mine:Destroy()
+        mine = nil
+    end
+    if want and not mine then
+        mine = cloneTag(want)
+        if mine then
+            mine.Name = "NSMW_RowTag"
+            mine:SetAttribute("ItemId", want)
+            mine.ZIndex = 5
+            mine.Parent = row
+        end
+    end
     if host then
         for _, d in ipairs(host:GetChildren()) do
             if d:IsA("GuiObject") and d.Name ~= "NSMW_RowTag" then
-                local show = (want == nil)
+                local show = mine == nil
                 if d.Visible ~= show then
                     d.Visible = show
                 end
@@ -1729,13 +1763,7 @@ function rowTagPatch()
         end
     end
 
-    local mine = row:FindFirstChild("NSMW_RowTag")
-    if not want then
-        if mine then
-            pcall(function()
-                mine:Destroy()
-            end)
-        end
+    if not mine then
         if playerName and not playerName.Visible then
             playerName.Visible = true
         end
@@ -1743,27 +1771,7 @@ function rowTagPatch()
     end
 
     local txt = (S.tagText ~= "" and S.tagText or LP.DisplayName)
-    if mine and mine:GetAttribute("ItemId") ~= want then
-        pcall(function()
-            mine:Destroy()
-        end)
-        mine = nil
-    end
-    if not mine then
-        local okR, entry = pcall(function()
-            return Registry.TryGetById(want)
-        end)
-        local mod = okR and type(entry) == "table" and entry.Module or nil
-        local src = typeof(mod) == "Instance" and mod:FindFirstChild("Nametag") or nil
-        if not (src and src:IsA("TextLabel")) then
-            return
-        end
-        mine = src:Clone()
-        mine.Name = "NSMW_RowTag"
-        mine:SetAttribute("ItemId", want)
-        mine.ZIndex = 5
-        mine.Parent = row
-    end
+    local label = tagLabel(mine)
 
     local h = playerName and playerName.AbsoluteSize.Y or 0
     if h <= 0 then
@@ -1772,7 +1780,7 @@ function rowTagPatch()
     local w = h * 4
     local okT, size = pcall(function()
         local svc = game:GetService("TextService") :: any
-        return svc:GetTextSize(txt, math.floor(h), mine.Font, Vector2.new(1000, 100))
+        return svc:GetTextSize(txt, math.floor(h), label.Font, Vector2.new(1000, 100))
     end)
     if okT and typeof(size) == "Vector2" then
         w = math.max(size.X + 4, h)
@@ -1780,8 +1788,8 @@ function rowTagPatch()
     mine.AnchorPoint = Vector2.new(0, 0.5)
     mine.Position = playerName and playerName.Position or UDim2.new(0.02, 0, 0.5, 0)
     mine.Size = UDim2.fromOffset(math.ceil(w), math.ceil(h))
-    if mine.Text ~= txt then
-        mine.Text = txt
+    if label.Text ~= txt then
+        label.Text = txt
     end
     if playerName and playerName.Visible then
         playerName.Visible = false
@@ -1792,21 +1800,21 @@ do
     local active, hidden = nil, {}
     local requestedId, requestedRig
 
-    local function originalEffects(rig, id)
+    local function originalEffects(rig, id, preview)
         local entry = id and Registry.TryGetById(id)
         local hum = rig:FindFirstChildOfClass("Humanoid")
         if not entry or not hum then
             return
         end
         local key = hum.RigType == Enum.HumanoidRigType.R6 and "CharacterClassic" or "Character"
-        local source = ItemContent.Peek(entry.Module, key)
+        local source = entry.Module:FindFirstChild(key) or ItemContent.Peek(entry.Module, key)
         if not source then
             return
         end
         -- Match limb, attachment path and texture so unrelated cosmetics stay visible.
         local function hide(src, parent)
             for _, obj in ipairs(parent:GetChildren()) do
-                if obj.Name ~= src.Name then
+                if obj.Name ~= src.Name or (preview and preview[obj]) then
                     continue
                 end
                 if obj:IsA("ParticleEmitter") or obj:IsA("Beam") or obj:IsA("Trail") then
@@ -1830,6 +1838,7 @@ do
         local id = S.unusualId
         local rig = id ~= nil and rigModel() or nil
         if active and active.rig == rig and active.id == id then
+            originalEffects(rig, active.original, active.preview)
             if not id then
                 return
             end
@@ -1856,7 +1865,7 @@ do
             original = slotValue("UnusualSlot")
         end
         originalEffects(rig, original)
-        active = { rig = rig, id = id }
+        active = { rig = rig, id = id, original = original }
         if not id then
             return
         end
@@ -1871,6 +1880,10 @@ do
             return
         end
         S.cosWorn[id] = created
+        active.preview = {}
+        for _, part in ipairs(created) do
+            active.preview[part] = true
+        end
         requestedId, requestedRig = nil, nil
         table.insert(S.cosWornOrder, id)
         S.cosError = ""
@@ -3720,8 +3733,7 @@ local function buildUI()
 
     do
         local function initVisuals(tab, H)
-            local section, textLabel, chk, sld, btn, rawContainer, setTicked =
-                H.section, H.textLabel, H.chk, H.sld, H.btn, H.rawContainer, H.setTicked
+            local textLabel, chk, sld, btn, setTicked = H.textLabel, H.chk, H.sld, H.btn, H.setTicked
 
             local visState = {
                 espNextbots = false,
@@ -4914,7 +4926,7 @@ local function buildUI()
         end,
     })
     local erow = hbox(a1, 28, 6)
-    local everyBox = inputIn(erow, T.Auto, {
+    inputIn(erow, T.Auto, {
         PlaceHolder = "seconds",
         Value = tostring(S.autoEvery),
         Size = UDim2.fromOffset(90, 28),
@@ -4966,7 +4978,7 @@ local function buildUI()
 
     do
         local function initExtras(tab, ui)
-            local section, textLabel, chk, btn = ui.section, ui.textLabel, ui.chk, ui.btn
+            local textLabel, chk, btn = ui.textLabel, ui.chk, ui.btn
             local hbox, btnIn, inputIn, setTicked = ui.hbox, ui.btnIn, ui.inputIn, ui.setTicked
 
             local HttpService = game:GetService("HttpService")
@@ -5584,7 +5596,7 @@ local function buildUI()
 
     do
         local function initMovement(tab, ui)
-            local section, textLabel, chk, sld, btn = ui.section, ui.textLabel, ui.chk, ui.sld, ui.btn
+            local textLabel, chk, sld, btn = ui.textLabel, ui.chk, ui.sld, ui.btn
             local hbox, btnIn, setTicked = ui.hbox, ui.btnIn, ui.setTicked
 
             local MV = { base = nil, triedAt = 0, cs = nil, cm = nil }
@@ -6655,7 +6667,7 @@ local function buildUI()
 
     do
         local function initEvent(tab, ui)
-            local section, textLabel, chk = ui.section, ui.textLabel, ui.chk
+            local textLabel, chk = ui.textLabel, ui.chk
             local hbox, btnIn, setTicked = ui.hbox, ui.btnIn, ui.setTicked
 
             tab:set_single_column(true)
@@ -8858,7 +8870,11 @@ S.teardown = function(fromUi)
     pcall(equipRestore)
     pcall(skinRestore)
     pcall(function()
-        S.tagText, S.nameHooks, S.nameLast = "", {}, ""
+        for _, listener in pairs(S.nameHooks) do
+            listener:Disconnect()
+        end
+        table.clear(S.nameHooks)
+        S.tagText, S.nameLast = "", ""
         nameTextPatch()
     end)
     pcall(function()

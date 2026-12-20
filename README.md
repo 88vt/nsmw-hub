@@ -28,7 +28,7 @@ The loader uses the universe ID (`game.GameId`) to load the same module across a
 | Game | Features | Module |
 | --- | --- | --- |
 | [Blade Ball](https://www.roblox.com/games/15234596844) | Parry, abilities, cosmetics, live stats | [bladeball](games/bladeball.luau) |
-| [Build an AI](https://www.roblox.com/games/125668991074299) | Training HUD, power alerts, upgrade planner | [buildanai](games/buildanai.luau) |
+| [Build an AI](https://www.roblox.com/games/125668991074299) | Training HUD, auto buy queue, power alerts, upgrade planner | [buildanai](games/buildanai.luau) |
 | [Cursed Blade](https://www.roblox.com/games/76864623342260) | Quests, gear, loot, inventory | [cursed](games/cursed.luau) |
 | [Dance Now!](https://www.roblox.com/games/101348054552567) | Timing, grades, score tracking | [dance](games/dance.luau) |
 | [Death Ball](https://www.roblox.com/games/15002061926) | Auto parry, live ball stats | [deathball](games/deathball.luau) |
@@ -57,8 +57,11 @@ The game links above point to the main places. The loader also recognizes sub-pl
 
 - **AI Training** tracks up to 50 runs per session. Grades appear only when the game displays them. The estimated time to 100% can differ from the game's test countdown.
 - **Dashboard → Training HUD** controls visibility and the keyboard shortcut. Under **HUD**, choose Minimal, Compact, or Detailed and adjust scale, opacity, accent, and position lock.
-- **Automation → Power Protection** reads visible breaker warnings. `Unknown` means the game HUD is unavailable. Zero compute alone does not confirm a trip. Reset the breaker at the in-game panel.
-- **Upgrades** and **Shopping list** use prices, wattage, and compute values you enter. The planner compares two components and checks the combined cost and power draw. Purchases are manual.
+- **Dashboard → Power** and **Automation → Power Protection** use the game's site power attributes, with the HUD power text as fallback. Load and warnings are shown as a percentage of site capacity. `Unknown` means power or breaker data is unavailable. Zero compute alone does not confirm a trip; reset the breaker at the in-game panel.
+- **Automation → Auto buy** places real shop orders for the selected component and quantity while keeping your cash reserve. Locked items stop the automation.
+- **Automation → Order queue** buys up to 8 queued components in priority order, waits for cash on the top item, and saves queue progress between sessions. Finishing the queue or hitting a locked item stops it automatically.
+  If the first component is unavailable, reload when the catalogue is ready or remove that entry. If an order is unconfirmed after a reload or connection error, check purchases, remove the first entry, and re-add only missing units. Restart the queue when ready. Saving progress across sessions requires Autosave.
+- **Upgrades** and **Shopping list** use prices, wattage, and compute values you enter. The planner compares two components and checks the combined cost and power draw.
 
 </details>
 

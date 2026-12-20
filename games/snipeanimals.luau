@@ -1430,7 +1430,7 @@ end
 
 -- UI bootstrap (NSMW standalone GUI)
 local guiLib = env.NSMW_GUI
-if type(guiLib) ~= "table" or guiLib.version ~= 2 then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 or type(guiLib.syncControls) ~= "function" then
     local okU, body = pcall(function()
         return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau")
     end)
@@ -1446,7 +1446,7 @@ if type(guiLib) ~= "table" or guiLib.version ~= 2 then
 end
 
 local ui, lblSnipeLive, lblUpLive = nil, nil, nil
-if type(guiLib) == "table" and guiLib.version == 2 then
+if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls) == "function" then
     env.NSMW_GUI = guiLib
     ui = guiLib.new({
         title = "NSMW  ·  Snipe For Animals",
@@ -1507,13 +1507,7 @@ if type(guiLib) == "table" and guiLib.version == 2 then
     end
 
     syncUiFromCfg = function()
-        for k, w in pairs(state.uiChk) do
-            if state.cfg[k] ~= nil and type(w.set_value) == "function" then
-                pcall(function()
-                    w:set_value(state.cfg[k], true)
-                end)
-            end
-        end
+        guiLib.syncControls(state.uiChk, state.cfg)
     end
 
     local snipeTab = ui:create_tab("Auto Snipe", "file:target", "Main")

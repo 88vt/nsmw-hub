@@ -12,7 +12,6 @@ end
 
 local S: any = {}
 S.gen = myGen
-S.conns = {}
 S.loops = {}
 G.NSMW_ANIME = S
 local bus = { queue = {}, sent = 0, windowStart = os.clock(), dropped = 0 }
@@ -24,11 +23,6 @@ local function say(msg, kind)
     else
         print(out)
     end
-end
-
-local function conn(c)
-    table.insert(S.conns, c)
-    return c
 end
 
 local function loop(fn)
@@ -58,12 +52,6 @@ S.teardown = function()
     S.selling = false
     S.claiming = false
     S.upgrading = false
-    for _, c in ipairs(S.conns) do
-        pcall(function()
-            c:Disconnect()
-        end)
-    end
-    S.conns = {}
     if S.window and type(S.window.unload) == "function" then
         pcall(function()
             S.window:unload()

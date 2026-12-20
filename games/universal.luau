@@ -1843,7 +1843,7 @@ end
 
 -- UI bootstrap (NSMW standalone GUI)
 local guiLib = G.NSMW_GUI
-if type(guiLib) ~= "table" or guiLib.version ~= 2 then
+if type(guiLib) ~= "table" or guiLib.version ~= 2 or type(guiLib.syncControls) ~= "function" then
     local okU, body = pcall(function()
         return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/lib.luau")
     end)
@@ -1859,7 +1859,7 @@ if type(guiLib) ~= "table" or guiLib.version ~= 2 then
 end
 
 local ui = nil
-if type(guiLib) == "table" and guiLib.version == 2 then
+if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls) == "function" then
     G.NSMW_GUI = guiLib
     ui = guiLib.new({
         title = "NSMW  ·  Universal",
@@ -1908,13 +1908,7 @@ if type(guiLib) == "table" and guiLib.version == 2 then
     end
 
     syncUiFromCfg = function()
-        for k, w in pairs(S.uiChk) do
-            if S.cfg[k] ~= nil and type(w.set_value) == "function" then
-                pcall(function()
-                    w:set_value(S.cfg[k], true)
-                end)
-            end
-        end
+        guiLib.syncControls(S.uiChk, S.cfg)
     end
 
     local avatarTab = ui:create_tab("Avatar", "file:cosmetics", "Main")

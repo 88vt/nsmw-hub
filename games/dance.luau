@@ -27,6 +27,9 @@ G.__coldSession = SESSION
 G.__coldT = sessionT
 
 function S.isOwner()
+    if S.session ~= SESSION then
+        return false
+    end
     if G.COLD ~= S or G.__coldSession ~= SESSION then
         local newer = G.__coldT
         if type(newer) == "number" and newer > sessionT then
@@ -276,12 +279,19 @@ DanceUtils.ApplyCoordinationWeight = function(label, seed, a3, a4)
     return S.origWeight(target, seed, a3, a4)
 end
 
-for _, c in ipairs(S.conns or {}) do
-    pcall(function()
-        c:Disconnect()
-    end)
+local function disconnectListeners()
+    for _, c in ipairs(S.conns or {}) do
+        pcall(function()
+            c:Disconnect()
+        end)
+    end
+    S.conns = {}
+    if S.mashRelay then
+        S.mashRelay:Disconnect()
+        S.mashRelay, S.mashRelayIC = nil, nil
+    end
 end
-S.conns = {}
+disconnectListeners()
 S.myScore, S.myRating = S.myScore or 0, S.myRating or 0
 
 table.insert(
@@ -2805,7 +2815,7 @@ local ui = guiLib.new({
     title = "NSMW  ·  Dance Now!",
     config_path = "NSMW_UI/dance_ui.json",
     on_unload = function()
-        if S.unload then
+        if S.session == SESSION and S.unload then
             S.unload()
         end
     end,
@@ -3368,10 +3378,15 @@ task.spawn(function()
 end)
 
 function S.unload()
-    if S._unloading then
+    if S.session ~= SESSION or S._unloading then
         return
     end
     S._unloading = true
+    S.session = nil
+    S.pumpToken = (S.pumpToken or 0) + 1
+    S.mashToken = (S.mashToken or 0) + 1
+    S.pumpRunning, S.mashOn = false, false
+    disconnectListeners()
     if S.watchdog then
         pcall(task.cancel, S.watchdog)
         S.watchdog = nil
@@ -3381,6 +3396,7 @@ function S.unload()
             ui:unload()
         end)
     end
+    S.mainWindow, S.ui = nil, {}
     S._unloading = nil
 end
 

@@ -2346,11 +2346,6 @@ local function findFortStone()
     return bestIdx, bestIt, bestPri
 end
 
-local function reinforceLevel(slot)
-    local _, it = equippedUidOf(slot)
-    return tonumber(it and it.reinforce) or 0
-end
-
 local function reinforceSlot(slot)
     if not GameMgr then
         return false, 0, "no GameMgr"
@@ -2365,7 +2360,7 @@ local function reinforceSlot(slot)
         return false, before, "at cap"
     end
 
-    local si, sit = findFortStone()
+    local si = findFortStone()
     if not si then
         return false, before, "no fort stone"
     end
@@ -2423,7 +2418,7 @@ function S.reinforceOnce()
         end
         if (S.reinforceSlots or "All") == "All" or (S.reinforceSlots or ""):lower():find(slot, 1, true) then
             if equippedUidOf(slot) then
-                local ok, lvl, why = reinforceSlot(slot)
+                local ok, lvl = reinforceSlot(slot)
                 if ok then
                     done += 1
                     lines[#lines + 1] = string.format("%s rf %d", slot, lvl)

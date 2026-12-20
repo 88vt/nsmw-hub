@@ -18,13 +18,39 @@ local function amount(text)
     end
 end
 
-local function power(text)
-    local used, cap = text:match("^%s*([%d.,]+)%s*W?%s*/%s*([%d.,]+)%s*W%s*$")
-    if not used then
+local powerUnits = { [""] = 1, K = 1e3, M = 1e6, G = 1e9 }
+local function powerSide(text)
+    local digits, unit = text:match("^%s*([%d,]+%.?%d*)%s*([KMGkmg]?)%s*[Ww]%s*$")
+    local hasWatt = digits ~= nil
+    if not digits then
+        digits = text:match("^%s*([%d,]+%.?%d*)%s*$")
+    end
+    if not digits then
         return
     end
-    used, cap = amount(used), amount(cap)
-    if used and cap and cap > 0 then
+    local value = amount(digits)
+    if value then
+        return value, unit and unit:upper() or "", hasWatt
+    end
+end
+
+local function power(text)
+    if type(text) ~= "string" then
+        return
+    end
+    local usedText, capText = text:match("^(.-)%s*/%s*(.-)$")
+    if not usedText then
+        return
+    end
+    local used, usedUnit, usedWatt = powerSide(usedText)
+    local cap, capUnit, capWatt = powerSide(capText)
+    if not used or not cap or (not usedWatt and not capWatt) then
+        return
+    end
+    usedUnit = usedWatt and usedUnit or capUnit
+    capUnit = capWatt and capUnit or usedUnit
+    used, cap = used * powerUnits[usedUnit], cap * powerUnits[capUnit]
+    if cap > 0 then
         return used, cap, used / cap * 100
     end
 end
@@ -144,17 +170,13 @@ local function runStats(run, now, score, percent, tf)
     return rate, eta, efficiency
 end
 
-local function breakerState(watch, now, available, off, watts, tf)
-    if not available then
-        watch.clearSince = nil
-        return "Unknown"
-    end
+local function breakerState(watch, now, hudVisible, off, watts)
     if off then
         local changed = not watch.off
         watch.off, watch.clearSince = off, nil
         return off, changed and "off" or nil
     end
-    if not watts or not tf then
+    if not watts or (watch.off and not hudVisible) then
         watch.clearSince = nil
         return "Unknown"
     end
@@ -172,16 +194,181 @@ local function breakerState(watch, now, available, off, watts, tf)
     return watts > 0 and "Active" or "Idle"
 end
 
+local function read(parent, name, includeHidden)
+    local field = parent and parent:FindFirstChild(name)
+    if not field or not field:IsA("TextLabel") then
+        return ""
+    end
+    if includeHidden then
+        return field.ContentText
+    end
+    local node = field
+    while node and node:IsA("GuiObject") do
+        if not node.Visible then
+            return ""
+        end
+        node = node.Parent
+    end
+    if node and node:IsA("ScreenGui") and not node.Enabled then
+        return ""
+    end
+    return field.ContentText
+end
+
+local function powerReading(used, cap, plate)
+    used, cap = tonumber(used), tonumber(cap)
+    if used and cap and used >= 0 and cap > 0 and used < math.huge and cap < math.huge then
+        return used, cap, used / cap * 100
+    end
+    return power(read(plate, "Watts", true))
+end
+
+local order = {}
+function order.reserve(text)
+    if text == "" then
+        return 0
+    end
+    return amount(text)
+end
+function order.funds(cash, cost, reserve)
+    if not cash or not cost or not reserve then
+        return false, nil
+    end
+    local missing = cost + reserve - cash
+    return missing <= 0, math.max(0, missing)
+end
+function order.reply(ok, accepted, payload, message)
+    if not ok then
+        return false, "Shop request failed: " .. tostring(accepted), "Network"
+    end
+    if accepted then
+        return true, type(payload) == "table" and payload or nil
+    end
+    local code = type(payload) == "string" and payload or nil
+    local text = type(message) == "string" and message ~= "" and message or code or "Order rejected"
+    return false, text, code
+end
+function order.buyQty(remaining, price, cash, reserve, maxQty)
+    if not remaining or not price or not cash or not reserve then
+        return 0
+    end
+    if price <= 0 or maxQty < 1 or remaining < 1 then
+        return 0
+    end
+    local affordable = math.floor((cash - reserve) / price)
+    return math.max(0, math.min(math.floor(remaining), math.floor(maxQty), affordable))
+end
+function order.addQueue(entries, id, count, limit)
+    count = math.floor(tonumber(count) or 0)
+    if type(id) ~= "string" or id == "" or count < 1 then
+        return false, "invalid"
+    end
+    limit = tonumber(limit) or 8
+    for _, entry in ipairs(entries) do
+        if entry.id == id then
+            local previous = entry.remaining or 0
+            entry.remaining = previous + count
+            entry.total = (entry.total or previous) + count
+            return true
+        end
+    end
+    if #entries >= limit then
+        return false, "limit"
+    end
+    entries[#entries + 1] = { id = id, remaining = count, total = count }
+    return true
+end
+function order.encodeQueue(entries)
+    local parts = {}
+    for _, entry in ipairs(entries) do
+        local remaining = math.floor(entry.remaining or 0)
+        local total = math.max(remaining, math.floor(entry.total or remaining))
+        if remaining > 0 and type(entry.id) == "string" then
+            parts[#parts + 1] = entry.id .. ":" .. remaining .. ":" .. total
+        end
+    end
+    return table.concat(parts, ",")
+end
+function order.decodeQueue(text, limit)
+    local entries = {}
+    if type(text) ~= "string" then
+        return entries
+    end
+    limit = tonumber(limit) or 8
+    for id, rawRemaining, rawTotal in text:gmatch("([^,:]+):(%d+):?(%d*)") do
+        if #entries >= limit then
+            break
+        end
+        local remaining = math.floor(tonumber(rawRemaining) or 0)
+        local total = math.max(remaining, math.floor(tonumber(rawTotal) or remaining))
+        if remaining > 0 then
+            local found
+            for _, entry in ipairs(entries) do
+                if entry.id == id then
+                    found = entry
+                    break
+                end
+            end
+            if found then
+                found.remaining += remaining
+                found.total += total
+            else
+                entries[#entries + 1] = { id = id, remaining = remaining, total = total }
+            end
+        end
+    end
+    return entries
+end
+
+function order.confirmed(accepted, result, id, qty)
+    if accepted == false then
+        return true
+    end
+    local count = type(result) == "table" and tonumber(result.Count)
+    return accepted == true and count and count >= 1 and count <= qty and count % 1 == 0 and result.Id == id
+end
+
+function order.restoreQueue(flags, byId)
+    local entries = order.decodeQueue(flags.QueueData, 8)
+    for _, entry in ipairs(entries) do
+        entry.item = byId[entry.id]
+    end
+    if flags.QueuePending then
+        flags.AutoBuy = false
+    end
+    if flags.QueuePending or flags.AutoBuy == true or not entries[1] or not entries[1].item then
+        flags.QueueEnabled = false
+    end
+    return entries
+end
+
 if not game then
+    local field = {
+        Visible = false,
+        ContentText = "OFF: BREAKER",
+        IsA = function(_, class)
+            return class == "TextLabel" or class == "GuiObject"
+        end,
+    }
+    local panel = {
+        FindFirstChild = function()
+            return field
+        end,
+    }
+    assert(read(panel, "Throttled") == "" and read(panel, "Throttled", true) == field.ContentText)
+    field.Visible = true
+    assert(read(panel, "Throttled") == field.ContentText and read(nil, "Watts") == "")
     local watch = {}
-    assert(breakerState(watch, 0, true, nil, 0, 0) == "Idle")
-    assert(select(2, breakerState(watch, 1, true, "#2 OFF", 420, 5)) == "off")
-    assert(not select(2, breakerState(watch, 2, true, "#2 OFF", 420, 5)))
-    assert(breakerState(watch, 3, false, nil, 420, 5) == "Unknown")
-    assert(breakerState(watch, 4, true, nil, 0, 0) == "Checking")
-    assert(breakerState(watch, 8, true, nil, 0, 0) == "No load")
-    assert(select(2, breakerState(watch, 9, true, nil, 420, 5)) == "clear")
-    assert(not select(2, breakerState(watch, 10, true, nil, 420, 5)))
+    assert(breakerState(watch, 0, true, nil, 0) == "Idle")
+    assert(breakerState(watch, 0, false, nil, 420) == "Active")
+    assert(select(2, breakerState(watch, 1, false, "#2 OFF", nil)) == "off")
+    assert(not select(2, breakerState(watch, 2, true, "#2 OFF", 420)))
+    assert(breakerState(watch, 3, true, nil, 420) == "Checking")
+    assert(breakerState(watch, 7, false, nil, 420) == "Unknown")
+    assert(breakerState(watch, 8, true, nil, 420) == "Checking")
+    assert(breakerState(watch, 11, true, nil, 0) == "No load")
+    assert(select(2, breakerState(watch, 12, true, nil, 420)) == "clear")
+    assert(not select(2, breakerState(watch, 13, true, nil, 420)))
     assert(gradeOf("Grade: S") == "S" and gradeOf("A Grade") == "A" and not gradeOf("PASSED MUMBLES"))
     local name, pct = runProgress("STUDY BUDDY 12.4%")
     assert(name == "STUDY BUDDY" and pct == 12.4 and not runProgress("Start the Gen 1 run"))
@@ -206,17 +393,89 @@ if not game then
     assert(amount("0") == 0 and not amount("1,5") and not amount("1,,000") and not amount("--"))
     local used, cap, load = power("2,880 / 3,600 W")
     assert(used == 2880 and cap == 3600 and status(load, 80, 90) == "Warning")
-    assert(not power("0 / 0 W") and not power("loading"))
+    used, cap, load = power("95.0 / 144 kW")
+    assert(used == 95000 and cap == 144000 and math.abs(load - 65.9722) < 0.01)
+    used, cap = power("1.5 MW / 2 MW")
+    assert(used == 1.5e6 and cap == 2e6)
+    used, cap = power("95000 W / 144 kW")
+    assert(used == 95000 and cap == 144000)
+    used, cap = power("95 kW / 144 kW")
+    assert(used == 95000 and cap == 144000)
+    used, cap = power("0.5 GW / 1 GW")
+    assert(used == 5e8 and cap == 1e9)
+    assert(not power("0 / 0 W") and not power("loading") and not power("95 / 144"))
+    field.ContentText = "95.0 / 144 kW"
+    used, cap, load = powerReading(94980, 144000, panel)
+    assert(used == 94980 and cap == 144000 and load == 94980 / 144000 * 100)
+    used, cap = powerReading(0, 144000, panel)
+    assert(used == 0 and cap == 144000)
+    used, cap = powerReading(nil, 144000, panel)
+    assert(used == 95000 and cap == 144000)
+    used, cap = powerReading(94980, 0, panel)
+    assert(used == 95000 and cap == 144000)
+    used, cap = powerReading("94980", "144000", nil)
+    assert(used == 94980 and cap == 144000)
     assert(status(90, 80, 90) == "Critical" and status(101, 80, 90) == "Over capacity")
     assert(estimate(150, 250, 50) == "00:02:00" and estimate(150, 250, -5) == "—")
     assert(maxUnits(1500, 100, 1200, 300, 100) == 3 and maxUnits(150, 100, 1200, 300, 0) == 1)
     assert(maxUnits(150, 100, 0, 0, 1) == 0 and not maxUnits(150, 0, 0, 0, 0))
+    assert(order.reserve("") == 0 and order.reserve("1.5k") == 1500 and not order.reserve("oops"))
+    local ok, missing = order.funds(1000, 400, 500)
+    assert(ok and missing == 0)
+    ok, missing = order.funds(1000, 400, 700)
+    assert(not ok and missing == 100)
+    assert(not order.funds(nil, 400, 0))
+    local accepted, payload, code = order.reply(true, true, { Count = 2, Price = 200 }, nil)
+    assert(accepted and payload.Count == 2)
+    accepted, payload, code = order.reply(true, false, "Locked", "Unlocks later")
+    assert(not accepted and payload == "Unlocks later" and code == "Locked")
+    accepted, payload, code = order.reply(false, "boom")
+    assert(not accepted and payload == "Shop request failed: boom" and code == "Network")
+    local entries = {}
+    assert(order.addQueue(entries, "GpuBudget", 2, 2) and #entries == 1)
+    assert(order.addQueue(entries, "GpuBudget", 3, 2) and entries[1].remaining == 5 and entries[1].total == 5)
+    assert(order.addQueue(entries, "NetLead", 1, 2) and #entries == 2)
+    assert(not order.addQueue(entries, "Fan120", 1, 2))
+    assert(not order.addQueue(entries, "NetLead", 0, 2))
+    local encoded = order.encodeQueue(entries)
+    assert(encoded == "GpuBudget:5:5,NetLead:1:1")
+    local decoded = order.decodeQueue(encoded, 8)
+    assert(#decoded == 2 and decoded[1].id == "GpuBudget" and decoded[1].remaining == 5 and decoded[1].total == 5)
+    assert(#order.decodeQueue("GpuBudget:2,NetLead:4:6", 8) == 2)
+    assert(#order.decodeQueue("bad", 8) == 0)
+    local flags = { QueueData = encoded, QueueEnabled = true }
+    local catalogue = { NetLead = {} }
+    local restored = order.restoreQueue(flags, catalogue)
+    assert(not flags.QueueEnabled and not restored[1].item and restored[2].item == catalogue.NetLead)
+    assert(order.encodeQueue(restored) == encoded)
+    catalogue.GpuBudget = {}
+    flags.AutoBuy, flags.QueueEnabled = true, true
+    order.restoreQueue(flags, catalogue)
+    assert(flags.AutoBuy and not flags.QueueEnabled)
+    flags.AutoBuy, flags.QueueEnabled = false, true
+    order.restoreQueue(flags, catalogue)
+    assert(flags.QueueEnabled)
+    flags.QueuePending = "GpuBudget ×2"
+    restored = order.restoreQueue(flags, catalogue)
+    assert(not flags.QueueEnabled and order.encodeQueue(restored) == encoded)
+    assert(not order.confirmed(nil, nil, "GpuBudget", 2))
+    assert(not order.confirmed(true, { Id = "GpuBudget", Count = 0 }, "GpuBudget", 2))
+    assert(not order.confirmed(true, { Id = "NetLead", Count = 2 }, "GpuBudget", 2))
+    assert(order.confirmed(true, { Id = "GpuBudget", Count = 1 }, "GpuBudget", 2))
+    assert(order.confirmed(false, "Locked", "GpuBudget", 2))
+    flags.QueuePending, flags.QueueEnabled = nil, true
+    flags.QueueData = ""
+    assert(#order.restoreQueue(flags, catalogue) == 0 and not flags.QueueEnabled)
+    assert(order.buyQty(5, 100, 350, 100, 10) == 2)
+    assert(order.buyQty(4, 100, 1000, 0, 3) == 3)
+    assert(order.buyQty(1, 100, 100, 100, 10) == 0)
+    assert(order.buyQty(0, 100, 1000, 0, 3) == 0)
     return
 end
 
 local library = assert(getgenv().NSMW_GUI, "Load Build an AI through loader.luau")
 local player = game:GetService("Players").LocalPlayer
-local version = "1.5.2"
+local version = "1.7.0"
 local running = true
 local ui = library.new({
     title = "natsumiworld. · Build an AI",
@@ -241,8 +500,8 @@ local function put(row, text)
         row:set_text(text)
     end
 end
-local function toggle(group, flag, title, default)
-    return group:create_toggle(flag, { title = title, default = default, keybind = false })
+local function toggle(group, flag, title, default, callback)
+    return group:create_toggle(flag, { title = title, default = default, keybind = false, callback = callback })
 end
 local function input(group, flag, title, placeholder)
     return group:create_textbox(flag, { title = title, placeholder = placeholder })
@@ -261,6 +520,571 @@ local function fmt(n, unit)
 end
 local function money(n)
     return n and "$" .. fmt(n) or "—"
+end
+
+local autoBuyTick
+do
+    local shopOptions, shopItems, shopById, shopMax = {}, {}, {}, 10
+    local ok, economy = pcall(function()
+        return require(game:GetService("ReplicatedStorage").Shared.Core.Economy)
+    end)
+    if ok and type(economy) == "table" then
+        local okCatalogue, groups = pcall(economy.Catalogue)
+        if okCatalogue and type(groups) == "table" then
+            local seen = {}
+            for _, group in ipairs(groups) do
+                for _, item in ipairs(group.Items or {}) do
+                    if item.Id and item.Name and type(item.Price) == "number" then
+                        local option = item.Name .. " · " .. money(item.Price)
+                        if seen[option] then
+                            option ..= " (" .. item.Id .. ")"
+                        end
+                        seen[option] = true
+                        table.insert(shopOptions, option)
+                        shopItems[option] = item
+                        shopById[item.Id] = item
+                    end
+                end
+            end
+        end
+        local okMax, most = pcall(economy.MaxQuantity, player:GetAttribute("CratePremises"))
+        if okMax and type(most) == "number" and most >= 1 then
+            shopMax = math.floor(most)
+        end
+    end
+    if #shopOptions == 0 then
+        shopOptions = { "Catalogue unavailable" }
+    end
+
+    local function shopRemote()
+        local replicated = game:GetService("ReplicatedStorage")
+        local shared = replicated:FindFirstChild("Shared")
+        local util = shared and shared:FindFirstChild("RBXUtil")
+        local net = util and util:FindFirstChild("Net")
+        return net and net:FindFirstChild("RF/ShopIntent") or nil
+    end
+
+    local queueOn
+    local autoBusy, autoRetryAt, autoNotice, queueNotice = false, 0, nil, nil
+    local autoHoldUntil, autoHoldCash, autoWasOn, queueWasOn = 0, nil, false, false
+    local autoNotifyAt = 0
+    local latestCash
+    local flags = ui:load()
+    local queue = order.restoreQueue(flags, shopById)
+    local queueRemoveLookup = {}
+    local addQueueSelection, removeQueueSelection, clearQueue
+
+    local ordering = auto:create_group("Auto buy", "left")
+    local autoBuy = toggle(ordering, "AutoBuy", "Auto order", false, function(on)
+        if on and queueOn then
+            queueOn:set_value(false, true)
+        end
+    end)
+    local autoItem = ordering:create_dropdown(
+        "AutoBuyItem",
+        { title = "Component", options = shopOptions, default = shopOptions[1] }
+    )
+    local autoQty = slider(ordering, "AutoBuyQty", "Quantity", 1, shopMax, 1, "")
+    local autoReserve = input(ordering, "AutoBuyReserve", "Cash reserve", "e.g. 1K")
+    local autoNotify = toggle(ordering, "AutoBuyNotify", "Notify on order", true)
+    local autoStatus = label(ordering, "Order status")
+    put(autoStatus, "Off")
+
+    local queueGroup = auto:create_group("Order queue", "left")
+    queueOn = toggle(queueGroup, "QueueEnabled", "Run queue", false, function(on)
+        if on then
+            autoBuy:set_value(false, true)
+        end
+    end)
+    local queueItem = queueGroup:create_dropdown(
+        "QueueItem",
+        { title = "Component", options = shopOptions, default = shopOptions[1] }
+    )
+    local queueCount = slider(queueGroup, "QueueTarget", "Target units", 1, 100, 1, "")
+    queueGroup:create_button({
+        title = "Add to queue",
+        button_text = "Add",
+        callback = function()
+            return addQueueSelection ~= nil and addQueueSelection()
+        end,
+    })
+    local queueRemove = queueGroup:create_dropdown(
+        nil,
+        { title = "Remove item", options = { "Queue is empty" }, default = "Queue is empty" }
+    )
+    queueGroup:create_button({
+        title = "Remove selected",
+        button_text = "Remove",
+        callback = function()
+            return removeQueueSelection ~= nil and removeQueueSelection()
+        end,
+    })
+    queueGroup:create_button({
+        title = "Clear queue",
+        button_text = "Clear",
+        callback = function()
+            return clearQueue ~= nil and clearQueue()
+        end,
+    })
+    local queueList = queueGroup:create_label({ title = "Queue", text = "Queue is empty." })
+    local queueStatus = label(queueGroup, "Queue status")
+    put(queueStatus, "Off")
+    queueGroup:create_label({
+        text = "Orders the top item first and waits for cash before moving to the next entry.",
+    })
+
+    local function setAutoStatus(text)
+        put(autoStatus, text)
+    end
+
+    local function setQueueStatus(text)
+        put(queueStatus, text)
+    end
+
+    local function refreshQueue(persist)
+        local rows, options, lookup = {}, {}, {}
+        for index, entry in ipairs(queue) do
+            local name = entry.item and entry.item.Name or entry.id .. " (unavailable)"
+            rows[#rows + 1] = string.format("%d. %s · %d/%d", index, name, entry.remaining, entry.total)
+            local option = index .. ". " .. name
+            options[#options + 1] = option
+            lookup[option] = entry
+        end
+        queueRemoveLookup = lookup
+        if #options == 0 then
+            options = { "Queue is empty" }
+        end
+        queueRemove:set_options(options)
+        put(queueList, #rows > 0 and table.concat(rows, "\n") or "Queue is empty.")
+        if persist then
+            flags.QueueData = order.encodeQueue(queue)
+            if ui:get_autosave() then
+                ui:save_now()
+            end
+        end
+    end
+
+    local function removeQueueEntry(entry, persist)
+        entry.removed = true
+        for index, queued in ipairs(queue) do
+            if queued == entry then
+                table.remove(queue, index)
+                break
+            end
+        end
+        refreshQueue(persist)
+    end
+
+    addQueueSelection = function()
+        local item = shopItems[queueItem:get_value()]
+        if not item then
+            setQueueStatus("Select a shop component.")
+            return false
+        end
+        local count = math.clamp(math.floor(queueCount:get_value()), 1, 100)
+        local added, why = order.addQueue(queue, item.Id, count, 8)
+        if not added then
+            setQueueStatus(why == "limit" and "Queue is full (8 entries)." or "Invalid queue target.")
+            return false
+        end
+        for _, entry in ipairs(queue) do
+            if entry.id == item.Id then
+                entry.item = item
+                break
+            end
+        end
+        refreshQueue(true)
+        queueNotice = "Added · " .. item.Name .. " ×" .. count
+        setQueueStatus(queueNotice)
+        return true
+    end
+
+    removeQueueSelection = function()
+        local entry = queueRemoveLookup[queueRemove:get_value()]
+        if flags.QueuePending and autoBusy then
+            setQueueStatus("Wait for the current order before removing items.")
+            return false
+        end
+        if not entry or entry.removed then
+            setQueueStatus("Queue is empty.")
+            return false
+        end
+        local name = entry.item and entry.item.Name or entry.id
+        if entry == queue[1] then
+            flags.QueuePending = nil
+        end
+        removeQueueEntry(entry, true)
+        if #queue == 0 and queueOn:get_value() then
+            queueOn:set_value(false, true)
+            queueNotice = "Queue empty"
+        else
+            queueNotice = "Removed · " .. name
+        end
+        setQueueStatus(queueNotice)
+        return true
+    end
+
+    clearQueue = function()
+        if flags.QueuePending and autoBusy then
+            setQueueStatus("Wait for the current order before clearing the queue.")
+            return false
+        end
+        flags.QueuePending = nil
+        for _, entry in ipairs(queue) do
+            entry.removed = true
+        end
+        table.clear(queue)
+        refreshQueue(true)
+        if queueOn:get_value() then
+            queueOn:set_value(false, true)
+        end
+        queueNotice = "Queue cleared"
+        setQueueStatus(queueNotice)
+        return true
+    end
+
+    local function stopQueue(reason)
+        queueWasOn = false
+        queueNotice = "Stopped · " .. reason
+        queueOn:set_value(false, true)
+        setQueueStatus(queueNotice)
+    end
+
+    local function reviewPending()
+        autoBuy:set_value(false, true)
+        stopQueue(
+            "Check purchases for "
+                .. tostring(flags.QueuePending)
+                .. ". Remove the first entry and re-add only missing units."
+        )
+    end
+
+    refreshQueue(false)
+    if flags.QueuePending then
+        reviewPending()
+    elseif queue[1] and not queue[1].item then
+        stopQueue("Component unavailable: " .. queue[1].id)
+    end
+
+    local function queueIdleNotice()
+        return queueNotice
+            and (
+                queueNotice:find("^Stopped · ")
+                or queueNotice == "Queue complete"
+                or queueNotice == "Queue cleared"
+                or queueNotice == "Queue empty"
+            )
+    end
+
+    local function launchOrder(kind, entry)
+        local setStatus = kind == "queue" and setQueueStatus or setAutoStatus
+        if autoBusy then
+            if kind == "manual" then
+                setAutoStatus("Order already in progress.")
+            end
+            return false
+        end
+        if flags.QueuePending then
+            reviewPending()
+            setStatus(queueNotice)
+            return false
+        end
+        local item = if kind == "queue" then entry.item else shopItems[autoItem:get_value()]
+        if not item then
+            setStatus("Select a shop component.")
+            return false
+        end
+        local reserve = order.reserve(autoReserve:get_value())
+        if not reserve or reserve < 0 then
+            setStatus("Invalid cash reserve.")
+            return false
+        end
+        local cash = latestCash
+        if not cash then
+            setStatus("Waiting for the game HUD.")
+            return false
+        end
+        local now = time()
+        if now < autoHoldUntil and autoHoldCash then
+            cash = math.min(cash, autoHoldCash)
+        end
+        local qty, cost
+        if kind == "queue" then
+            qty = order.buyQty(entry.remaining, item.Price, cash, reserve, shopMax)
+            if qty < 1 then
+                setStatus("Waiting for cash · need " .. money(math.max(0, item.Price + reserve - cash)) .. " more")
+                return false
+            end
+            cost = item.Price * qty
+        else
+            qty = math.clamp(math.floor(autoQty:get_value()), 1, shopMax)
+            cost = item.Price * qty
+            local okFunds, missing = order.funds(cash, cost, reserve)
+            if not okFunds then
+                if kind == "auto" then
+                    autoNotice = nil
+                end
+                setStatus("Waiting for cash · need " .. money(missing) .. " more")
+                return false
+            end
+        end
+        local remote = shopRemote()
+        if not remote then
+            setStatus("Shop remote unavailable.")
+            return false
+        end
+        autoBusy = true
+        if kind == "queue" then
+            flags.QueuePending = item.Name .. " ×" .. qty
+            flags.QueueData = order.encodeQueue(queue)
+            if ui:get_autosave() and not ui:save_now() then
+                flags.QueuePending = nil
+                autoBusy = false
+                stopQueue("Cannot save queue. No order sent.")
+                return false
+            end
+            if not running then
+                return false
+            end
+            queueNotice = nil
+        else
+            autoNotice = nil
+        end
+        setStatus("Ordering " .. item.Name .. " ×" .. qty .. "…")
+        task.spawn(function()
+            local okCall, accepted, payload, message = pcall(function()
+                return remote:InvokeServer("Buy", item.Id, qty)
+            end)
+            local success, result, code = order.reply(okCall, accepted, payload, message)
+            if not running then
+                autoBusy = false
+                return
+            end
+            autoBusy = false
+            if kind == "queue" then
+                if not okCall or not order.confirmed(accepted, result, item.Id, qty) then
+                    reviewPending()
+                    return
+                end
+                flags.QueuePending = nil
+            end
+            local doneAt = time()
+            if success then
+                local count = type(result) == "table" and tonumber(result.Count) or qty
+                local paid = type(result) == "table" and tonumber(result.Price) or cost
+                local text = "Ordered · " .. item.Name .. " ×" .. tostring(count) .. " · " .. money(paid)
+                autoRetryAt = doneAt + 2
+                autoHoldCash = math.max(0, cash - paid)
+                autoHoldUntil = doneAt + 3
+                if kind == "queue" then
+                    if entry and not entry.removed then
+                        entry.remaining = math.max(0, entry.remaining - count)
+                        if entry.remaining <= 0 then
+                            removeQueueEntry(entry, true)
+                        else
+                            refreshQueue(true)
+                        end
+                        if #queue == 0 then
+                            queueNotice = "Queue complete"
+                            setQueueStatus(queueNotice)
+                            if queueOn:get_value() then
+                                queueOn:set_value(false, true)
+                            end
+                            if autoNotify:get_value() then
+                                ui:notify({ type = "success", title = "Auto buy", text = "Queue complete" })
+                            end
+                        else
+                            queueNotice = text
+                            setQueueStatus(text)
+                            if autoNotify:get_value() and doneAt >= autoNotifyAt then
+                                autoNotifyAt = doneAt + 15
+                                ui:notify({
+                                    type = "success",
+                                    title = "Auto buy",
+                                    text = item.Name .. " ×" .. tostring(count) .. " · " .. money(paid),
+                                })
+                            end
+                        end
+                    end
+                else
+                    autoNotice = text
+                    setAutoStatus(text)
+                    if autoNotify:get_value() and (kind == "manual" or doneAt >= autoNotifyAt) then
+                        autoNotifyAt = doneAt + 15
+                        ui:notify({
+                            type = "success",
+                            title = "Auto buy",
+                            text = item.Name .. " ×" .. tostring(count) .. " · " .. money(paid),
+                        })
+                    end
+                end
+            else
+                if kind == "queue" and entry.removed then
+                    return
+                end
+                local fatal = code == "Locked" or code == "UnknownItem"
+                local text = (fatal and "Stopped · " or "Order failed · ") .. tostring(result)
+                autoRetryAt = doneAt + (code == "TooManyOrders" and 5 or 3)
+                if kind == "queue" then
+                    if fatal then
+                        stopQueue(tostring(result))
+                    else
+                        queueNotice = text
+                        setQueueStatus(text)
+                    end
+                    if ui:get_autosave() then
+                        ui:save_now()
+                    end
+                else
+                    autoNotice = text
+                    setAutoStatus(text)
+                    if fatal and kind == "auto" and autoBuy:get_value() then
+                        autoBuy:set_value(false)
+                    end
+                end
+                if autoNotify:get_value() and (fatal or kind == "manual" or doneAt >= autoNotifyAt) then
+                    if not fatal and kind ~= "manual" then
+                        autoNotifyAt = doneAt + 15
+                    end
+                    ui:notify({ type = "error", title = "Auto buy", text = tostring(result) })
+                end
+            end
+        end)
+        return true
+    end
+
+    ordering:create_button({
+        title = "Order now",
+        button_text = "Buy",
+        callback = function()
+            return launchOrder("manual")
+        end,
+    })
+    ordering:create_label({
+        text = "Places real shop orders without opening the monitor. Keeps the cash reserve; locked items show the unlock reason.",
+    })
+
+    autoBuyTick = function(cash, now)
+        latestCash = cash
+        local singleOn = autoBuy:get_value()
+        local queueActive = queueOn:get_value()
+        if flags.QueuePending and not autoBusy and (singleOn or queueActive) then
+            reviewPending()
+            return
+        end
+        if singleOn and queueActive then
+            queueOn:set_value(false, true)
+            queueActive = false
+        end
+        if singleOn then
+            if queueWasOn then
+                queueWasOn = false
+                if not autoBusy and not queueIdleNotice() then
+                    setQueueStatus("Off")
+                end
+            end
+            if not autoWasOn then
+                autoNotifyAt = 0
+                autoRetryAt = 0
+            end
+            autoWasOn = true
+            if autoBusy then
+                return
+            end
+            local item = shopItems[autoItem:get_value()]
+            if not item then
+                setAutoStatus("Select a shop component.")
+                return
+            end
+            local reserve = order.reserve(autoReserve:get_value())
+            if not reserve or reserve < 0 then
+                setAutoStatus("Invalid cash reserve.")
+                return
+            end
+            if now < autoRetryAt then
+                local text = autoNotice or "Waiting"
+                setAutoStatus(text .. " · retry in " .. math.max(1, math.ceil(autoRetryAt - now)) .. "s")
+                return
+            end
+            local effective = cash
+            if cash and now < autoHoldUntil and autoHoldCash then
+                effective = math.min(cash, autoHoldCash)
+            end
+            local qty = math.clamp(math.floor(autoQty:get_value()), 1, shopMax)
+            local okFunds, missing = order.funds(effective, item.Price * qty, reserve)
+            if not cash then
+                setAutoStatus("Waiting for the game HUD.")
+                return
+            end
+            if not okFunds then
+                autoNotice = nil
+                setAutoStatus("Waiting for cash · need " .. money(missing) .. " more")
+                return
+            end
+            launchOrder("auto")
+            return
+        end
+        if autoWasOn then
+            autoWasOn = false
+            if not autoBusy and not (autoNotice and autoNotice:find("^Stopped · ")) then
+                setAutoStatus("Off")
+            end
+        end
+        if queueActive then
+            if not queueWasOn then
+                autoNotifyAt = 0
+                autoRetryAt = 0
+            end
+            queueWasOn = true
+            if #queue == 0 then
+                setQueueStatus("Queue is empty · add a component.")
+                return
+            end
+            if autoBusy then
+                return
+            end
+            local entry = queue[1]
+            local item = entry and entry.item
+            if not item then
+                stopQueue("Component unavailable: " .. entry.id)
+                return
+            end
+            local reserve = order.reserve(autoReserve:get_value())
+            if not reserve or reserve < 0 then
+                setQueueStatus("Invalid cash reserve.")
+                return
+            end
+            if now < autoRetryAt then
+                local text = queueNotice or "Waiting"
+                setQueueStatus(text .. " · retry in " .. math.max(1, math.ceil(autoRetryAt - now)) .. "s")
+                return
+            end
+            local effective = cash
+            if cash and now < autoHoldUntil and autoHoldCash then
+                effective = math.min(cash, autoHoldCash)
+            end
+            if not cash then
+                setQueueStatus("Waiting for the game HUD.")
+                return
+            end
+            local qty = order.buyQty(entry.remaining, item.Price, effective, reserve, shopMax)
+            if qty < 1 then
+                queueNotice = nil
+                setQueueStatus(
+                    "Waiting for cash · need " .. money(math.max(0, item.Price + reserve - effective)) .. " more"
+                )
+                return
+            end
+            launchOrder("queue", entry)
+            return
+        end
+        if queueWasOn then
+            queueWasOn = false
+            if not autoBusy and not queueIdleNotice() then
+                setQueueStatus("Off")
+            end
+        end
+    end
 end
 
 local overview = main:create_group("Overview", "left")
@@ -288,7 +1112,7 @@ reset()
 session:create_button({ title = "Session statistics", button_text = "Reset", callback = reset })
 local source = main:create_group("Data source", "right")
 local health = label(source, "Game HUD")
-source:create_label({ text = "Reads cash, compute and power from HudRig. Purchases count toward net change." })
+source:create_label({ text = "Power uses site attributes first, then the HUD. Purchases count toward net change." })
 
 local run = training:create_group("Live training", "left")
 local model = label(run, "Model / next step")
@@ -414,27 +1238,23 @@ local showCompute = toggle(fields, "HUDCompute", "Compute and net/min", true)
 local showPower = toggle(fields, "HUDPower", "Power", true)
 local showExtra = toggle(fields, "HUDExtra", "Detailed: estimates", true)
 local showRoom = toggle(fields, "HUDRoom", "Detailed: temperature", true)
-local lastLayout
+local layoutControls =
+    { mode, zoom, opacity, accent, lock, showScore, showCash, showCompute, showPower, showExtra, showRoom }
+local lastLayout = {}
 local function layoutHud()
-    local style = mode:get_value()
-    local minimal, detailed = style == "Minimal", style == "Detailed"
-    local key = table.concat({
-        style,
-        zoom:get_value(),
-        opacity:get_value(),
-        accent:get_value(),
-        tostring(lock:get_value()),
-        tostring(showScore:get_value()),
-        tostring(showCash:get_value()),
-        tostring(showCompute:get_value()),
-        tostring(showPower:get_value()),
-        tostring(showExtra:get_value()),
-        tostring(showRoom:get_value()),
-    }, "/")
-    if key == lastLayout then
+    local changed = false
+    for _, control in ipairs(layoutControls) do
+        local value = control:get_value()
+        if lastLayout[control] ~= value then
+            lastLayout[control] = value
+            changed = true
+        end
+    end
+    if not changed then
         return
     end
-    lastLayout = key
+    local style = mode:get_value()
+    local minimal, detailed = style == "Minimal", style == "Detailed"
     local withScore = showScore:get_value()
     scoreTitle.Visible, scoreLine.Visible = not minimal and withScore, not minimal and withScore
     clockTitle.Visible, clockLine.Visible = not minimal, not minimal
@@ -537,25 +1357,6 @@ ui:create_settings({
     end,
 })
 
-local function read(parent, name)
-    local field = parent and parent:FindFirstChild(name)
-    return field and field:IsA("TextLabel") and field.ContentText or ""
-end
-local function visible(parent, name)
-    local field = parent and parent:FindFirstChild(name)
-    local node = field
-    while node and node:IsA("GuiObject") do
-        if not node.Visible then
-            return ""
-        end
-        node = node.Parent
-    end
-    if node and node:IsA("ScreenGui") and not node.Enabled then
-        return ""
-    end
-    return read(parent, name)
-end
-
 local gradeRank = { S = 6, A = 5, B = 4, C = 3, D = 2, F = 1 }
 local function trackRun(line, title, clock, pass, score, tf)
     local now = time()
@@ -633,15 +1434,15 @@ local function trackRun(line, title, clock, pass, score, tf)
     return pct, name
 end
 
-local reminded, slowed = false, false
-local function updateTraining(root, cluster, plate, tf)
+local runFlags = { reminded = false, slowed = false }
+local function updateTraining(root, cluster, plate, tf, breakerOff)
     local gen = root and root:FindFirstChild("Gen")
     local rate = cluster and cluster:FindFirstChild("Rate")
-    local title, clock = visible(gen, "Kick"), visible(gen, "Clock")
+    local title, clock = read(gen, "Kick"), read(gen, "Clock")
     local left = trainingTimer(title, clock)
-    local line, score = visible(gen, "Line"), visible(gen, "Smarts")
-    local pass = visible(gen and gen:FindFirstChild("PassedRow"), "Passed")
-    local slow = visible(rate, "Slowed")
+    local line, score = read(gen, "Line"), read(gen, "Smarts")
+    local pass = read(gen and gen:FindFirstChild("PassedRow"), "Passed")
+    local slow = read(rate, "Slowed")
     layoutHud()
     local percent, name = trackRun(line, title, clock, pass, amount(score), tf)
     local paused = title == "NO MACHINE ON" or tf == 0 and percent ~= nil
@@ -652,7 +1453,15 @@ local function updateTraining(root, cluster, plate, tf)
         or percent and "Training"
         or title == "RANK" and "Ready"
         or "Waiting"
-    hud:status(statusLine, phase, (paused or slow ~= "") and "warning" or phase == "Complete" and "success" or "info")
+    if breakerOff then
+        hud:status(statusLine, "Breaker", "error")
+    else
+        hud:status(
+            statusLine,
+            phase,
+            (paused or slow ~= "") and "warning" or phase == "Complete" and "success" or "info"
+        )
+    end
     modelLine.Text = name or (line ~= "" and line or "Waiting for training")
     percentLine.Text = fmt(percent, "%")
     scoreLine.Text = score ~= "" and score or "—"
@@ -670,32 +1479,32 @@ local function updateTraining(root, cluster, plate, tf)
     showValue(smarts, score)
     showValue(timer, timing)
     showValue(result, pass ~= "" and pass or lastResult or "")
-    showValue(temp, visible(plate and plate:FindFirstChild("Room"), "RoomTemp"))
+    showValue(temp, read(plate and plate:FindFirstChild("Room"), "RoomTemp"))
     roomLine.value.Text = temp:get_text()
     showValue(heat, slow)
-    showValue(income, visible(rate, "Income"))
-    showValue(billRate, visible(rate, "Bill"))
+    showValue(income, read(rate, "Income"))
+    showValue(billRate, read(rate, "Bill"))
     if left and left > lead:get_value() or title == "RANK" then
-        reminded = false
+        runFlags.reminded = false
     end
-    if left and left <= lead:get_value() and not reminded and testReminder:get_value() then
-        reminded = true
+    if left and left <= lead:get_value() and not runFlags.reminded and testReminder:get_value() then
+        runFlags.reminded = true
         ui:notify({ type = "info", text = "AI test in " .. clock })
     end
-    if slow ~= "" and not slowed and heatReminder:get_value() then
+    if slow ~= "" and not runFlags.slowed and heatReminder:get_value() then
         ui:notify({ type = "warning", text = "Training: " .. slow })
     end
-    slowed = slow ~= ""
+    runFlags.slowed = slow ~= ""
 end
 
 local breakerWatch = {}
-local function monitorBreaker(root, plate, used, tf)
+local function monitorBreaker(root, plate, used)
     local off
     local alertsFrame = root and root:FindFirstChild("Alerts")
     local ids = {}
     if alertsFrame then
         for _, alert in ipairs(alertsFrame:GetChildren()) do
-            local title = visible(alert:FindFirstChild("Body"), "Title"):upper()
+            local title = read(alert:FindFirstChild("Body"), "Title"):upper()
             local id = title:match("BREAKER%s+(%d+)%s+IS OFF")
             if id then
                 table.insert(ids, "#" .. id)
@@ -705,21 +1514,19 @@ local function monitorBreaker(root, plate, used, tf)
     if #ids > 0 then
         table.sort(ids)
         off = table.concat(ids, ", ") .. " OFF"
-    elseif visible(plate, "Throttled"):upper():find("OFF: BREAKER", 1, true) then
+    elseif read(plate, "Throttled"):upper():find("OFF: BREAKER", 1, true) then
         off = "Breaker OFF"
     end
-    local available = off or visible(plate, "Watts") ~= ""
-    local state, event = breakerState(breakerWatch, time(), available, off, used, tf)
+    local hudVisible = breakerWatch.off and not off and read(plate, "Watts") ~= ""
+    local state, event = breakerState(breakerWatch, time(), hudVisible, off, used)
     put(breakerRow, state)
-    hud:status(circuitLine.value, state, available and off and "error" or state == "Active" and "success" or "warning")
-    if available and off then
-        hud:status(statusLine, "Breaker", "error")
-        if event == "off" and breakerAlert:get_value() then
-            ui:notify({ type = "error", title = "Breaker warning", text = off .. " · Reset at the breaker panel." })
-        end
+    hud:status(circuitLine.value, state, off and "error" or state == "Active" and "success" or "warning")
+    if event == "off" and breakerAlert:get_value() then
+        ui:notify({ type = "error", title = "Breaker warning", text = off .. " · Reset at the breaker panel." })
     elseif event == "clear" and recoveryAlert:get_value() then
         ui:notify({ type = "success", text = "Breaker warning cleared. Power draw detected." })
     end
+    return off ~= nil
 end
 
 local function sample()
@@ -728,11 +1535,12 @@ local function sample()
         cluster = cluster and cluster:FindFirstChild(name)
     end
     local plate = cluster and cluster:FindFirstChild("Plate")
-    local cash = amount(read(cluster, "Cash"))
-    local tf = amount((read(plate, "Compute"):gsub("%s*TF%s*$", "")))
-    updateTraining(cluster and cluster.Parent, cluster, plate, tf)
-    local used, cap, load = power(read(plate, "Watts"))
-    monitorBreaker(cluster and cluster.Parent, plate, used, tf)
+    local root = cluster and cluster.Parent
+    local cash = amount(read(cluster, "Cash", true))
+    local tf = amount((read(plate, "Compute", true):gsub("%s*TF%s*$", "")))
+    local used, cap, load = powerReading(player:GetAttribute("SiteWatts"), player:GetAttribute("SiteCapacity"), plate)
+    local breakerOff = monitorBreaker(root, plate, used)
+    updateTraining(root, cluster, plate, tf, breakerOff)
     return cash, tf, used, cap, load
 end
 
@@ -783,7 +1591,7 @@ local function compareRatio(a, x, b, y)
     return string.format("A %.4g · B %.4g · %s", first, secondRatio, winner)
 end
 
-local previousPlan, wasReady
+local planState = {}
 local function shoppingList(cash, tf, used, cap, p, w, t, count, keep, warnAt, critAt)
     local b, draw, speed, extra =
         amount(priceB:get_value()), amount(wattsB:get_value()), amount(perfB:get_value()), qtyB:get_value()
@@ -813,13 +1621,13 @@ local function shoppingList(cash, tf, used, cap, p, w, t, count, keep, warnAt, c
                 .. fmt(math.max(0, powerAll + keep - free), " W")
     )
     local plan = table.concat({ costAll, powerAll, keep }, ":")
-    if affordable:get_value() and previousPlan == plan and wasReady == false and ready then
+    if affordable:get_value() and planState.plan == plan and planState.ready == false and ready then
         ui:notify({ type = "success", text = "Shopping list fits your budget and power reserve." })
     end
-    previousPlan, wasReady = plan, ready
+    planState.plan, planState.ready = plan, ready
 end
 
-local lastAlert, level, reached = -math.huge, 0, nil
+local alert = { lastAlert = -math.huge, level = 0, reached = nil }
 local function update()
     local cash, tf, used, cap, load = sample()
     local now = time()
@@ -867,21 +1675,21 @@ local function update()
     meter((load or 0) / 100)
     if load then
         local nextLevel = load >= critAt and 2 or load >= warnAt and 1 or 0
-        level = enabled:get_value() and math.min(level, nextLevel) or 0
+        alert.level = enabled:get_value() and math.min(alert.level, nextLevel) or 0
         if
             enabled:get_value()
-            and nextLevel > level
-            and (now - lastAlert >= cooldown:get_value() or nextLevel == 2 and level == 1)
+            and nextLevel > alert.level
+            and (now - alert.lastAlert >= cooldown:get_value() or nextLevel == 2 and alert.level == 1)
         then
             ui:notify({
                 type = nextLevel == 2 and "error" or "warning",
                 text = "Power: " .. fmt(load, "% · ") .. state,
             })
-            level, lastAlert = nextLevel, now
+            alert.level, alert.lastAlert = nextLevel, now
         end
     end
-    if goal ~= reached then
-        reached = nil
+    if goal ~= alert.reached then
+        alert.reached = nil
     end
     put(
         progress,
@@ -889,8 +1697,8 @@ local function update()
             or "Enter a positive target and wait for cash"
     )
     put(eta, estimate(cash, goal, rate))
-    if goal and goal > 0 and cash and cash >= goal and not reached then
-        reached = goal
+    if goal and goal > 0 and cash and cash >= goal and not alert.reached then
+        alert.reached = goal
         if goalAlert:get_value() then
             ui:notify({ type = "success", text = "Savings goal reached: " .. money(goal) })
         end
@@ -920,6 +1728,7 @@ local function update()
             or nextLoad >= warnAt and "Fits, but projected load is high."
             or "Within budget and power reserve."
     )
+    autoBuyTick(cash, now)
 end
 update()
 task.spawn(function()

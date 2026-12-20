@@ -61,6 +61,10 @@ local function rowHeight(mode, touch)
     return mode == "Compact" and 28 or mode == "Comfortable" and 38 or 32
 end
 
+local function toggleMinHeight(title)
+    return #title > 60 and 54 or #title > 34 and 38 or 0
+end
+
 local maxTransparency = 80
 local function panelTransparency(pct)
     local v = tonumber(pct) or 0
@@ -183,8 +187,25 @@ local function dock(pos, height)
     return UDim2.new(right and 1 or 0, right and -30 or 30, 0.5, math.clamp(y, -edge, edge))
 end
 
+local Library = { version = 2 }
+
+function Library.syncControls(controls, config)
+    for key, control in pairs(controls) do
+        local value = config[key]
+        if value ~= nil and type(control.set_value) == "function" then
+            pcall(control.set_value, control, value, true)
+        end
+    end
+end
+
 -- Standalone check: luau ui/lib.luau
 if not game then
+    local function setValue(self, value, silent)
+        self.value, self.silent = value, silent
+    end
+    local controls = { enabled = { set_value = setValue }, missing = { set_value = setValue } }
+    Library.syncControls(controls, { enabled = false })
+    assert(controls.enabled.value == false and controls.enabled.silent and not controls.missing.silent)
     local queue = {}
     enqueue(queue, 0, "info", brandName, "hello", 2)
     assert(enqueue(queue, 1, "info", brandName, "hello", 2).count == 2 and #queue == 1)
@@ -203,10 +224,10 @@ if not game then
     assert(half.line == 0.2 and high.base == 0.8 and panelTransparency(1).base == 0.01)
     local _, touchHeight = hudLayout(844, 390, 1, 252, 66, 332, 132, true, false)
     assert(touchHeight == 198)
-    local left = { width = 254, bottom = 490 }
-    local dx, dy = sideHudPosition(390, 844, 258, 254, true, left)
+    local leftHud = { width = 254, bottom = 490 }
+    local dx, dy = sideHudPosition(390, 844, 258, 254, true, leftHud)
     assert(dx == 16 and dy == 502)
-    dx, dy = sideHudPosition(1280, 720, 74, 254, true, left)
+    dx, dy = sideHudPosition(1280, 720, 74, 254, true, leftHud)
     assert(dx == 1010 and dy == 720 * 0.22)
     assert(sideHudPosition(1280, 720, 48, 254, true) == 1010)
     assert(sideHudPosition(1280, 720, 48, 254, false) == 16)
@@ -237,6 +258,8 @@ if not game then
     assert(cardGap("Compact", true) == 8 and cardGap("Comfortable", false) == 12)
     assert(cardGap("Auto", false) == 8 and cardGap("Auto", true) == 12)
     assert(rowHeight("Compact", true) >= 44 and rowHeight("Compact", false) < rowHeight("Auto", false))
+    assert(toggleMinHeight(string.rep("x", 34)) == 0 and toggleMinHeight(string.rep("x", 35)) == 38)
+    assert(toggleMinHeight(string.rep("x", 61)) == 54)
     assert(not toggleState({ restore = false }, true))
     assert(not toggleState({ default = true }, false) and toggleState({}, true))
     assert(toggleState({ default = true }, nil))
@@ -1146,7 +1169,7 @@ local function attachToggle(ctx, g, flag, opts)
         end
         g._register(r, title, opts.description, g._head)
     else
-        r = g._row(math.max(ctx.rowH, #title > 60 and 54 or #title > 34 and 38 or 0))
+        r = g._row(nil, toggleMinHeight(title))
         tl = g._label(r, title, wantKey and 108 or 26, state)
         local cb = new("Frame", {
             Parent = r,
@@ -1503,7 +1526,7 @@ local function attachDropdown(ctx, g, flag, opts)
             and ctx.rt._flags[flag]
         or def
     local title = tostring(opts.title or flag or "Dropdown")
-    local r = g._row(math.max(ctx.rowH, #title > 17 and 38 or 0))
+    local r = g._row(nil, #title > 17 and 38 or 0)
     local label = g._label(r, title, 0, true)
     label.Size = UDim2.new(0.5, -6, 1, 0)
 
@@ -1845,7 +1868,7 @@ end
 local function attachButton(ctx, g, flag, opts)
     flag, opts = parseArgs(flag, opts)
     local title = tostring(opts.title or "Button")
-    local r = g._row(math.max(ctx.rowH + 2, #title > 28 and 40 or 0))
+    local r = g._row(ctx.rowH + 2, #title > 28 and 40 or 0)
     local label = g._label(r, title, 74, true)
     local inset = opts.icon and 21 or 0
     if opts.icon then
@@ -1911,7 +1934,7 @@ local function attachTextbox(ctx, g, flag, opts)
     local tween = ctx.tween
     flag, opts = parseArgs(flag, opts)
     local title = tostring(opts.title or flag or "Text")
-    local r = g._row(math.max(ctx.rowH, #title > 17 and 38 or 0))
+    local r = g._row(nil, #title > 17 and 38 or 0)
     g._label(r, title, 0, true).Size = UDim2.new(0.5, -6, 1, 0)
     local field = new("Frame", {
         Parent = r,
@@ -2491,8 +2514,6 @@ local function makePalette(ctx, win, tabList, pages, jump)
     end)
 end
 
-local Library = { version = 2 }
-
 local function readConfig(path)
     if not (isfile and readfile) then
         return nil, false
@@ -2822,15 +2843,22 @@ function Library.new(opts)
             ctx.reflow()
         end
     end
-    connect(gui:GetPropertyChangedSignal("AbsoluteSize"), refit)
+    ctx.huds = {}
+    local function layoutHuds()
+        for _, hud in ipairs(ctx.huds) do
+            hud:layout()
+        end
+    end
+    connect(gui:GetPropertyChangedSignal("AbsoluteSize"), function()
+        refit()
+        layoutHuds()
+    end)
     refit()
     function rt:set_ui_scale(pct)
         local v = tonumber(pct) or 100
         uiMul = math.clamp(v <= 1.5 and v or v / 100, 0.6, 1.5)
         refit()
-        for _, hud in ipairs(ctx.huds) do
-            hud:layout()
-        end
+        layoutHuds()
     end
 
     local body = new("Frame", {
@@ -3517,7 +3545,6 @@ function Library.new(opts)
 
     local queue, active, toastN = {}, 0, 0
     local noticeColors = { success = rgb(126, 225, 170), warning = rgb(255, 203, 108), error = rgb(255, 130, 140) }
-    ctx.huds = {}
     function rt:create_hud(spec)
         local top = spec.dock == "top"
         local w, h, ew, eh = spec.width, spec.height, spec.detail_width or spec.width, spec.detail_height
@@ -3721,9 +3748,6 @@ function Library.new(opts)
             end
         end
         table.insert(ctx.huds, hud)
-        connect(gui:GetPropertyChangedSignal("AbsoluteSize"), function()
-            hud:layout()
-        end)
         hud:layout()
         return hud
     end
@@ -4397,7 +4421,7 @@ function Library.new(opts)
             order += 10
             return order
         end
-        function g._row(h)
+        function g._row(h, minimum)
             local r = new("Frame", {
                 Parent = inner,
                 LayoutOrder = g._nextOrder(),
@@ -4406,6 +4430,9 @@ function Library.new(opts)
                 Active = true,
                 ZIndex = 3,
             })
+            if minimum and minimum > 0 then
+                new("UISizeConstraint", { Parent = r, MinSize = Vector2.new(0, minimum) })
+            end
             g.rows += 1
             return r
         end
