@@ -1,3 +1,4 @@
 .agents/
 tests/*
 !tests/avatar.luau
+!tests/bladeball-parry.ps1

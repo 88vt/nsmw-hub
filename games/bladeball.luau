@@ -358,14 +358,30 @@ end
 
 local function root()
     local ch = lp.Character
-    if not ch or not ch.Parent or ch.Parent.Name ~= "Alive" then
+    if not ch or not ch.Parent then
         return nil
     end
     local h = ch:FindFirstChildOfClass("Humanoid")
-    if not h or h.Health <= 0 then
+    local r = ch:FindFirstChild("HumanoidRootPart")
+    if not r or not h or h.Health <= 0 then
         return nil
     end
-    return ch:FindFirstChild("HumanoidRootPart"), h
+    if ch.Parent.Name == "Alive" then
+        return r, h, workspace:FindFirstChild("Balls")
+    end
+    if ch.Parent.Name ~= "Dead" then return nil end
+    local balls = workspace:FindFirstChild("TrainingBalls")
+    local spawn = balls and workspace:FindFirstChild("Spawn")
+    local lobby = spawn and spawn:FindFirstChild("LobbyTraining")
+    local area = lobby and lobby:FindFirstChild("TrainingArea")
+    if area and area:IsA("BasePart") then
+        local p = area.CFrame:PointToObjectSpace(r.Position)
+        local half = area.Size / 2
+        if math.abs(p.X) <= half.X and math.abs(p.Y) <= half.Y and math.abs(p.Z) <= half.Z then
+            return r, h, balls, true
+        end
+    end
+    return nil
 end
 
 local function charAttr(name)
@@ -1001,8 +1017,47 @@ local function applyPreset(name)
     return true
 end
 
+-- Singularity cooldown starts when the cape expires or the ball launches.
+local singularityOwner, singularityUntil
+local function pauseForSingularity()
+    if not singularityOwner and lp.Character and equippedAbility() == "Singularity" and abilityReady() then
+        singularityOwner, singularityUntil = lp.Character, os.clock() + 5.5
+        L("AP paused: Singularity")
+    end
+end
+
+local function singularityActive(now)
+    if not singularityOwner then
+        return false
+    end
+    if now >= singularityUntil or lp.Character ~= singularityOwner
+        or equippedAbility() ~= "Singularity" or not abilityReady() then
+        singularityOwner = nil
+        L("AP pause ended: Singularity")
+        return false
+    end
+    return true
+end
+
 local spamHeld = false
 track(UIS.InputBegan:Connect(function(input, gp)
+    if not gp and not UIS:GetFocusedTextBox() and input.UserInputType == Enum.UserInputType.Keyboard
+        and input.KeyCode == abilityKey() then
+        pauseForSingularity()
+    end
+    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        local gui = lp:FindFirstChildOfClass("PlayerGui")
+        local bar = gui and gui:FindFirstChild("Hotbar")
+        local button = bar and bar:FindFirstChild("Ability")
+        if button and equippedAbility() == "Singularity" then
+            for _, hit in ipairs(gui:GetGuiObjectsAtPosition(input.Position.X, input.Position.Y)) do
+                if hit == button or hit:IsDescendantOf(button) then
+                    pauseForSingularity()
+                    break
+                end
+            end
+        end
+    end
     if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == C.manualSpamKey then
         spamHeld = true
     end
@@ -1045,7 +1100,7 @@ local function settlePending(now, nextBall, reason)
 end
 
 local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
-    if not C.enabled then
+    if not C.enabled or singularityActive(now) then
         return false
     end
 
@@ -1199,6 +1254,8 @@ local function hookBallTarget(b)
         if not C.enabled or not b.Parent or b:GetAttribute("realBall") ~= true then
             return
         end
+        local r, h, balls = root()
+        if not r or b.Parent ~= balls then return end
         local now = os.clock()
         local isTgt = b:GetAttribute("target") == lp.Name
         local st = stateOf(b, now)
@@ -1236,10 +1293,6 @@ local function hookBallTarget(b)
         st.dirSince = now
         st.prevInst = nil
         st.accel = 0
-        local r, h = root()
-        if not r or not h then
-            return
-        end
         if charAttr("Stunned") == true or charAttr("DoNotParry") == true then
             return
         end
@@ -1293,8 +1346,9 @@ local function watchBallsFolder(folder)
     track(folder.ChildAdded:Connect(hookBallTarget))
 end
 watchBallsFolder(workspace:FindFirstChild("Balls"))
+watchBallsFolder(workspace:FindFirstChild("TrainingBalls"))
 track(workspace.ChildAdded:Connect(function(c)
-    if c.Name == "Balls" then
+    if c.Name == "Balls" or c.Name == "TrainingBalls" then
         watchBallsFolder(c)
     end
 end))
@@ -1312,8 +1366,15 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         pressing = false
     end
 
-    local r, h = root()
-    local balls = workspace:FindFirstChild("Balls")
+    local r, h, balls, training = root()
+    if ST.training ~= training then
+        ST.training = training
+        pending, pressAttempt = nil, nil
+        lockUntil, readyAt, nextPressAt, deflectBypassUntil, lastDeflectAt = 0, 0, 0, 0, 0
+        clashState.flipAt, clashState.flips, clashState.activeUntil = 0, 0, 0
+        table.clear(hist)
+        table.clear(bstate)
+    end
     local range = C.parryDistance
     if range <= 0 then
         range = workspace:GetAttribute("PARRY_RANGE") or 9.5
@@ -1346,7 +1407,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
     end
     deathHits = 0
 
-    local blocked = charAttr("Stunned") == true or charAttr("DoNotParry") == true
+    local blocked = singularityActive(now) or charAttr("Stunned") == true or charAttr("DoNotParry") == true
 
     table.clear(lastNear)
     local cand, candT, candSt = nil, math.huge, nil
@@ -1723,7 +1784,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         end
     end
 
-    if C.autoAbility and C.abilityMode ~= "Off" and abilityBall and not blocked then
+    if not training and C.autoAbility and C.abilityMode ~= "Off" and abilityBall and not blocked then
         local speed = abilityBall.AssemblyLinearVelocity.Magnitude
         local eq = equippedAbility() or ""
         local allowed = C.abilityMode == "Any"
@@ -1739,6 +1800,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
             lastAbilityAt = now
             local key = abilityKey()
             pcall(function()
+                pauseForSingularity()
                 VIM:SendKeyEvent(true, key, false, game)
             end)
             task.delay(0.04, function()
@@ -1755,7 +1817,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
     local lethalBall = panicBall or clashBall or abilityBall
     local lethalD = (lethalBall == panicBall and panicD) or (lethalBall == clashBall and clashD) or abilityD
     if
-        C.clashAbility
+        not training and C.clashAbility and not singularityActive(now)
         and lethalBall
         and not blocked
         and enemyNear <= 12
@@ -1768,6 +1830,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
             lastAbilityAt = now
             local key = abilityKey()
             pcall(function()
+                pauseForSingularity()
                 VIM:SendKeyEvent(true, key, false, game)
             end)
             task.delay(0.03, function()
@@ -1780,7 +1843,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         end
     end
 
-    if C.clashSpacing and enemyNear <= 10 and enemyNearPos and r and h then
+    if not training and C.clashSpacing and enemyNear <= 10 and enemyNearPos and r and h then
         local me = r.Position
         local away = Vector3.new(me.X - enemyNearPos.X, 0, me.Z - enemyNearPos.Z)
         if away.Magnitude > 0.2 then
@@ -1799,7 +1862,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                 end)
             end
         end
-    elseif C.autoFollow and followBall and r and h then
+    elseif not training and C.autoFollow and followBall and r and h then
         local bp = followBall.Position
         local me = r.Position
         local delta = Vector3.new(bp.X - me.X, 0, bp.Z - me.Z)
@@ -1828,7 +1891,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         L(
             string.format(
                 "diag %s mode=%s fast=%d tgt=%d late=%d blk=%d ping=%.0f lock=%.1f",
-                r and "Alive" or "Dead",
+                training and "Lobby Training" or r and "Alive" or "Dead",
                 C.pressMode,
                 nFast,
                 nTgt,
@@ -1950,7 +2013,7 @@ local function espTick()
     if not cam then
         return
     end
-    local myRoot = root()
+    local myRoot, _, balls = root()
     local myPos = myRoot and myRoot.Position or Vector3.new()
 
     if C.espPlayers or C.espAbility then
@@ -2028,7 +2091,6 @@ local function espTick()
             }
         end
         local target = nil
-        local balls = workspace:FindFirstChild("Balls")
         if balls then
             for _, b in ipairs(balls:GetChildren()) do
                 if b:IsA("BasePart") and b:GetAttribute("realBall") == true and b:GetAttribute("target") == lp.Name then
@@ -2075,7 +2137,6 @@ local function espTick()
             end
         end
         local targeted = false
-        local balls = workspace:FindFirstChild("Balls")
         if balls then
             for _, b in ipairs(balls:GetChildren()) do
                 if b:IsA("BasePart") and b:GetAttribute("realBall") == true and b:GetAttribute("target") == lp.Name then
@@ -4398,7 +4459,7 @@ local function buildHumanLiveSettingsTabs()
         liveLbl:set_text(
             string.format(
                 "state %s   mode %s\npress %d   deflect %d (%.1f%%)\nwhiff %d   death %d   abort %d\nspam %d  clash %d  panic %d  abil %d\nblocked %d   range %.1f   ping %.0f\nlock %.2fs   last %s",
-                ST.alive and "Alive" or "Dead",
+                ST.training and "Lobby Training" or ST.alive and "Alive" or "Dead",
                 ST.mode,
                 total,
                 ST.deflect,
