@@ -69,6 +69,14 @@ if not ready or type(library) ~= "table" or library.version ~= 2 or type(library
     return die("UI initialization failed: " .. tostring(library))
 end
 
+if slug == "evade" or slug == "universal" then
+    local avatar, why = compile("ui/avatar.luau")
+    if not avatar then
+        return die(why)
+    end
+    env.NSMW_AVATAR = avatar()
+end
+
 local prev = env.__NSMW[slug]
 if prev and type(prev.unload) == "function" then
     pcall(prev.unload)

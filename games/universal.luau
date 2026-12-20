@@ -72,12 +72,6 @@ local S = {
         cleanShot = false,
         antiAfk = true,
     },
-    origDesc = nil,
-    addedAccs = {},
-    addedAccIds = {},
-    accBase = {},
-    korbloxOrig = nil,
-    headlessOrig = nil,
     faceOrig = nil,
     shirtOrig = nil,
     pantsOrig = nil,
@@ -156,21 +150,6 @@ local function currentColor(idx)
     end
     return Color3.fromHSV((os.clock() * 0.25) % 1, 0.85, 1)
 end
-
-local accPresets = {
-    { name = "Dominus Empyreus", id = 21070012 },
-    { name = "Dominus Frigidus", id = 48545806 },
-    { name = "Dominus Aureus", id = 138932314 },
-    { name = "Domino Crown", id = 1031429 },
-    { name = "Valkyrie Helm", id = 1365767 },
-    { name = "Violet Valkyrie", id = 1402432199 },
-    { name = "Ice Valkyrie", id = 4390891467 },
-    { name = "Blackvalk", id = 124730194 },
-    { name = "Sparkle Fedora", id = 1285307 },
-    { name = "Bluesteel Fedora", id = 98346834 },
-    { name = "Clockwork Shades", id = 11748356 },
-    { name = "Fiery Horns", id = 215718515 },
-}
 
 local facePresets = {
     { name = "Super Happy", id = "494290547" },
@@ -333,121 +312,18 @@ local shaderPresets = {
 
 -- ── Avatar Cosmetics ──────────────────────────────────────────────────────────
 
-local function applyKorblox(on)
-    local c = char()
-    if not c then
-        return
+local function loadAvatar()
+    local build = G.NSMW_AVATAR
+    if not build then
+        local source = game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/avatar.luau")
+        build = assert(loadstring(source, "=ui/avatar.luau"))()
     end
-    if on then
-        local rUpper = c:FindFirstChild("RightUpperLeg")
-        local rLower = c:FindFirstChild("RightLowerLeg")
-        local rFoot = c:FindFirstChild("RightFoot")
-        local rLeg = c:FindFirstChild("Right Leg")
-        if rUpper and rUpper:IsA("MeshPart") then
-            if not S.korbloxOrig then
-                S.korbloxOrig = {
-                    r15 = true,
-                    meshId = rUpper.MeshId,
-                    texId = rUpper.TextureID,
-                    lowerT = rLower and rLower.Transparency or 0,
-                    footT = rFoot and rFoot.Transparency or 0,
-                }
-            end
-            pcall(function()
-                rUpper.MeshId = "rbxassetid://101851696"
-                rUpper.TextureID = "rbxassetid://101851254"
-                if rLower then
-                    rLower.Transparency = 1
-                end
-                if rFoot then
-                    rFoot.Transparency = 1
-                end
-            end)
-        elseif rLeg and rLeg:IsA("BasePart") then
-            if not S.korbloxOrig then
-                S.korbloxOrig = { r15 = false, transp = rLeg.Transparency }
-            end
-            if not rLeg:FindFirstChild("NSMW_Korblox") then
-                local sm = Instance.new("SpecialMesh")
-                sm.Name = "NSMW_Korblox"
-                sm.MeshId = "rbxassetid://101851696"
-                sm.TextureId = "rbxassetid://101851254"
-                sm.Parent = rLeg
-            end
-        end
-    elseif S.korbloxOrig then
-        local o = S.korbloxOrig
-        S.korbloxOrig = nil
-        if o.r15 then
-            local rUpper = c:FindFirstChild("RightUpperLeg")
-            local rLower = c:FindFirstChild("RightLowerLeg")
-            local rFoot = c:FindFirstChild("RightFoot")
-            pcall(function()
-                if rUpper and rUpper:IsA("MeshPart") then
-                    rUpper.MeshId = o.meshId
-                    rUpper.TextureID = o.texId
-                end
-                if rLower then
-                    rLower.Transparency = o.lowerT
-                end
-                if rFoot then
-                    rFoot.Transparency = o.footT
-                end
-            end)
-        else
-            local rLeg = c:FindFirstChild("Right Leg")
-            if rLeg then
-                local sm = rLeg:FindFirstChild("NSMW_Korblox")
-                if sm then
-                    pcall(function()
-                        sm:Destroy()
-                    end)
-                end
-                pcall(function()
-                    rLeg.Transparency = o.transp
-                end)
-            end
-        end
-    end
+    return build(S, char)
 end
-
-local function applyHeadless(on)
-    local c = char()
-    local head = c and c:FindFirstChild("Head")
-    if not (head and head:IsA("BasePart")) then
-        return
-    end
-    if on then
-        if not S.headlessOrig then
-            local faces = {}
-            for _, d in ipairs(head:GetChildren()) do
-                if d:IsA("Decal") then
-                    faces[d] = d.Transparency
-                end
-            end
-            S.headlessOrig = { transp = head.Transparency, faces = faces }
-        end
-        pcall(function()
-            head.Transparency = 1
-            for _, d in ipairs(head:GetChildren()) do
-                if d:IsA("Decal") then
-                    d.Transparency = 1
-                end
-            end
-        end)
-    elseif S.headlessOrig then
-        local o = S.headlessOrig
-        S.headlessOrig = nil
-        pcall(function()
-            head.Transparency = o.transp
-            for d, t in pairs(o.faces) do
-                if d and d.Parent then
-                    d.Transparency = t
-                end
-            end
-        end)
-    end
-end
+local avatar = loadAvatar()
+local applyKorblox, applyHeadless = avatar.applyKorblox, avatar.applyHeadless
+local morphToUser, restoreAvatar = avatar.morphToUser, avatar.restoreAvatar
+local equipAssetId, clearAddedAccessories = avatar.equipAssetId, avatar.clearAddedAccessories
 
 local function applyFace(idText)
     local c = char()
@@ -603,63 +479,6 @@ local function applyScale()
     setNum("HeadScale", S.cfg.scaleHead)
 end
 
-local function weldAccessory(c, obj)
-    local handle = obj:FindFirstChild("Handle")
-    if not (handle and handle:IsA("BasePart")) then
-        return false
-    end
-    for _, d in ipairs(obj:GetDescendants()) do
-        if d:IsA("BasePart") then
-            d.CanCollide = false
-            d.CanTouch = false
-            d.CanQuery = false
-            d.Massless = true
-            d.Anchored = false
-        elseif d:IsA("Camera") then
-            pcall(function()
-                d:Destroy()
-            end)
-        end
-    end
-    obj.Parent = c
-
-    local accAtt = handle:FindFirstChildOfClass("Attachment")
-    local charAtt = accAtt and c:FindFirstChild(accAtt.Name, true)
-    local targetPart = (charAtt and charAtt:IsA("Attachment") and charAtt.Parent and charAtt.Parent:IsA("BasePart"))
-            and charAtt.Parent
-        or c:FindFirstChild("Head")
-    if not targetPart then
-        return false
-    end
-
-    local oldW = handle:FindFirstChild("AccessoryWeld")
-    if oldW then
-        pcall(function()
-            oldW:Destroy()
-        end)
-    end
-    local w = Instance.new("Weld")
-    w.Name = "AccessoryWeld"
-    w.Part0 = handle
-    w.Part1 = targetPart
-    if accAtt and charAtt and charAtt:IsA("Attachment") then
-        w.C0 = accAtt.CFrame
-        w.C1 = charAtt.CFrame
-    else
-        w.C0 = (obj:IsA("Accoutrement") and obj.AttachmentPoint) or CFrame.new()
-        w.C1 = CFrame.new(0, 0.5, 0)
-    end
-    w.Parent = handle
-
-    local mesh = handle:FindFirstChildOfClass("SpecialMesh")
-    S.accBase[obj] = {
-        c1 = w.C1,
-        meshScale = mesh and mesh.Scale or nil,
-        partSize = handle.Size,
-    }
-    return true
-end
-
 local function applyLastAccOffset()
     local obj = S.addedAccs[#S.addedAccs]
     if not (obj and obj.Parent) then
@@ -682,77 +501,11 @@ local function applyLastAccOffset()
     end)
 end
 
-local function equipAssetId(assetId, skipTrack)
-    local id = tonumber(tostring(assetId or ""):match("%d+"))
-    if not id then
-        return false, "invalid asset id"
-    end
-    local c = char()
-    if not c then
-        return false, "no character"
-    end
-    local ok, objs = pcall(function()
-        return game:GetObjects("rbxassetid://" .. tostring(id))
-    end)
-    if not ok or type(objs) ~= "table" or #objs == 0 then
-        return false, "could not load asset " .. tostring(id)
-    end
-    local added = 0
-    for _, obj in ipairs(objs) do
-        if obj:IsA("Accessory") or obj:IsA("Hat") or obj:IsA("Accoutrement") then
-            if weldAccessory(c, obj) then
-                S.addedAccs[#S.addedAccs + 1] = obj
-                added = added + 1
-            else
-                pcall(function()
-                    obj:Destroy()
-                end)
-            end
-        else
-            pcall(function()
-                obj:Destroy()
-            end)
-        end
-    end
-    if added == 0 then
-        return false, "asset is not an Accessory/Hat"
-    end
-    if not skipTrack then
-        if not table.find(S.addedAccIds, id) then
-            S.addedAccIds[#S.addedAccIds + 1] = id
-        end
-    end
-    return true, "equipped " .. tostring(id)
-end
-
-local function clearAddedAccessories()
-    local n = 0
-    for _, obj in ipairs(S.addedAccs) do
-        if obj and obj.Parent then
-            pcall(function()
-                obj:Destroy()
-            end)
-            n = n + 1
-        end
-    end
-    S.addedAccs = {}
-    S.addedAccIds = {}
-    S.accBase = {}
-    return n
-end
-
--- Forward declarations for reapply after morph
+S.applyLastAccOffset = applyLastAccOffset
 local syncTag, syncAura, syncTrail, applyDisplayName
 
 local function reapplyLocalCosmetics()
-    if S.cfg.korblox then
-        S.korbloxOrig = nil
-        applyKorblox(true)
-    end
-    if S.cfg.headless then
-        S.headlessOrig = nil
-        applyHeadless(true)
-    end
+    avatar.refresh()
     if S.cfg.faceId ~= "" then
         S.faceOrig = nil
         applyFace(S.cfg.faceId)
@@ -764,19 +517,6 @@ local function reapplyLocalCosmetics()
     if S.cfg.pantsId ~= "" then
         S.pantsOrig = nil
         applyClothing("Pants", S.cfg.pantsId)
-    end
-    if #S.addedAccIds > 0 then
-        local keep = table.clone(S.addedAccIds)
-        for _, obj in ipairs(S.addedAccs) do
-            pcall(function()
-                obj:Destroy()
-            end)
-        end
-        S.addedAccs = {}
-        S.accBase = {}
-        for _, id in ipairs(keep) do
-            pcall(equipAssetId, id, true)
-        end
     end
     applyScale()
     if syncTag then
@@ -791,160 +531,6 @@ local function reapplyLocalCosmetics()
     if syncTrail then
         syncTrail()
     end
-end
-
-local function morphToUser(query)
-    local c = char()
-    if not c then
-        return false, "no character"
-    end
-    local raw = tostring(query or ""):gsub("^%s+", ""):gsub("%s+$", "")
-    if raw == "" then
-        return false, "enter username or userid"
-    end
-    local uid = tonumber(raw)
-    if not uid then
-        local okId, res = pcall(function()
-            return Players:GetUserIdFromNameAsync(raw)
-        end)
-        if not okId or not res then
-            return false, "user not found"
-        end
-        uid = res
-    end
-
-    local okA, app = pcall(function()
-        return Players:GetCharacterAppearanceAsync(uid)
-    end)
-    if not okA or not app then
-        return false, "failed to load appearance"
-    end
-
-    if not S.origMorph then
-        local saved = { accs = {}, shirt = nil, pants = nil, face = nil, bc = nil }
-        for _, ch in ipairs(c:GetChildren()) do
-            if ch:IsA("Accessory") or ch:IsA("Hat") or ch:IsA("Accoutrement") then
-                saved.accs[#saved.accs + 1] = ch:Clone()
-            elseif ch:IsA("Shirt") then
-                saved.shirt = ch.ShirtTemplate
-            elseif ch:IsA("Pants") then
-                saved.pants = ch.PantsTemplate
-            elseif ch:IsA("BodyColors") then
-                saved.bc = ch:Clone()
-            end
-        end
-        local hd = c:FindFirstChild("Head")
-        local fc = hd and (hd:FindFirstChild("face") or hd:FindFirstChildOfClass("Decal"))
-        if fc then
-            saved.face = fc.Texture
-        end
-        S.origMorph = saved
-    end
-
-    for _, ch in ipairs(c:GetChildren()) do
-        if ch:IsA("Accessory") or ch:IsA("Hat") or ch:IsA("Accoutrement") then
-            pcall(function()
-                ch:Destroy()
-            end)
-        end
-    end
-    S.addedAccs = {}
-    S.accBase = {}
-
-    for _, item in ipairs(app:GetChildren()) do
-        if item:IsA("Accessory") or item:IsA("Hat") or item:IsA("Accoutrement") then
-            if weldAccessory(c, item) then
-                S.addedAccs[#S.addedAccs + 1] = item
-            end
-        elseif item:IsA("Shirt") then
-            local cur = c:FindFirstChildOfClass("Shirt") or Instance.new("Shirt", c)
-            pcall(function()
-                cur.ShirtTemplate = item.ShirtTemplate
-            end)
-        elseif item:IsA("Pants") then
-            local cur = c:FindFirstChildOfClass("Pants") or Instance.new("Pants", c)
-            pcall(function()
-                cur.PantsTemplate = item.PantsTemplate
-            end)
-        elseif item:IsA("BodyColors") then
-            local cur = c:FindFirstChildOfClass("BodyColors")
-            if cur then
-                pcall(function()
-                    cur:Destroy()
-                end)
-            end
-            item.Parent = c
-        elseif item:IsA("Decal") and item.Name:lower() == "face" then
-            local hd = c:FindFirstChild("Head")
-            local fc = hd and (hd:FindFirstChild("face") or hd:FindFirstChildOfClass("Decal"))
-            if fc then
-                pcall(function()
-                    fc.Texture = item.Texture
-                end)
-            end
-        end
-    end
-    pcall(function()
-        app:Destroy()
-    end)
-    task.delay(0.15, function()
-        if alive() then
-            reapplyLocalCosmetics()
-        end
-    end)
-    return true, "morphed to " .. tostring(raw)
-end
-
-local function restoreAvatar()
-    local c = char()
-    if not c or not S.origMorph then
-        return false, "nothing to restore"
-    end
-    local saved = S.origMorph
-    S.origMorph = nil
-    for _, ch in ipairs(c:GetChildren()) do
-        if ch:IsA("Accessory") or ch:IsA("Hat") or ch:IsA("Accoutrement") then
-            pcall(function()
-                ch:Destroy()
-            end)
-        end
-    end
-    S.addedAccs = {}
-    S.accBase = {}
-    for _, acc in ipairs(saved.accs) do
-        weldAccessory(c, acc:Clone())
-    end
-    if saved.shirt then
-        local cur = c:FindFirstChildOfClass("Shirt") or Instance.new("Shirt", c)
-        pcall(function()
-            cur.ShirtTemplate = saved.shirt
-        end)
-    end
-    if saved.pants then
-        local cur = c:FindFirstChildOfClass("Pants") or Instance.new("Pants", c)
-        pcall(function()
-            cur.PantsTemplate = saved.pants
-        end)
-    end
-    if saved.bc then
-        local cur = c:FindFirstChildOfClass("BodyColors")
-        if cur then
-            pcall(function()
-                cur:Destroy()
-            end)
-        end
-        saved.bc:Clone().Parent = c
-    end
-    if saved.face then
-        local hd = c:FindFirstChild("Head")
-        local fc = hd and (hd:FindFirstChild("face") or hd:FindFirstChildOfClass("Decal"))
-        if fc then
-            pcall(function()
-                fc.Texture = saved.face
-            end)
-        end
-    end
-    return true, "avatar restored"
 end
 
 -- ── Persona: Overhead Tag, Verified Badge, Fake Chat, Leaderstats, Aura ──────
@@ -1813,8 +1399,7 @@ local function loadConfig()
         end
     end
     S.cfg.freecam, S.cfg.orbitCam, S.cfg.cleanShot, S.cfg.poseFreeze = false, false, false, false
-    applyKorblox(S.cfg.korblox)
-    applyHeadless(S.cfg.headless)
+    avatar.refresh(true)
     if S.cfg.faceId ~= "" then
         applyFace(S.cfg.faceId)
     end
@@ -1944,36 +1529,7 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
             end,
         })
 
-        local gBody = avatarTab:create_group("Body Cosmetics", "left")
-        toggle(gBody, "korblox", "Korblox Right Leg", function(v)
-            S.cfg.korblox = v
-            applyKorblox(v)
-            toast("Korblox " .. (v and "ON" or "off"))
-        end, "Auto-reapplies on respawn")
-        toggle(gBody, "headless", "Headless Head", function(v)
-            S.cfg.headless = v
-            applyHeadless(v)
-            toast("Headless " .. (v and "ON" or "off"))
-        end, "Auto-reapplies on respawn")
-
-        local gMorph = avatarTab:create_group("Avatar Morph", "left")
-        local morphInput = ""
-        gMorph:create_textbox(nil, {
-            title = "Username / UserId",
-            placeholder = "Builderman or 156",
-            callback = function(v)
-                morphInput = tostring(v or "")
-            end,
-        })
-        gMorph:create_button(nil, {
-            title = "Morph Avatar",
-            button_text = "Morph",
-            callback = function()
-                local ok, m = morphToUser(morphInput)
-                toast(m)
-                say(m, ok and "info" or "warn")
-            end,
-        })
+        local gMorph, gAcc = avatar.controls(avatarTab, toast)
         gMorph:create_button(nil, {
             title = "Copy Nearest Player",
             button_text = "Copy",
@@ -1998,14 +1554,6 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
                 end
                 local ok, m = morphToUser(tostring(best.UserId))
                 toast(ok and ("copied " .. best.Name) or m)
-            end,
-        })
-        gMorph:create_button(nil, {
-            title = "Restore Avatar",
-            button_text = "Reset",
-            callback = function()
-                local _, m = restoreAvatar()
-                toast(m)
             end,
         })
 
@@ -2033,52 +1581,6 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
             end,
         })
 
-        local gAcc = avatarTab:create_group("Accessories", "right")
-        local accInput, accNames, accByName = "", {}, {}
-        for _, p in ipairs(accPresets) do
-            accNames[#accNames + 1] = p.name
-            accByName[p.name] = p.id
-        end
-        local selAcc = accNames[1]
-        gAcc:create_dropdown(nil, {
-            title = "Limited Preset",
-            options = accNames,
-            default = selAcc,
-            callback = function(v)
-                selAcc = v
-            end,
-        })
-        gAcc:create_button(nil, {
-            title = "Equip Preset",
-            button_text = "Equip",
-            callback = function()
-                local _, m = equipAssetId(accByName[selAcc])
-                toast(selAcc .. ": " .. m)
-            end,
-        })
-        gAcc:create_textbox(nil, {
-            title = "Custom Asset ID",
-            placeholder = "21070012",
-            callback = function(v)
-                accInput = tostring(v or "")
-            end,
-        })
-        gAcc:create_button(nil, {
-            title = "Equip Asset ID",
-            button_text = "Equip",
-            callback = function()
-                local ok, m = equipAssetId(accInput)
-                toast(m)
-                say(m, ok and "info" or "warn")
-            end,
-        })
-        gAcc:create_button(nil, {
-            title = "Remove Added",
-            button_text = "Clear",
-            callback = function()
-                toast("removed " .. tostring(clearAddedAccessories()) .. " accessories")
-            end,
-        })
         slider(gAcc, "accOffY", "Last Acc Offset Y", -2.0, 2.0, 0.05, false, "", function(v)
             S.cfg.accOffY = v
             applyLastAccOffset()
@@ -2569,9 +2071,13 @@ conn(UserInputService.InputBegan:Connect(function(input, processed)
     end
 end))
 
-conn(LP.CharacterAdded:Connect(function()
-    S.korbloxOrig = nil
-    S.headlessOrig = nil
+conn(LP.CharacterAppearanceLoaded:Connect(function(character)
+    if alive() and character == char() then
+        avatar.refresh(true)
+    end
+end))
+
+conn(LP.CharacterAdded:Connect(function(character)
     S.faceOrig = nil
     S.shirtOrig = nil
     S.pantsOrig = nil
@@ -2579,7 +2085,7 @@ conn(LP.CharacterAdded:Connect(function()
     S.origDispName = nil
     S.origAnimIds = nil
     task.wait(0.6)
-    if not alive() then
+    if not alive() or character ~= char() then
         return
     end
     reapplyLocalCosmetics()
@@ -2632,12 +2138,7 @@ S.unload = function()
     pcall(stopFreecam)
     pcall(stopOrbitCam)
     pcall(stopCustomAnim)
-    pcall(function()
-        applyKorblox(false)
-    end)
-    pcall(function()
-        applyHeadless(false)
-    end)
+    pcall(avatar.unload)
     pcall(function()
         applyFace("")
     end)
@@ -2648,7 +2149,6 @@ S.unload = function()
     pcall(function()
         applySkinTone(nil)
     end)
-    pcall(clearAddedAccessories)
     pcall(clearTag)
     pcall(function()
         S.cfg.verified = false

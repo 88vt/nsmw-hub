@@ -1455,6 +1455,15 @@ local function cosRig()
     return nil
 end
 
+local function loadAvatar()
+    local build = G.NSMW_AVATAR
+    if not build then
+        local source = game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/main/ui/avatar.luau")
+        build = assert(loadstring(source, "=ui/avatar.luau"))()
+    end
+    return build(S, rigModel)
+end
+
 local function cosApply(id, target)
     local rig = target or cosRig()
     if not rig then
@@ -2631,6 +2640,17 @@ local function buildUI()
     T.Emotes = gui:create_tab("Emotes", "file:emotes", "COSMETICS")
     T.Carry = gui:create_tab("Carry", "file:player", "COSMETICS")
     T.Cos = gui:create_tab("Cosmetics", "file:cosmetics", "COSMETICS")
+    T.Avatar = gui:create_tab("Avatar", "file:player", "COSMETICS")
+    S.cfg, S.uiChk = {}, {}
+    local okAvatar, avatar = pcall(loadAvatar)
+    if okAvatar then
+        S.avatar = avatar
+        avatar.controls(T.Avatar, function(text)
+            gui:notify({ title = "Avatar", text = text })
+        end)
+    else
+        T.Avatar:create_group("Avatar"):create_label({ title = "Unavailable", text = tostring(avatar) })
+    end
     T.Inv = gui:create_tab("Inventory", "file:bag", "COSMETICS")
     T.Vis = gui:create_tab("Visuals", "file:visual", "GAMEPLAY")
     T.Auto = gui:create_tab("Automation", "file:bolt", "GAMEPLAY")
@@ -8836,6 +8856,9 @@ S.teardown = function(fromUi)
         return
     end
     S.dead = true
+    if S.avatar then
+        pcall(S.avatar.unload)
+    end
     pcall(function()
         if S.macroStop then
             S.macroStop("reload")
@@ -8957,6 +8980,9 @@ loop(function()
             pcall(equipWatch)
             pcall(emoteRegSync)
             pcall(skinWatch)
+            if S.avatar then
+                pcall(S.avatar.refresh)
+            end
             pcall(cosWatch)
             pcall(nameTextPatch)
             pcall(nameTagApply)
