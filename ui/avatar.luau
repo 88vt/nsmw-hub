@@ -23,7 +23,7 @@ return function(S, char)
 
     local function positiveId(text)
         local n = text and text:match("^%d+$") and tonumber(text)
-        return n and n > 0 and n < 2^53 and n or nil
+        return n and n > 0 and n < 2 ^ 53 and n or nil
     end
 
     local function hide(part)
@@ -44,14 +44,20 @@ return function(S, char)
         end
         for obj, parent in pairs(moved) do
             if parent.Parent and not obj.Parent then
-                pcall(function() obj.Parent = parent end)
+                pcall(function()
+                    obj.Parent = parent
+                end)
             end
         end
         for part, color in pairs(colors) do
-            if part.Parent then part.Color = color end
+            if part.Parent then
+                part.Color = color
+            end
         end
         for part, transparency in pairs(hidden) do
-            if part.Parent then part.Transparency = transparency end
+            if part.Parent then
+                part.Transparency = transparency
+            end
         end
         table.clear(created)
         table.clear(moved)
@@ -124,8 +130,12 @@ return function(S, char)
         end
         local face = model.Head:FindFirstChildOfClass("Decal")
         local old = rig.Head:FindFirstChildOfClass("Decal")
-        if old then moved[old], old.Parent = rig.Head, nil end
-        if face then add(face:Clone(), rig.Head) end
+        if old then
+            moved[old], old.Parent = rig.Head, nil
+        end
+        if face then
+            add(face:Clone(), rig.Head)
+        end
     end
 
     local function showLeg(model)
@@ -148,7 +158,9 @@ return function(S, char)
             assert(original and model:FindFirstChild(name), "Missing " .. name)
             local part = model[name]:Clone()
             for _, child in ipairs(part:GetChildren()) do
-                if not child:IsA("SurfaceAppearance") then child:Destroy() end
+                if not child:IsA("SurfaceAppearance") then
+                    child:Destroy()
+                end
             end
             part.Name = "NSMW_" .. name
             part.CanCollide, part.CanTouch, part.CanQuery = false, false, false
@@ -163,17 +175,31 @@ return function(S, char)
     local function hideHead()
         hide(rig.Head)
         for _, child in ipairs(rig.Head:GetChildren()) do
-            if child:IsA("Decal") then hide(child) end
+            if child:IsA("Decal") then
+                hide(child)
+            end
         end
     end
 
     local function render()
-        if not rigType or S.dead then return end
-        if copied and copied.kind == rigType then copyLook(copied.model) end
-        if S.cfg.korblox and leg and leg.kind == rigType then showLeg(leg.model) end
-        for _, item in ipairs(extras) do attach(item.obj, true) end
-        if S.applyLastAccOffset then S.applyLastAccOffset() end
-        if S.cfg.headless then hideHead() end
+        if not rigType or S.dead then
+            return
+        end
+        if copied and copied.kind == rigType then
+            copyLook(copied.model)
+        end
+        if S.cfg.korblox and leg and leg.kind == rigType then
+            showLeg(leg.model)
+        end
+        for _, item in ipairs(extras) do
+            attach(item.obj, true)
+        end
+        if S.applyLastAccOffset then
+            S.applyLastAccOffset()
+        end
+        if S.cfg.headless then
+            hideHead()
+        end
     end
 
     local function build(desc, kind)
@@ -181,37 +207,53 @@ return function(S, char)
     end
 
     function api.refresh(force)
-        if S.dead then return false, "unloaded" end
+        if S.dead then
+            return false, "unloaded"
+        end
         local current = char()
         local hum = current and current:FindFirstChildOfClass("Humanoid")
         local kind = hum and current:FindFirstChild("Head") and hum.RigType
         local currentHead = kind and current.Head
         if current == rig and kind == rigType and head == currentHead and not force then
-            if kind and S.cfg.headless then hideHead() end
+            if kind and S.cfg.headless then
+                hideHead()
+            end
             return true
         end
         rig, rigType, head = current, kind, currentHead
         revision += 1
         local ticket = revision
-        if label then label:set_text(kind and kind.Name or "Waiting for character") end
+        if label then
+            label:set_text(kind and kind.Name or "Waiting for character")
+        end
         if not kind then
             undo()
             return false, "Waiting for character"
         end
         local function prepare(entry)
-            if entry.kind == kind then return true end
+            if entry.kind == kind then
+                return true
+            end
             local ok, model = pcall(build, entry.desc, kind)
             if ticket ~= revision or current ~= char() or S.dead then
-                if ok then model:Destroy() end
+                if ok then
+                    model:Destroy()
+                end
                 return false
             end
-            if not ok then return false end
-            if entry.model then entry.model:Destroy() end
+            if not ok then
+                return false
+            end
+            if entry.model then
+                entry.model:Destroy()
+            end
             entry.kind, entry.model = kind, model
             return true
         end
         local ready = not copied or prepare(copied)
-        if ticket ~= revision then return false, "Cancelled" end
+        if ticket ~= revision then
+            return false, "Cancelled"
+        end
         if S.cfg.korblox then
             if not leg then
                 leg = { desc = Instance.new("HumanoidDescription") }
@@ -219,7 +261,9 @@ return function(S, char)
             end
             ready = prepare(leg) and ready
         end
-        if ticket ~= revision or current ~= char() or S.dead then return false, "Cancelled" end
+        if ticket ~= revision or current ~= char() or S.dead then
+            return false, "Cancelled"
+        end
         undo()
         local ok, err = pcall(render)
         if not ok then
@@ -240,27 +284,46 @@ return function(S, char)
     local function equipAssetId(input)
         local raw = tostring(input):match("^%s*(.-)%s*$")
         local path = raw:match("^https://www%.roblox%.com/catalog/(.+)$")
-        local id = positiveId(raw) or positiveId(raw:match("^rbxassetid://(%d+)$"))
+        local id = positiveId(raw)
+            or positiveId(raw:match("^rbxassetid://(%d+)$"))
             or positiveId(path and path:match("^[^/?#]+"))
-        if not id then return false, "Invalid accessory ID" end
-        for _, item in ipairs(extras) do
-            if item.id == id then return false, "Already equipped" end
+        if not id then
+            return false, "Invalid accessory ID"
         end
-        api.refresh()
-        if not rigType then return false, "Waiting for character" end
-        local ticket = revision
-        local ok, objects = pcall(function() return game:GetObjects("rbxassetid://" .. id) end)
-        if not ok or type(objects) ~= "table" then return false, "Could not load accessory " .. id end
         for _, item in ipairs(extras) do
             if item.id == id then
-                for _, obj in ipairs(objects) do obj:Destroy() end
+                return false, "Already equipped"
+            end
+        end
+        api.refresh()
+        if not rigType then
+            return false, "Waiting for character"
+        end
+        local ticket = revision
+        local ok, objects = pcall(function()
+            return game:GetObjects("rbxassetid://" .. id)
+        end)
+        if not ok or type(objects) ~= "table" then
+            return false, "Could not load accessory " .. id
+        end
+        for _, item in ipairs(extras) do
+            if item.id == id then
+                for _, obj in ipairs(objects) do
+                    obj:Destroy()
+                end
                 return false, "Already equipped"
             end
         end
         local added = false
         for _, obj in ipairs(objects) do
-            if not added and not S.dead and ticket == revision and rig == char()
-                and obj:IsA("Accoutrement") and attach(obj, true) then
+            if
+                not added
+                and not S.dead
+                and ticket == revision
+                and rig == char()
+                and obj:IsA("Accoutrement")
+                and attach(obj, true)
+            then
                 table.insert(extras, { id = id, obj = obj })
                 added = true
             else
@@ -271,7 +334,9 @@ return function(S, char)
     end
     local function clearAddedAccessories()
         local count = #extras
-        for _, item in ipairs(extras) do item.obj:Destroy() end
+        for _, item in ipairs(extras) do
+            item.obj:Destroy()
+        end
         table.clear(extras)
         api.refresh(true)
         return count
@@ -279,25 +344,35 @@ return function(S, char)
     local function discard(entry)
         if entry then
             entry.desc:Destroy()
-            if entry.model then entry.model:Destroy() end
+            if entry.model then
+                entry.model:Destroy()
+            end
         end
     end
     local function morphToUser(input)
         local raw = tostring(input):match("^%s*@?([%w_]+)%s*$")
-        if not raw or #raw > 20 then return false, "Enter username or UserId" end
+        if not raw or #raw > 20 then
+            return false, "Enter username or UserId"
+        end
         api.refresh()
-        if not rigType then return false, "Waiting for character" end
+        if not rigType then
+            return false, "Waiting for character"
+        end
         local token, kind, target = {}, rigType, rig
         pending = token
         local ok, desc = pcall(function()
             local uid = raw:match("^%d+$") and assert(positiveId(raw)) or Players:GetUserIdFromNameAsync(raw)
             return Players:GetHumanoidDescriptionFromUserIdAsync(uid)
         end)
-        if not ok then return false, "Cannot load profile: " .. raw end
+        if not ok then
+            return false, "Cannot load profile: " .. raw
+        end
         local loaded, model = pcall(build, desc, kind)
         if not loaded or pending ~= token or S.dead or target ~= char() or kind ~= rigType then
             desc:Destroy()
-            if loaded then model:Destroy() end
+            if loaded then
+                model:Destroy()
+            end
             return false, loaded and "Cancelled" or "Could not build " .. kind.Name .. " avatar"
         end
         discard(copied)
@@ -318,7 +393,9 @@ return function(S, char)
         undo()
         discard(copied)
         discard(leg)
-        for _, item in ipairs(extras) do item.obj:Destroy() end
+        for _, item in ipairs(extras) do
+            item.obj:Destroy()
+        end
     end
     api.applyKorblox, api.applyHeadless = applyKorblox, applyHeadless
     api.equipAssetId, api.clearAddedAccessories = equipAssetId, clearAddedAccessories
@@ -329,10 +406,14 @@ return function(S, char)
         api.refresh(true)
         local function bodyToggle(key, title, apply)
             S.uiChk[key] = gBody:create_toggle({
-                bind_id = key, title = title, default = S.cfg[key] == true,
+                bind_id = key,
+                title = title,
+                default = S.cfg[key] == true,
                 callback = function(on)
                     local ok, msg = apply(on)
-                    if not ok then toast(msg) end
+                    if not ok then
+                        toast(msg)
+                    end
                 end,
             })
         end
@@ -340,7 +421,10 @@ return function(S, char)
         bodyToggle("headless", "Headless Head", applyHeadless)
 
         local gMorph = avatarTab:create_group("Avatar Morph", "left")
-        gMorph:create_label({ title = "Local preview", text = "Classic clothing, face decals, skin colors and rigid accessories. Keeps your rig." })
+        gMorph:create_label({
+            title = "Local preview",
+            text = "Classic clothing, face decals, skin colors and rigid accessories. Keeps your rig.",
+        })
         local morphInput = ""
         gMorph:create_textbox(nil, {
             title = "Username / UserId",
