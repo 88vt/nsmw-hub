@@ -105,7 +105,7 @@ local defaults = {
 
 local cfgFile = "nsmw_bladeball.json"
 local json = game:GetService("HttpService")
-local version, build = "v68", "r42"
+local version, build = "v68", "r43"
 local keyNames = { "X", "C", "V", "E", "R", "T", "LeftShift", "LeftControl" }
 local parryInputs = { "Auto", "Mobile (Block Button)" }
 
@@ -236,6 +236,13 @@ local function bump(reason, field, n)
         ST.byReason[reason] = t
     end
     t[field] = (t[field] or 0) + (n or 1)
+end
+
+-- Point-blank kiss/clash cadence: the closer the ball/enemy, the faster the re-tap, ramping
+-- all the way down to 0.001s (1000 CPS) at contact distance.
+function ST.closeClashInterval(d, nearD, speed, cap)
+    local prox = math.min(d or math.huge, nearD or math.huge)
+    return math.clamp(prox / math.max(speed or 0, 90), 0.001, cap or 0.034)
 end
 
 local perfFFlags = {
@@ -1394,12 +1401,26 @@ local function onDeflectConfirmed(now, b, tag)
     -- Only re-arm for an instant same-tick re-tap when the ball actually met us point-blank;
     -- a long-range deflect (even with an enemy nearby) needs the ball to travel back first.
     local closeContact = (not pending) or pending.minD <= 18
-    local kissRearm = now <= kissProximityUntil and closeContact
     local dst = bstate[b]
+    local ownDribbleHit = dst ~= nil
+        and dst.dribbleMine == true
+        and not dst.dribbleReturnDone
+        and b:GetAttribute("DribbleActive") == true
+    local kissRearm = now <= kissProximityUntil and closeContact and not ownDribbleHit
     if dst then
         dst.dir = nil
         dst.tgtSince = now
-        if kissRearm then
+        if ownDribbleHit then
+            -- Our own Dribble returned to us and was parried: keep the ball handled through the
+            -- DribbleActive clear/target flip so its ghost is never re-pressed into the 1.3s lock.
+            dst.dribbleReturnDone = true
+            dst.handled = true
+            dst.handledAt = now
+            dst.handledD = (pending and pending.minD) or dst.handledD
+            dst.receded = false
+            dst.kissRearmUntil = nil
+            dst.dribbleOwnUntil = now + math.max(0.25, latency * 1.2 + 0.12)
+        elseif kissRearm then
             -- Enemy/clone is point-blank: arm one immediate re-press (bounded by kissRearmUntil)
             -- so the returning volley is met instead of dying at d=0.
             dst.handled = false
@@ -1430,7 +1451,7 @@ local function onDeflectConfirmed(now, b, tag)
                 pending.d0,
                 pending.minD,
                 (pending.tMin - pending.t) * 1000,
-                (tag or "") .. (kissRearm and " kiss" or "")
+                (tag or "") .. (ownDribbleHit and " dribbleOwn" or "") .. (kissRearm and " kiss" or "")
             )
         )
         pending = nil
@@ -1715,14 +1736,24 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     if not C.enabled or singularityActive(now) then
         return false
     end
-    -- DribbleActive marks the bounce/bait phase, never a real incoming shot.
-    -- Pressing now either whiffs (bait) or wastes our own dribble bounce.
+    -- DribbleActive normally marks the bounce/bait phase, except when our own Dribble ball is
+    -- already closing back into us for its second parry. Pressing the outbound bait whiffs or
+    -- wastes our own dribble bounce.
+    local bSt = b and bstate[b]
+    local ownDribbleReturn = b ~= nil
+        and bSt ~= nil
+        and bSt.dribbleMine == true
+        and not bSt.dribbleReturnDone
+        and b:GetAttribute("DribbleActive") == true
+        and (bSt.approachV or -math.huge) > C.minClosing * 0.35
+        and not (bSt.dribbleOwnUntil and now <= bSt.dribbleOwnUntil)
     if
         b
+        and not ownDribbleReturn
         and (
             b:GetAttribute("DribbleActive") == true
             or now <= dribbleState.ownUntil
-            or (bstate[b] and bstate[b].dribbleOwnUntil and now <= bstate[b].dribbleOwnUntil)
+            or (bSt and bSt.dribbleOwnUntil and now <= bSt.dribbleOwnUntil)
         )
     then
         if reason ~= "manual" and reason ~= "autospam" and now - dribbleState.holdLogAt > 0.25 then
@@ -1763,7 +1794,7 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     -- Clash/panic used to bypass this guard, which killed rapid rallies (Encrypted Clone).
     -- Exception: right after a confirmed point-blank deflect the gradient has not repainted
     -- yet, so honor the server success we just received for one immediate re-tap.
-    local kissBypass = isFastReason and now <= kissBypassUntil
+    local kissBypass = isFastReason and (now <= kissBypassUntil or ownDribbleReturn)
     local slotReady, slotKnown = parrySlotReady()
     if C.cooldownGuard and reason ~= "autospam" and slotKnown and not slotReady and not kissBypass then
         ST.blocked = (ST.blocked or 0) + 1
@@ -1780,7 +1811,10 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
         lockUntil = 0
     end
 
-    local minTap = kissBypass and 0.006 or (isCloseClash and 0.016 or (isFastReason and 0.028 or 0.04))
+    -- Point-blank kiss/clash cadence ramps with distance: 0.001s (1000 CPS) at contact,
+    -- relaxing to the old floors once the ball/enemy is a few studs away.
+    local closeIv = isCloseClash and math.clamp(interval or 0.016, 0.001, 0.016) or nil
+    local minTap = kissBypass and 0.001 or (isCloseClash and closeIv or (isFastReason and 0.028 or 0.04))
     -- Whenever the UI tells us the slot is genuinely ready, trust it over our own estimate:
     -- server-parried ghosts clear the slot instantly, and our estimate must not delay the next tap.
     local trustSlot = slotKnown and slotReady
@@ -1803,7 +1837,7 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     if not settlePending(now, b, reason) then
         return false
     end
-    local fastCd = isCloseClash and math.clamp(interval or 0.018, 0.016, 0.036) or 0.032
+    local fastCd = isCloseClash and math.clamp(interval or 0.018, 0.001, 0.036) or 0.032
     local confirmWithHook = curveHook ~= nil and reason ~= "autospam" and b ~= nil and r ~= nil and h ~= nil
     pressAttempt = nil
     if confirmWithHook then
@@ -1971,7 +2005,11 @@ local function dribbleTransition(st, now, dribbleOn, isTgt)
         st.dribbleActive = true
         st.dribbleMine = isTgt
         st.dribbleAt = now
+        st.dribbleReturnDone = false
         st.kissRearmUntil = nil
+        -- The previous shot may still be marked handled; our own Dribble return is a new pass.
+        st.handled = false
+        st.receded = false
         return "start"
     end
     st.dribbleActive = false
@@ -1984,7 +2022,7 @@ local function dribbleTransition(st, now, dribbleOn, isTgt)
     local ev
     if st.dribbleMine then
         -- Server reports DribbleActive=nil a tick before our own final shot retargets.
-        st.dribbleOwnUntil = isTgt and (now + 0.20) or nil
+        st.dribbleOwnUntil = isTgt and math.max(now + 0.20, st.dribbleOwnUntil or 0) or nil
         if not isTgt then
             st.away = true
             st.awayAt = now
@@ -2656,13 +2694,6 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                         L(string.format("DRIBBLE end -> target=%s", tostring(tgtName)))
                     end
                 end
-                if
-                    dribbleOn
-                    or now <= dribbleState.ownUntil
-                    or (st.dribbleOwnUntil and isTgt and now <= st.dribbleOwnUntil)
-                then
-                    isTgt = false
-                end
                 local tgtDribbler = false
                 if tgtName ~= lp.Name and type(tgtName) == "string" and tgtName ~= "" then
                     local tp = Players:FindFirstChild(tgtName)
@@ -2684,6 +2715,25 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                 local approach3D = vec3.Magnitude > 0.5 and -(vec3.Unit):Dot(relV3) or 0
                 -- Pick stronger of horizontal & full 3D relative approach (handles jump arcs & aerials)
                 local approachV = math.max(approach2D, approach3D)
+                st.approachV = approachV
+
+                -- Our own Dribble bounces back to us for a second parry while DribbleActive is
+                -- still true; treat that closing return as a real pass, never the outbound bait.
+                local ownDribbleReturn = dribbleOn
+                    and st.dribbleMine == true
+                    and not st.dribbleReturnDone
+                    and approachV > C.minClosing * 0.35
+                    and not (st.dribbleOwnUntil and now <= st.dribbleOwnUntil)
+                if
+                    not ownDribbleReturn
+                    and (
+                        dribbleOn
+                        or now <= dribbleState.ownUntil
+                        or (st.dribbleOwnUntil and isTgt and now <= st.dribbleOwnUntil)
+                    )
+                then
+                    isTgt = false
+                end
 
                 if isTgt then
                     lastTgtBall = b
@@ -3138,11 +3188,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         local tc = closingV > C.minClosing and (clashD - range) / closingV or math.huge
         local maxTc = 0.10 + math.max(0, latency - baseLat)
         local clashIv = (clashD <= 14 or enemyNear <= 12)
-                and math.clamp(
-                    math.min(clashD, enemyNear) / math.max(clashBall.AssemblyLinearVelocity.Magnitude, 90),
-                    0.016,
-                    0.032
-                )
+                and ST.closeClashInterval(clashD, enemyNear, clashBall.AssemblyLinearVelocity.Magnitude, 0.032)
             or 0.036
         if
             (closingV > C.minClosing and tc <= maxTc)
@@ -3156,11 +3202,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
     end
 
     if not fired and kissBall and not blocked then
-        local kissIv = math.clamp(
-            math.min(kissD, enemyNear) / math.max(kissBall.AssemblyLinearVelocity.Magnitude, 90),
-            0.016,
-            0.034
-        )
+        local kissIv = ST.closeClashInterval(kissD, enemyNear, kissBall.AssemblyLinearVelocity.Magnitude, 0.034)
         if tryPress(now, kissBall, r, h, "clash", kissD, kissSt, kissIv, 0) then
             ST.clash = ST.clash + 1
             fired = true
@@ -5040,7 +5082,12 @@ if remotesFolder then
                 nextPressAt = now
                 lockUntil = 0
                 lastDeflectAt = now
-                if lastTgtBall and now <= kissProximityUntil then
+                local lastSt = lastTgtBall and bstate[lastTgtBall]
+                local lastOwnDribble = lastSt ~= nil
+                    and lastSt.dribbleMine == true
+                    and not lastSt.dribbleReturnDone
+                    and lastTgtBall:GetAttribute("DribbleActive") == true
+                if lastTgtBall and now <= kissProximityUntil and not lastOwnDribble then
                     local b = lastTgtBall
                     local r, h = root()
                     local d = r and ballDist(b.Position, r.Position) or math.huge
