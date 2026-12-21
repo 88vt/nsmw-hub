@@ -1,5 +1,5 @@
 -- NSMW · Blade Ball
--- Autoparry sends real F keypresses by default; use at your own risk.
+-- Auto parry: native F keypress on PC, native Block button input on mobile (Auto).
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -57,6 +57,7 @@ local defaults = {
     cooldownJitterPct = 5,
 
     pressMode = "Predictive",
+    parryInput = "Auto",
     triggerTime = 0.10,
     curveDir = "Camera",
 
@@ -104,8 +105,9 @@ local defaults = {
 
 local cfgFile = "nsmw_bladeball.json"
 local json = game:GetService("HttpService")
-local version, build = "v68", "r31"
+local version, build = "v68", "r42"
 local keyNames = { "X", "C", "V", "E", "R", "T", "LeftShift", "LeftControl" }
+local parryInputs = { "Auto", "Mobile (Block Button)" }
 
 local function loadConfigFile()
     if type(readfile) ~= "function" then
@@ -135,6 +137,10 @@ if type(C) ~= "table" then
                     if table.find(keyNames, v) then
                         C[k] = Enum.KeyCode[v]
                     end
+                elseif k == "parryInput" then
+                    if table.find(parryInputs, v) then
+                        C[k] = v
+                    end
                 elseif type(v) == "number" and type(defaults[k]) == "number" then
                     if v >= 0 and v < math.huge and (k ~= "shield" or v >= 0.46)
                         and (k ~= "triggerTime" or v <= 0.20) and (k ~= "maxPressDist" or v <= 420)
@@ -152,6 +158,9 @@ for k, v in pairs(defaults) do
     if C[k] == nil then
         C[k] = v
     end
+end
+if not table.find(parryInputs, C.parryInput) then
+    C.parryInput = "Auto"
 end
 
 local function saveConfigFile()
@@ -199,14 +208,19 @@ local ST = {
     spam = 0,
     clash = 0,
     ability = 0,
+    dribble = 0,
     rejected = 0,
     panic = 0,
     ping = 0,
+    pingSpike = 0,
     lock = 0,
+    tune = 0,
     range = C.parryDistance,
     last = "-",
     alive = false,
     mode = "Predictive",
+    cloneActive = false,
+    cloneOwner = nil,
     byReason = {},
 }
 
@@ -267,6 +281,16 @@ local function L(s)
     ST.last = s
 end
 
+local function notify(kind, title, text, duration)
+    L(string.format("NOTIFY %s: %s", title, text))
+    local win = G.BBAP and G.BBAP.window
+    if win and type(win.notify) == "function" then
+        pcall(function()
+            win:notify({ type = kind, title = title, text = text, duration = duration or 3.5 })
+        end)
+    end
+end
+
 local function clearLog()
     table.clear(LOG)
     ST.last = "-"
@@ -286,9 +310,16 @@ pcall(function()
     VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
 end)
 
-local pressing, pressAt, lockUntil, readyAt, nextPressAt, deflectBypassUntil, lastDeflectAt = false, 0, 0, 0, 0, 0, 0
+local pressing, pressAt, lockUntil, readyAt, nextPressAt, lastDeflectAt = false, 0, 0, 0, 0, 0
+local lastRejectCountAt = 0
 local clashState = { flipAt = 0, flips = 0, activeUntil = 0, strafeSign = 1, strafeAt = 0, lastJumpAt = 0 }
+-- Point-blank (kiss) clash re-arm: after a confirmed deflect with enemy/clone on top of us
+-- the ball can be volleyed straight back inside one RTT, so we must tap again immediately
+-- instead of waiting for the target attribute or a recede/re-approach round trip.
+local kissProximityUntil, kissBypassUntil = 0, 0
+local lastTgtBall = nil
 local pending = nil
+local earlyMissBall = nil
 local recentDeflects = setmetatable({}, { __mode = "k" })
 local hist = {}
 local bstate = {}
@@ -311,26 +342,65 @@ local baseLat = 0.036
 local latency = baseLat
 local pingMs = 0
 local pingJitterSec = 0
+local pingState = { spikeSec = 0, spikeUntil = 0, spikePeak = 0, ewma = 0, empSamples = 0 }
 local empLat = nil
 local pingSamples = {}
+local tuneState = { lo = 0, hi = 0, lateAt = 0, lateCount = 0, at = 0 }
 
 local function recomputeLatency()
-    local base = math.clamp(pingMs * 0.00080, 0.012, 0.42)
-    local combined = base + pingJitterSec
+    local base = math.clamp(pingMs * 0.00080, 0.012, 0.50)
+    local combined = base + pingJitterSec + pingState.spikeSec
     if empLat and C.pingOverride <= 0 then
-        -- Blend empirical close-range deflect RTT gently (30%) to auto-calibrate executor/server overhead
-        local empEst = math.clamp(empLat * 0.65, 0.015, 0.42)
-        combined = math.max(combined, combined * 0.70 + empEst * 0.30)
+        -- Blend empirical deflect RTT gently to auto-calibrate executor/server overhead.
+        local empEst = math.clamp(empLat * 0.65, 0.015, 0.50)
+        local weight = pingState.empSamples >= 6 and 0.45 or 0.30
+        combined = math.max(combined, combined * (1 - weight) + empEst * weight)
     end
-    latency = math.clamp(combined, 0.012, 0.42)
+    latency = math.clamp(combined, 0.012, 0.50)
+end
+
+-- Adaptive timing tuner: feed late-ball counts and learned latency back into the press
+-- window. Small bounded shifts keep the bot aggressive when healthy and safer under lag.
+local function tuneTiming(now, lateCount, nFast, nTgt)
+    if now - tuneState.at < 0.5 then
+        return
+    end
+    tuneState.at = now
+    local n = tonumber(lateCount) or 0
+    local active = (tonumber(nFast) or 0) > 0 or (tonumber(nTgt) or 0) > 0
+    if not active then
+        tuneState.lo *= 0.90
+        tuneState.hi *= 0.90
+        ST.tune = (tuneState.lo + tuneState.hi) * 0.5
+        return
+    end
+    if now - tuneState.lateAt > 1.0 then
+        tuneState.lateAt = now
+        tuneState.lateCount = 0
+    end
+    if n > 0 then
+        tuneState.lateCount += n
+    end
+    local lateRate = math.clamp(tuneState.lateCount / 6, 0, 1)
+    local targetHi = lateRate * 0.06
+    local targetLo = -lateRate * 0.02
+    tuneState.hi += math.clamp(targetHi - tuneState.hi, -0.01, 0.015)
+    tuneState.lo += math.clamp(targetLo - tuneState.lo, -0.008, 0.008)
+    tuneState.hi = math.clamp(tuneState.hi, -0.04, 0.07)
+    tuneState.lo = math.clamp(tuneState.lo, -0.025, 0.02)
+    ST.tune = (tuneState.lo + tuneState.hi) * 0.5
 end
 
 local function refreshPing()
+    local now = os.clock()
+    local ps = pingState
     if C.pingOverride > 0 then
         pingMs = C.pingOverride
-        pingJitterSec = 0
+        pingJitterSec, ps.spikeSec = 0, 0
+        ps.spikePeak, ps.spikeUntil, ps.ewma = 0, 0, 0
         recomputeLatency()
         ST.ping = pingMs
+        ST.pingSpike = 0
         return
     end
     local ok, p = pcall(function()
@@ -349,11 +419,27 @@ local function refreshPing()
         local p75 = s[math.clamp(math.ceil(n * 0.75), 1, n)] or p
         local p90 = s[math.clamp(math.ceil(n * 0.90), 1, n)] or p
         pingMs = p75
-        -- Add half of the (p90 - p50) spread so spiky Wi-Fi gets automatic extra lead
-        pingJitterSec = math.clamp((p90 - p50) * 0.0005, 0, 0.06)
+        ps.ewma = n == 1 and p or (ps.ewma * 0.7 + p * 0.3)
+        -- Add half of the (p90 - p50) spread so spiky Wi-Fi gets automatic extra lead.
+        pingJitterSec = math.clamp((p90 - p50) * 0.0005, 0, 0.08)
+        -- Spike guard: react immediately when the newest sample or EWMA jumps above the
+        -- rolling median instead of waiting for the 10-sample window to catch up.
+        if n >= 3 and (p > p50 * 1.35 + 35 or ps.ewma > p50 * 1.25 + 30) then
+            ps.spikePeak = math.max(ps.spikePeak, p, ps.ewma)
+            ps.spikeUntil = now + 2.5
+        end
+        if now <= ps.spikeUntil and ps.spikePeak > 0 then
+            local extraMs = math.max(0, ps.spikePeak - pingMs)
+            local decay = math.clamp((ps.spikeUntil - now) / 2.5, 0, 1)
+            ps.spikeSec = math.clamp(extraMs * 0.0011 * decay, 0, 0.20)
+        else
+            ps.spikePeak = 0
+            ps.spikeSec = 0
+        end
         recomputeLatency()
     end
     ST.ping = pingMs
+    ST.pingSpike = ps.spikeSec
 end
 
 local function root()
@@ -498,6 +584,12 @@ local function acceptNativePress()
     end
     ST.press = ST.press + 1
     bump(a.reason, "press")
+    local strict = (a.reason == "Predictive" or a.reason == "Reactive")
+    local life = math.clamp(a.d0 / math.max(40, a.v) + 0.30, 0.45, 1.5)
+    if not strict then
+        life = math.max(life, 0.60)
+    end
+    earlyMissBall = nil
     pending = {
         ball = a.b,
         t = now,
@@ -508,16 +600,43 @@ local function acceptNativePress()
         hp = a.hp,
         range = C.parryDistance,
         reason = a.reason,
-        strict = (a.reason == "Predictive" or a.reason == "Reactive"),
-        life = math.clamp(a.d0 / math.max(40, a.v) + 0.30, 0.45, 1.5),
+        strict = strict,
+        life = life,
+        ttr = a.ttr,
+        v0 = a.v,
     }
     if a.st then
         a.st.handled = true
         a.st.handledAt = now
         a.st.handledD = a.d0
+        a.st.receded = false
+        a.st.away = false
+        a.st.kissRearmUntil = nil
     end
     lastPressInfo = string.format("%s d0=%.0f v=%.0f", a.reason, a.d0, a.v)
     L(string.format("PRESS[%s] d=%.0f ttr=%.2f |v|=%.0f from=%s", a.reason, a.d0, a.ttr or 0, a.v, a.from))
+end
+
+local function samplePressRtt(now, b)
+    if not pending then
+        return
+    end
+    local dt = now - pending.t
+    if dt < 0.018 or dt > 0.80 or C.pingOverride > 0 then
+        return
+    end
+    local v0 = math.max(60, pending.v0 or 60)
+    -- Subtract the portion of the round trip spent flying from press point to contact
+    -- so the estimate tracks network/executor overhead instead of press distance.
+    local contact = pending.minD or 0
+    local flight = math.clamp(math.max(0, (pending.d0 or 0) - contact) / v0, 0.0, 0.25)
+    local netRtt = dt - flight
+    if netRtt < 0.012 or netRtt > 0.55 then
+        return
+    end
+    empLat = empLat and (empLat * 0.80 + netRtt * 0.20) or netRtt
+    pingState.empSamples = math.min(40, pingState.empSamples + 1)
+    recomputeLatency()
 end
 
 local function restoreCurveHook()
@@ -618,11 +737,93 @@ if not installCurveHook() then
     end)
 end
 
+function ST.parryInputMode()
+    local mode = C.parryInput
+    if mode == "Auto" then
+        local ok, touch, kb = pcall(function()
+            return UIS.TouchEnabled, UIS.KeyboardEnabled
+        end)
+        return (ok and touch and not kb) and "Mobile (Block Button)" or "Keypress (F)"
+    end
+    return mode
+end
+
+function ST.mobileBlockPress(hold)
+    local btn = ST.blockButton
+    if not (btn and btn.Parent) then
+        btn = nil
+        local ok, cs = pcall(game.GetService, game, "CollectionService")
+        if ok and cs then
+            for _, o in ipairs(cs:GetTagged("BlockButton")) do
+                if o:IsA("GuiButton") and o.Name == "Block" and o:IsDescendantOf(lp) then
+                    btn = o
+                    break
+                end
+            end
+        end
+        if not btn then
+            local pg = lp:FindFirstChildOfClass("PlayerGui")
+            local hb = pg and pg:FindFirstChild("Hotbar")
+            local blk = hb and hb:FindFirstChild("Block")
+            if blk and blk:IsA("GuiButton") then
+                btn = blk
+            end
+        end
+        ST.blockButton = btn
+    end
+    if not btn then
+        return false
+    end
+    if type(firesignal) == "function" then
+        local okDown = pcall(function()
+            firesignal(btn.MouseButton1Down)
+        end)
+        if okDown then
+            task.delay(hold, function()
+                pcall(function()
+                    firesignal(btn.MouseButton1Up)
+                end)
+            end)
+            return true
+        end
+    end
+    local pos, size = btn.AbsolutePosition, btn.AbsoluteSize
+    local x, y = pos.X + size.X * 0.5, pos.Y + size.Y * 0.5
+    local okDown = pcall(function()
+        VIM:SendMouseButtonEvent(x, y, 0, true, 1, game)
+    end)
+    if okDown then
+        task.delay(hold, function()
+            pcall(function()
+                VIM:SendMouseButtonEvent(x, y, 0, false, 1, game)
+            end)
+        end)
+        return true
+    end
+    return false
+end
+
 local function press(fastClash)
     if pressing then
         return false
     end
     pressing = true
+    if ST.parryInputMode() == "Mobile (Block Button)" then
+        local hold = fastClash and 0.012 or math.max(0.015, C.holdMs / 1000)
+        if ST.mobileBlockPress(hold) then
+            task.delay(hold, function()
+                pressing = false
+            end)
+            return true
+        end
+        pressing = false
+        local now = os.clock()
+        if now - (ST.mobileWarnAt or 0) > 2 then
+            ST.mobileWarnAt = now
+            L("MOBILE Block button unavailable")
+        end
+        return false
+    end
     pcall(function()
         VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
     end)
@@ -644,6 +845,181 @@ local function press(fastClash)
             pressing = false
         end)
     end
+    return true
+end
+
+-- Native SwordsController guards its F bind with two local booleans (u175/u173).
+-- They stay true from a press until ParrySuccess comes back, but a point-blank
+-- Encrypted Clone returns the ball faster than that client round-trip. Clear the
+-- two guard flags so the extra F keypress still enters the game's own native path
+-- (Custom UserInputService.InputBegan -> UseBind("Block") -> PRY -> ParryAttempt).
+local guardState = { fn = nil, nextTry = 0 }
+local function findNativeGuard()
+    local now = os.clock()
+    local gs = guardState
+    if gs.fn or now < gs.nextTry then
+        return gs.fn
+    end
+    gs.nextTry = now + 1
+    if type(filtergc) ~= "function" or type(debug) ~= "table" or type(debug.getupvalue) ~= "function"
+        or type(debug.setupvalue) ~= "function" then
+        return nil
+    end
+    local ok, res = pcall(filtergc, "function", { Constants = { "Alpha Mode" } }, false)
+    if not ok or type(res) ~= "table" then
+        return nil
+    end
+    for _, fn in ipairs(res) do
+        local ok4, v4 = pcall(debug.getupvalue, fn, 4)
+        local ok5, v5 = pcall(debug.getupvalue, fn, 5)
+        if ok4 and type(v4) == "string" and ok5 and v5 == lp then
+            local ok2, b2 = pcall(debug.getupvalue, fn, 2)
+            local ok3, b3 = pcall(debug.getupvalue, fn, 3)
+            if ok2 and type(b2) == "boolean" and ok3 and type(b3) == "boolean" then
+                gs.fn = fn
+                return fn
+            end
+        end
+    end
+    return nil
+end
+local function openNativeGuard()
+    local fn = findNativeGuard()
+    if not fn then
+        return false
+    end
+    pcall(debug.setupvalue, fn, 2, false)
+    pcall(debug.setupvalue, fn, 3, false)
+    return true
+end
+
+-- Clone rally burst: while a clone is point-blank, keep native F keypresses flowing
+-- at ~40-45 CPS instead of waiting a full RTT for ParrySuccess before re-pressing.
+local rushState = { nextAt = 0, count = 0, lastCount = 0, warned = false }
+-- Our own Dribble activation is local for a while before the server replicates
+-- DribbleActive onto the ball (it can wait for the ball to come back around).
+-- Suppress auto-parry for that gap so we do not press F on the ball we are dribbling.
+local dribbleState = { ownUntil = 0, pendingUntil = 0, armAt = 0, armFrom = nil, confirmed = false, lastCounts = nil, suspectUntil = 0, holdLogAt = 0 }
+function dribbleState.readCounts()
+    local ok, n = pcall(function()
+        return tonumber(lp.PlayerGui.Hotbar.Ability.ready.counts.Text)
+    end)
+    return ok and n or nil
+end
+
+function dribbleState.arm(now, source)
+    local counts = dribbleState.readCounts()
+    if counts ~= nil and counts <= 0 then
+        return
+    end
+    -- The game's own Dribble handler may have decremented the counter before our hook runs.
+    local prev = dribbleState.lastCounts
+    local already = counts ~= nil and prev ~= nil and counts < prev
+    local baseline = prev
+    if baseline == nil or (counts ~= nil and counts > baseline) then
+        baseline = counts
+    end
+    if counts ~= nil then
+        dribbleState.lastCounts = counts
+    end
+    local window = math.max(1.5, latency * 3 + 0.8)
+    dribbleState.pendingUntil = now + window
+    dribbleState.ownUntil = math.max(dribbleState.ownUntil, dribbleState.pendingUntil)
+    dribbleState.armAt = now
+    dribbleState.armFrom = baseline
+    dribbleState.confirmed = baseline == nil or already
+    kissBypassUntil = 0
+    L(string.format("DRIBBLE own arm (%s) window=%.2f", source, window))
+end
+
+function dribbleState.cancel(reason)
+    if dribbleState.pendingUntil == 0 and dribbleState.ownUntil <= os.clock() then
+        return
+    end
+    dribbleState.pendingUntil = 0
+    dribbleState.ownUntil = 0
+    dribbleState.confirmed = false
+    L("DRIBBLE own cancel (" .. tostring(reason) .. ")")
+end
+
+function dribbleState.tick(now)
+    local ds = dribbleState
+    local counts = ds.readCounts()
+    if counts ~= nil then
+        if ds.lastCounts ~= nil and counts < ds.lastCounts then
+            if ds.pendingUntil > now then
+                ds.confirmed = true
+                if now - ds.armAt > 0.25 then
+                    ds.armFrom = counts
+                    ds.pendingUntil = now + 1.2
+                    ds.ownUntil = math.max(ds.ownUntil, ds.pendingUntil)
+                    L(string.format("DRIBBLE own late confirm cnt=%d", counts))
+                end
+            elseif ds.suspectUntil and now <= ds.suspectUntil then
+                ds.confirmed = true
+                ds.armFrom = counts
+                ds.pendingUntil = now + 1.2
+                ds.ownUntil = math.max(ds.ownUntil, ds.pendingUntil)
+                L(string.format("DRIBBLE own late confirm cnt=%d", counts))
+            end
+        end
+        ds.lastCounts = counts
+    end
+    if ds.pendingUntil == 0 then
+        return
+    end
+    if now > ds.pendingUntil then
+        ds.cancel("timeout")
+        return
+    end
+    if ds.pendingUntil > 0 and not ds.confirmed then
+        local cur = ds.readCounts()
+        if ds.armFrom and cur and cur < ds.armFrom then
+            ds.confirmed = true
+            ds.pendingUntil = now + 1.2
+            ds.ownUntil = math.max(ds.ownUntil, ds.pendingUntil)
+            L(string.format("DRIBBLE own confirmed cnt=%d", cur))
+        elseif now - ds.armAt > 0.20 then
+            ds.suspectUntil = now + 1.2
+            ds.cancel("not activated")
+        end
+    end
+end
+
+local function cloneRushPress(now)
+    local rs = rushState
+    if now < rs.nextAt or now <= lockUntil or now <= dribbleState.ownUntil or pressing or not C.enabled then
+        return false
+    end
+    rs.nextAt = now + 0.022
+    local guardReady = openNativeGuard()
+    if not guardReady then
+        if not rs.warned then
+            rs.warned = true
+            warn("[nsmw/bladeball] cloneRush: native guard not found; clone burst disabled")
+            L("CLONERUSH guard missing")
+        end
+        return false
+    end
+    if ST.parryInputMode() == "Mobile (Block Button)" then
+        if ST.mobileBlockPress(0.012) then
+            rs.count += 1
+            return true
+        end
+        return false
+    end
+    pcall(function()
+        VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
+    end)
+    pcall(function()
+        VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game)
+    end)
+    task.delay(0.012, function()
+        pcall(function()
+            VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
+        end)
+    end)
+    rs.count += 1
     return true
 end
 
@@ -749,7 +1125,22 @@ local function stateOf(b, now)
     return st
 end
 
-local function sample(b, d, now)
+-- A ball held in place (Freeze, Time Hole, etc.) has ~0 velocity and does not move.
+-- Pressing on it is a wasted/whiffing parry (and the autospam/panic repeat locks the
+-- Block slot right before the ability releases the ball at high speed).
+local function updateStall(st, pos, now, speed)
+    local moved = st.stallPos == nil or speed >= 6 or (pos - st.stallPos).Magnitude >= 0.5
+    if moved then
+        st.stallPos = pos
+        st.stillSince = now
+        st.stalled = false
+    elseif not st.stalled and now - (st.stillSince or now) >= 0.08 then
+        st.stalled = true
+    end
+    return st.stalled == true
+end
+
+local function sample(b, d, now, pos)
     local h = hist[b]
     if not h then
         h = {}
@@ -757,7 +1148,7 @@ local function sample(b, d, now)
     end
     local last = h[#h]
     if not last or now - last[1] >= C.sampleDt then
-        h[#h + 1] = { now, d }
+        h[#h + 1] = { now, d, pos }
     end
     while #h > 32 do
         table.remove(h, 1)
@@ -793,10 +1184,150 @@ local function sample(b, d, now)
     end
     local span = now - h[1][1]
     local net = nil
+    local curvature = 1
+    local pathSpeed = nil
     if span >= 0.06 then
         net = (h[1][2] - d) / span
     end
-    return closing, decreasing, net
+    -- Fit recent position history: path length vs straight-line displacement detects
+    -- curving balls without trusting one-frame velocity spikes.
+    if span >= 0.04 and #h >= 3 and h[1][3] and pos then
+        local straight = (pos - h[1][3]).Magnitude / span
+        if straight > 5 then
+            local path = 0
+            for i = 2, #h do
+                local a, b2 = h[i - 1], h[i]
+                if a[3] and b2[3] then
+                    path = path + (b2[3] - a[3]).Magnitude
+                end
+            end
+            pathSpeed = path / span
+            curvature = math.clamp(pathSpeed / straight, 1, 2.5)
+        end
+    end
+    return closing, decreasing, net, curvature, pathSpeed
+end
+
+local function solve3(m, r)
+    for i = 1, 3 do
+        local p = i
+        for j = i + 1, 3 do
+            if math.abs(m[j][i]) > math.abs(m[p][i]) then
+                p = j
+            end
+        end
+        if math.abs(m[p][i]) < 1e-12 then
+            return nil
+        end
+        if p ~= i then
+            m[i], m[p] = m[p], m[i]
+            r[i], r[p] = r[p], r[i]
+        end
+        for j = i + 1, 3 do
+            local f = m[j][i] / m[i][i]
+            for k = i, 3 do
+                m[j][k] -= f * m[i][k]
+            end
+            r[j] -= f * r[i]
+        end
+    end
+    local x = { 0, 0, 0 }
+    for i = 3, 1, -1 do
+        local s = r[i]
+        for k = i + 1, 3 do
+            s -= m[i][k] * x[k]
+        end
+        x[i] = s / m[i][i]
+    end
+    return x[1], x[2], x[3]
+end
+
+-- Fit a quadratic position model p(t) = c0 + c1*t + c2*t^2 (t relative to now) to
+-- recent 3D ball history, then intersect the predicted path with our parry sphere
+-- using 3 Newton steps. Handles bending/curving balls in 2D or 3D.
+local function trajectoryIntercept(b, now, me, range)
+    local h = hist[b]
+    if not h or #h < 4 then
+        return nil
+    end
+    local n, s1, s2, s3, s4 = 0, 0, 0, 0, 0
+    local p0, p1, p2 = { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 }
+    for i = 1, #h do
+        local smp = h[i]
+        local pos = smp[3]
+        if pos then
+            local t = smp[1] - now
+            local t2 = t * t
+            n += 1
+            s1 += t
+            s2 += t2
+            s3 += t2 * t
+            s4 += t2 * t2
+            for axis = 1, 3 do
+                local v = axis == 1 and pos.X or (axis == 2 and pos.Y or pos.Z)
+                p0[axis] += v
+                p1[axis] += t * v
+                p2[axis] += t2 * v
+            end
+        end
+    end
+    if n < 4 then
+        return nil
+    end
+    local m = {
+        { n, s1, s2 },
+        { s1, s2, s3 },
+        { s2, s3, s4 },
+    }
+    local c0, c1, c2 = {}, {}, {}
+    for axis = 1, 3 do
+        local mm = { { m[1][1], m[1][2], m[1][3] }, { m[2][1], m[2][2], m[2][3] }, { m[3][1], m[3][2], m[3][3] } }
+        local rr = { p0[axis], p1[axis], p2[axis] }
+        local a0, a1, a2 = solve3(mm, rr)
+        if a0 == nil then
+            return nil
+        end
+        c0[axis], c1[axis], c2[axis] = a0, a1, a2
+    end
+    local function eval(t)
+        return Vector3.new(
+            c0[1] + c1[1] * t + c2[1] * t * t,
+            c0[2] + c1[2] * t + c2[2] * t * t,
+            c0[3] + c1[3] * t + c2[3] * t * t
+        )
+    end
+    local function activeWindow()
+        local last = h[#h]
+        return last and (now - last[1]) or 99
+    end
+    if activeWindow() > 0.12 then
+        return nil
+    end
+    local tau = 0
+    for _ = 1, 3 do
+        local p = eval(tau)
+        local rel = p - me
+        local dist = rel.Magnitude
+        local v = Vector3.new(
+            c1[1] + 2 * c2[1] * tau,
+            c1[2] + 2 * c2[2] * tau,
+            c1[3] + 2 * c2[3] * tau
+        )
+        local f = dist - range
+        local df = dist > 1e-3 and rel:Dot(v) / dist or -v.Magnitude
+        if math.abs(df) < 1e-3 then
+            break
+        end
+        tau = math.clamp(tau - f / df, 0, 1.2)
+    end
+    if tau < 0 or tau > 1.2 then
+        return nil
+    end
+    local finalDist = (eval(tau) - me).Magnitude
+    if math.abs(finalDist - range) > math.max(2.5, range * 0.45) then
+        return nil
+    end
+    return tau
 end
 
 local cosStraight = 0.996
@@ -844,31 +1375,46 @@ local function onDeflectConfirmed(now, b, tag)
         recentDeflects[b] = now
     end
     hist[b] = nil
+    -- Only re-arm for an instant same-tick re-tap when the ball actually met us point-blank;
+    -- a long-range deflect (even with an enemy nearby) needs the ball to travel back first.
+    local closeContact = (not pending) or pending.minD <= 18
+    local kissRearm = now <= kissProximityUntil and closeContact
     local dst = bstate[b]
     if dst then
         dst.dir = nil
         dst.tgtSince = now
-        dst.handled = false
+        if kissRearm then
+            -- Enemy/clone is point-blank: arm one immediate re-press (bounded by kissRearmUntil)
+            -- so the returning volley is met instead of dying at d=0.
+            dst.handled = false
+            dst.handledAt = now
+            dst.receded = false
+            dst.kissRearmUntil = now + 0.12
+            kissBypassUntil = now + 0.14
+        else
+            -- Keep the ball handled through the post-deflect window: the client still sees the
+            -- old incoming ball for ~RTT until the server retargets it. Clearing handled here
+            -- let panic/clash press again on that stale ball and trigger the 1.3s whiff lock.
+            dst.handled = true
+            dst.handledAt = now
+            dst.handledD = (pending and pending.minD) or dst.handledD
+            dst.receded = false
+        end
     end
     -- Server resets parry cooldown immediately on deflect; zero artificial wait for clashes
     readyAt = now
     nextPressAt = now
     lockUntil = 0
-    deflectBypassUntil = now + 1.5
     lastDeflectAt = now
     if pending then
-        local dt = now - pending.t
-        if pending.d0 <= 16 and dt >= 0.02 and dt <= 0.45 then
-            empLat = empLat and (empLat * 0.8 + dt * 0.2) or dt
-            recomputeLatency()
-        end
+        samplePressRtt(now, b)
         L(
             string.format(
                 "RESULT DEFLECT d0=%.0f min=%.0f dt=%.0fms%s",
                 pending.d0,
                 pending.minD,
                 (pending.tMin - pending.t) * 1000,
-                tag or ""
+                (tag or "") .. (kissRearm and " kiss" or "")
             )
         )
         pending = nil
@@ -893,20 +1439,28 @@ local function resolve(now, r, h)
         if d < pending.minD then
             pending.minD = d
             pending.tMin = now
-        elseif d > pending.minD + 6.0 and now - pending.t > 0.25 then
+        elseif d > pending.minD + 6.0 and now - pending.t > (pending.strict and 0.25 or 0.55) then
             rebound = true
         end
     end
+    -- A strict press that visibly rebounds is almost always a parry whose ParrySuccess
+    -- remote is still in flight (the replicated ball leaves us ~RTT before the remote
+    -- lands). Never end a strict pending early on rebound; wait out the life window.
+    if pending.strict then
+        rebound = false
+    end
     local gone = not (b and b.Parent)
-    if not rebound and not gone and now - pending.t < (pending.life or 1.2) then
+    -- ParrySuccess can arrive a few ms after our local life estimate (high-speed / ping
+    -- spikes). Keep a short grace window for strict presses so a confirmed parry is not
+    -- mislabeled WHIFF right before the remote lands.
+    local life = pending.life or 1.2
+    if pending.strict then
+        life = life + math.max(0.10, latency * 2)
+    end
+    if not rebound and not gone and now - pending.t < life then
         return
     end
-    local range = pending.range
-
     local lost = h and h.Health < pending.hp - 0.5
-    local inRange = pending.minD <= range + C.contactMargin
-
-    local inWindow = inRange and (pending.tMin - pending.t) <= C.shield + 0.05
     if lost or not h then
         ST.abort = ST.abort + 1
         bump(pending.reason, "abort")
@@ -914,23 +1468,30 @@ local function resolve(now, r, h)
         local st = bstate[b]
         if st then
             st.handled = false
+            st.kissRearmUntil = nil
         end
-    elseif inWindow then
-        onDeflectConfirmed(now, b, rebound and " rebound" or (gone and " gone" or ""))
-        return
     elseif not pending.strict then
         bump(pending.reason, "spam")
         L(string.format("RESULT SPAM min=%.0f d0=%.0f", pending.minD, pending.d0))
-    else
-        -- If the real hotbar parry slot is already ready, the server accepted the deflect
-        -- (a real whiff puts Block on cooldown); never false-lock on a lag-rebounded deflect.
-        local slotReady, slotKnown = parrySlotReady()
-        if rebound and slotKnown and slotReady then
-            onDeflectConfirmed(now, b, " slot-ready")
-            return
+        local st = bstate[b]
+        if st then
+            st.handled = false
+            st.kissRearmUntil = nil
         end
+    else
+        -- Never infer a deflect from geometry: a ball leaving our own position after a
+        -- rejected press looks identical. Only the ParrySuccess remote confirms a parry.
         ST.whiff = ST.whiff + 1
+        ST.rejected = (ST.rejected or 0) + 1
         bump(pending.reason, "whiff")
+        -- A strict press that expired without a ParrySuccess was rejected server-side:
+        -- apply the same slot lockout as the game and allow one emergency retry later
+        -- only if the ball is still incoming after the lock.
+        local minD = pending.minD or pending.d0 or 0
+        lockUntil = math.max(lockUntil, pending.t + C.whiffLock)
+        if (pending.range or C.parryDistance) + C.contactMargin + 4 < minD then
+            earlyMissBall = b
+        end
         L(
             string.format(
                 "RESULT WHIFF d0=%.0f min=%.0f dt=%.0fms",
@@ -943,6 +1504,7 @@ local function resolve(now, r, h)
         local st = bstate[b]
         if st then
             st.handled = false
+            st.kissRearmUntil = nil
         end
     end
     pending = nil
@@ -999,6 +1561,18 @@ local presets = {
         skipChance = 0.0,
         cooldownJitterPct = 0,
     },
+    ["High Ping"] = {
+        ttrLo = 0.08,
+        ttrHi = 0.30,
+        maxPressDist = 110,
+        cooldownMs = 450,
+        minReactionMs = 0,
+        jitter = 0.0,
+        skipChance = 0.0,
+        cooldownJitterPct = 0,
+        renderLag = 0.11,
+        latPad = 0.02,
+    },
 }
 
 local function applyPreset(name)
@@ -1017,7 +1591,8 @@ local function applyPreset(name)
     return true
 end
 
--- Singularity cooldown starts when the cape expires or the ball launches.
+-- Singularity consumes the ability slot (abilityReady turns false) while the cape/orbit is active,
+-- so the pause must only end on timeout, character change, or unequip.
 local singularityOwner, singularityUntil
 local function pauseForSingularity()
     if not singularityOwner and lp.Character and equippedAbility() == "Singularity" and abilityReady() then
@@ -1031,7 +1606,7 @@ local function singularityActive(now)
         return false
     end
     if now >= singularityUntil or lp.Character ~= singularityOwner
-        or equippedAbility() ~= "Singularity" or not abilityReady() then
+        or equippedAbility() ~= "Singularity" then
         singularityOwner = nil
         L("AP pause ended: Singularity")
         return false
@@ -1044,15 +1619,22 @@ track(UIS.InputBegan:Connect(function(input, gp)
     if not gp and not UIS:GetFocusedTextBox() and input.UserInputType == Enum.UserInputType.Keyboard
         and input.KeyCode == abilityKey() then
         pauseForSingularity()
+        if equippedAbility() == "Dribble" then
+            dribbleState.arm(os.clock(), "key")
+        end
     end
     if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
         local gui = lp:FindFirstChildOfClass("PlayerGui")
         local bar = gui and gui:FindFirstChild("Hotbar")
         local button = bar and bar:FindFirstChild("Ability")
-        if button and equippedAbility() == "Singularity" then
+        if button then
             for _, hit in ipairs(gui:GetGuiObjectsAtPosition(input.Position.X, input.Position.Y)) do
                 if hit == button or hit:IsDescendantOf(button) then
-                    pauseForSingularity()
+                    if equippedAbility() == "Singularity" then
+                        pauseForSingularity()
+                    elseif equippedAbility() == "Dribble" then
+                        dribbleState.arm(os.clock(), "tap")
+                    end
                     break
                 end
             end
@@ -1067,6 +1649,16 @@ track(UIS.InputEnded:Connect(function(input)
         spamHeld = false
     end
 end))
+if remotesFolder then
+    local abButton = remotesFolder:FindFirstChild("AbilityButtonPress")
+    if abButton and abButton:IsA("BindableEvent") then
+        track(abButton.Event:Connect(function()
+            if equippedAbility() == "Dribble" then
+                dribbleState.arm(os.clock(), "button")
+            end
+        end))
+    end
+end
 
 local function settlePending(now, nextBall, reason)
     if not pending then
@@ -1093,6 +1685,7 @@ local function settlePending(now, nextBall, reason)
         local ost = bstate[pending.ball]
         if ost then
             ost.handled = false
+            ost.kissRearmUntil = nil
         end
     end
     pending = nil
@@ -1101,6 +1694,22 @@ end
 
 local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     if not C.enabled or singularityActive(now) then
+        return false
+    end
+    -- DribbleActive marks the bounce/bait phase, never a real incoming shot.
+    -- Pressing now either whiffs (bait) or wastes our own dribble bounce.
+    if
+        b
+        and (
+            b:GetAttribute("DribbleActive") == true
+            or now <= dribbleState.ownUntil
+            or (bstate[b] and bstate[b].dribbleOwnUntil and now <= bstate[b].dribbleOwnUntil)
+        )
+    then
+        if reason ~= "manual" and reason ~= "autospam" and now - dribbleState.holdLogAt > 0.25 then
+            dribbleState.holdLogAt = now
+            L(string.format("DRIBBLE hold press[%s] d=%.0f own=%.2f", reason, d0 or 0, dribbleState.ownUntil - now))
+        end
         return false
     end
 
@@ -1130,32 +1739,46 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
         return true
     end
 
+    -- The hotbar Block gradient is the server's own cooldown state: a rejected press locks
+    -- the slot for ~1.3s, and pressing again during that window can only extend the lock.
+    -- Clash/panic used to bypass this guard, which killed rapid rallies (Encrypted Clone).
+    -- Exception: right after a confirmed point-blank deflect the gradient has not repainted
+    -- yet, so honor the server success we just received for one immediate re-tap.
+    local kissBypass = isFastReason and now <= kissBypassUntil
     local slotReady, slotKnown = parrySlotReady()
-    if
-        C.cooldownGuard
-        and now > deflectBypassUntil
-        and not isCloseClash
-        and (reason == "Predictive" or reason == "Reactive" or reason == "clash" or reason == "autospam")
-    then
-        if slotKnown and not slotReady then
-            ST.blocked = (ST.blocked or 0) + 1
-            bump(reason, "blocked")
-            return false
+    if C.cooldownGuard and reason ~= "autospam" and slotKnown and not slotReady and not kissBypass then
+        ST.blocked = (ST.blocked or 0) + 1
+        bump(reason, "blocked")
+        if now - lastRejectCountAt >= 0.2 then
+            lastRejectCountAt = now
+            ST.rejected = (ST.rejected or 0) + 1
+            bump(reason, "rejected")
         end
+        return false
+    end
+    if slotKnown and slotReady and lockUntil > 0 and now > lockUntil then
+        -- UI proves the server slot is ready again; never let a stale local lock block it.
+        lockUntil = 0
     end
 
-    if reason ~= "panic" then
-        local minTap = isCloseClash and 0.016 or (isFastReason and 0.028 or 0.04)
-        local localBlocked = (now <= lockUntil)
-            or (not (slotKnown and slotReady) and not isCloseClash and (now <= readyAt or now <= nextPressAt))
-        if isCloseClash then
-            localBlocked = (now <= readyAt) or (now <= nextPressAt)
-        end
-        if pressing or localBlocked or (now - pressAt < minTap) then
-            return false
-        end
+    local minTap = kissBypass and 0.006 or (isCloseClash and 0.016 or (isFastReason and 0.028 or 0.04))
+    -- Whenever the UI tells us the slot is genuinely ready, trust it over our own estimate:
+    -- server-parried ghosts clear the slot instantly, and our estimate must not delay the next tap.
+    local trustSlot = slotKnown and slotReady
+    local localBlocked = (now <= lockUntil)
+        or (not trustSlot and not isCloseClash and (now <= readyAt or now <= nextPressAt))
+    if isCloseClash and not trustSlot then
+        localBlocked = (now <= readyAt) or (now <= nextPressAt)
     end
-    if pressing then
+    if kissBypass then
+        localBlocked = false
+    end
+    if pressing or localBlocked or (now - pressAt < minTap) then
+        if localBlocked and now - lastRejectCountAt >= 0.2 then
+            lastRejectCountAt = now
+            ST.rejected = (ST.rejected or 0) + 1
+            bump(reason, "rejected")
+        end
         return false
     end
     if not settlePending(now, b, reason) then
@@ -1183,6 +1806,7 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
         pressAttempt = nil
         return false
     end
+    earlyMissBall = nil
     pressAt = now
     readyAt = now + (isFastReason and fastCd or (isSpamReason and spamSec or C.shield))
     local cd = isFastReason and fastCd
@@ -1206,6 +1830,11 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     ST.press = ST.press + 1
     bump(reason, "press")
     if b and r and h then
+        local strict = (reason == "Predictive" or reason == "Reactive")
+        local life = math.clamp(d0 / math.max(40, b.AssemblyLinearVelocity.Magnitude) + 0.30, 0.45, 1.5)
+        if not strict then
+            life = math.max(life, 0.60)
+        end
         pending = {
             ball = b,
             t = now,
@@ -1216,14 +1845,18 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
             hp = h.Health,
             range = C.parryDistance,
             reason = reason,
-            strict = (reason == "Predictive" or reason == "Reactive"),
-
-            life = math.clamp(d0 / math.max(40, b.AssemblyLinearVelocity.Magnitude) + 0.30, 0.45, 1.5),
+            strict = strict,
+            life = life,
+            ttr = ttr,
+            v0 = b.AssemblyLinearVelocity.Magnitude,
         }
         if st then
             st.handled = true
             st.handledAt = now
             st.handledD = d0
+            st.receded = false
+            st.away = false
+            st.kissRearmUntil = nil
         end
         lastPressInfo = string.format("%s d0=%.0f v=%.0f", reason, d0, b.AssemblyLinearVelocity.Magnitude)
         L(
@@ -1242,9 +1875,119 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     return true
 end
 
+-- A handled ball only becomes pressable again once it demonstrably starts a new pass:
+-- either it retargeted away and is now closing back in on us, or (clone/enemy bounce where
+-- the target attribute never leaves us) it receded and turned around again.
+local function tryRearmOnReturn(b, st, now, approachV)
+    if not st or not st.away or not st.handled then
+        return
+    end
+    -- A fresh press is still inside the server parry window; never discard its pending here.
+    if pending and pending.ball == b and (now - pending.t) < 0.5 then
+        return
+    end
+    if approachV > C.minClosing * 0.35 and (now - (st.awayAt or 0)) >= 0.012 then
+        st.away = false
+        st.handled = false
+        st.kissRearmUntil = nil
+        st.receded = false
+        pending = nil
+        readyAt = now
+        nextPressAt = now
+        lockUntil = 0
+        lastDeflectAt = now
+    end
+end
+
+-- Finds nearby non-player character models (Encrypted Clone / decoy rigs) around a position.
+local function scanNearbyBodies(center, myChar, maxDist)
+    local bestD, bestPos = math.huge, nil
+    local function check(m)
+        if not m or m == myChar or not m:IsA("Model") then
+            return
+        end
+        if Players:GetPlayerFromCharacter(m) then
+            return
+        end
+        local root = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChild("Head")
+        if not root or not root:IsA("BasePart") then
+            return
+        end
+        local p = root.Position
+        local d = (p - center).Magnitude
+        if d <= maxDist and d < bestD then
+            bestD, bestPos = d, p
+        end
+    end
+    local function scan(container, depth)
+        if not container or depth < 0 then
+            return
+        end
+        for _, c in ipairs(container:GetChildren()) do
+            if c:IsA("Model") then
+                check(c)
+            elseif c:IsA("Folder") and depth > 0 then
+                scan(c, depth - 1)
+            end
+        end
+    end
+    local alive = workspace:FindFirstChild("Alive")
+    if alive then
+        scan(alive, 0)
+    end
+    scan(workspace, 1)
+    return bestD, bestPos
+end
+
 local lastAbilityAt = 0
 
 local hookedBalls = {}
+-- Pure DribbleActive edge transition for the ball scan (covered by tests/bladeball-parry.ps1).
+-- Returns "start" | "endMine" | "endPass" | "endAway" when the attribute edge fires.
+local function dribbleTransition(st, now, dribbleOn, isTgt)
+    if dribbleOn == (st.dribbleActive == true) then
+        return nil
+    end
+    if dribbleOn then
+        st.dribbleActive = true
+        st.dribbleMine = isTgt
+        st.dribbleAt = now
+        st.kissRearmUntil = nil
+        return "start"
+    end
+    st.dribbleActive = false
+    st.dribbleEndAt = now
+    st.dir = nil
+    st.dirSince = now
+    st.prevInst = nil
+    st.accel = 0
+    st.kissRearmUntil = nil
+    local ev
+    if st.dribbleMine then
+        -- Server reports DribbleActive=nil a tick before our own final shot retargets.
+        st.dribbleOwnUntil = isTgt and (now + 0.20) or nil
+        if not isTgt then
+            st.away = true
+            st.awayAt = now
+        end
+        ev = "endMine"
+    elseif isTgt then
+        st.tgtSince = now
+        st.wasTgt = true
+        st.receded = false
+        st.away = false
+        st.freshUntil = now + 0.24
+        st.dribblePassUntil = now + 0.60
+        ev = "endPass"
+    else
+        st.away = true
+        st.awayAt = now
+        ev = "endAway"
+    end
+    st.dribbleMine = false
+    return ev
+end
+
 local function hookBallTarget(b)
     if hookedBalls[b] or not b:IsA("BasePart") then
         return
@@ -1259,17 +2002,42 @@ local function hookBallTarget(b)
         local now = os.clock()
         local isTgt = b:GetAttribute("target") == lp.Name
         local st = stateOf(b, now)
+        if b:GetAttribute("DribbleActive") == true then
+            if not isTgt then
+                st.wasTgt = false
+                st.dribbleOwnUntil = nil
+                if not st.away then
+                    st.away = true
+                    st.awayAt = now
+                end
+                return
+            end
+            -- Target flipped to us mid-bounce: let the scan treat it as the final pass once
+            -- the flag clears instead of mistaking it for our own Dribble bounce.
+            if not st.dribbleMine then
+                return
+            end
+            -- Our own Dribble bounce: never treat the self-target as an incoming pass.
+            st.dribbleMine = true
+            st.wasTgt = false
+            st.dribbleOwnUntil = nil
+            if not st.away then
+                st.away = true
+                st.awayAt = now
+            end
+            return
+        end
+        if st.dribbleOwnUntil and isTgt and now <= st.dribbleOwnUntil then
+            st.wasTgt = false
+            return
+        end
+        if st.kissRearmUntil and not st.handled and now > st.kissRearmUntil then
+            st.handled = true
+            st.handledAt = now
+            st.kissRearmUntil = nil
+        end
         if not isTgt then
             if st.wasTgt then
-                if pending and pending.ball == b and now - pending.t <= C.shield + 0.15 then
-                    onDeflectConfirmed(now, b, " sig-retarget")
-                else
-                    readyAt = now
-                    nextPressAt = now
-                    lockUntil = 0
-                    deflectBypassUntil = now + 1.5
-                    lastDeflectAt = now
-                end
                 clashState.flips = (now - clashState.flipAt <= 0.65) and (clashState.flips + 1) or 1
                 clashState.flipAt = now
                 if clashState.flips >= 2 then
@@ -1277,12 +2045,34 @@ local function hookBallTarget(b)
                 end
             end
             st.wasTgt = false
-            st.handled = false
+            st.dribbleOwnUntil = nil
+            if not st.away then
+                st.away = true
+                st.awayAt = now
+            end
             return
         end
         -- Ball just targeted us! React at 0.0ms if already inside lethal range
         st.wasTgt = true
         st.tgtSince = now
+        st.dribbleOwnUntil = nil
+        if st.dribbleEndAt and now - st.dribbleEndAt <= 0.6 then
+            st.dribblePassUntil = now + 0.6
+        end
+        -- A target change to us is always a fresh pass. After a confirmed parry we keep
+        -- `handled` set to ignore the stale incoming ghost; clear it here so rapid point-blank
+        -- rallies (Encrypted Clone passes back and forth at 0 stud) can be parried again.
+        local freshPass = false
+        if not (pending and pending.ball == b) then
+            if st.handled then
+                st.handled = false
+                st.receded = false
+                st.away = false
+            end
+            st.kissRearmUntil = nil
+            freshPass = true
+            st.freshUntil = now + 0.16
+        end
         clashState.flips = (now - clashState.flipAt <= 0.65) and (clashState.flips + 1) or 1
         clashState.flipAt = now
         if clashState.flips >= 2 or (now - lastDeflectAt <= 0.65) then
@@ -1304,21 +2094,43 @@ local function hookBallTarget(b)
         local ballRad = math.min(b.Size.X, b.Size.Z) * 0.5
         local d = math.min(math.max(0, ballDist(pos, me) - ballRad), math.max(0, ballDist(pos, myPred) - ballRad))
         local v = b.AssemblyLinearVelocity
-        if v.Magnitude < 6 and d > 3.5 then
+        local stalled = updateStall(st, pos, now, v.Magnitude)
+        if stalled or (v.Magnitude < 6 and d > 3.5) then
             return
         end
         local relV3 = v - myVel
         local vec3 = pos - me
         local approachV = vec3.Magnitude > 0.5 and -(vec3.Unit):Dot(relV3) or 0
+        tryRearmOnReturn(b, st, now, approachV)
         local extraLat = math.max(0, latency - baseLat)
         local panicRange = range + C.contactMargin + extraLat * math.min(math.max(0, approachV), 320)
-        if not st.handled and (approachV > 0 or d <= range * 0.95) and d <= panicRange then
+        -- Point-blank kiss clash / clone pass: the replicated velocity can still point away
+        -- (the ball just launched off our own parry or the clone) when the server already
+        -- handed the ball to us. Press immediately instead of waiting for approachV > 0.
+        local cloneD, clonePos = scanNearbyBodies(me, lp.Character, 20)
+        local nearClone = clonePos ~= nil and cloneD <= 12 and (pos - clonePos).Magnitude <= 18
+        local freshClose = freshPass and (nearClone or d <= range + C.contactMargin + 4)
+        local immediate = false
+        if freshClose and not st.handled and not (pending and pending.ball == b) then
+            if tryPress(now, b, r, h, "clash", d, st, 0.018, 0) then
+                ST.clash = ST.clash + 1
+                immediate = true
+            end
+        end
+        if immediate then
+            return
+        end
+        if
+            not st.handled
+            and (approachV > 0 or (d <= range * 0.95 and approachV > -C.minClosing * 0.5) or freshClose)
+            and d <= panicRange
+        then
             if tryPress(now, b, r, h, "panic", d, st, 0.018, 0) then
                 ST.panic = ST.panic + 1
             end
         elseif not st.handled and C.clashSpam and d <= (C.clashDist + extraLat * 100) then
             local tc = approachV > C.minClosing and (d - range) / approachV or math.huge
-            if (approachV > C.minClosing and tc <= 0.22 + extraLat) or d <= range + 5 then
+            if (approachV > C.minClosing and tc <= 0.09 + extraLat) or (d <= range + C.contactMargin and approachV > -C.minClosing * 0.5) or freshClose then
                 if tryPress(now, b, r, h, "clash", d, st, 0.018, tc) then
                     ST.clash = ST.clash + 1
                 end
@@ -1353,8 +2165,291 @@ track(workspace.ChildAdded:Connect(function(c)
     end
 end))
 
+-- Encrypted Clone notifications: alert when a player equips it or anyone (self, other
+-- players, bots/clones) activates a clone, then report whether auto-parry responded
+-- while that clone was alive.
+local cloneWatch = {
+    clones = {},
+    playerEquip = {},
+    enemyEquip = {},
+    seeded = false,
+    clonesSeeded = false,
+    lastEquipScan = -math.huge,
+}
+
+local function statsSnapshot()
+    return {
+        deflect = ST.deflect,
+        press = ST.press,
+        whiff = ST.whiff,
+        death = ST.death,
+    }
+end
+
+local function cloneOwnerLabel(owner)
+    if owner == lp.Name then
+        return "You", true, "self"
+    end
+    local plr = type(owner) == "string" and owner ~= "" and Players:FindFirstChild(owner) or nil
+    if plr then
+        return "Player " .. plr.Name, false, "player"
+    end
+    if type(owner) == "string" and owner ~= "" then
+        if owner:match("^BOT") then
+            return "Enemy BOT", false, "enemy"
+        end
+        return "Enemy " .. owner, false, "enemy"
+    end
+    return "Someone", false, "enemy"
+end
+
+local function cloneParryStatus(info)
+    if not C.enabled then
+        return "warning", "Auto-parry OFF"
+    end
+    local def = ST.deflect - info.stats.deflect
+    local press = ST.press - info.stats.press
+    local whiff = ST.whiff - info.stats.whiff
+    local death = ST.death - info.stats.death
+    if def > 0 and whiff == 0 and death == 0 then
+        return "success", string.format("Auto-parry worked: %d deflect, 0 whiff", def)
+    elseif def > 0 or whiff > 0 or death > 0 then
+        return "warning", string.format("Auto-parry: %d deflect, %d whiff, %d death", def, whiff, death)
+    elseif press > 0 then
+        return "warning", string.format("Auto-parry: %d press, 0 deflect", press)
+    end
+    return "info", "Auto-parry ready (no rally during clone)"
+end
+
+local function activateClone(model, now)
+    local owner = model:GetAttribute("EncryptedCloneOwner")
+    local who, mine, kind = cloneOwnerLabel(owner)
+    local info = {
+        model = model,
+        owner = owner,
+        who = who,
+        mine = mine,
+        kind = kind,
+        startedAt = now,
+        stats = statsSnapshot(),
+    }
+    cloneWatch.clones[model] = info
+    ST.cloneActive = true
+    ST.cloneOwner = owner
+    local state = C.enabled and ("auto-parry ON (" .. tostring(C.pressMode) .. ")") or "auto-parry OFF"
+    L(string.format("CLONE start owner=%s kind=%s mine=%s", tostring(owner), kind, tostring(mine)))
+    notify(kind == "self" and "info" or "warning", "Encrypted Clone", who .. " activated Encrypted Clone - " .. state, 3.5)
+end
+
+local function endClone(model, info, now)
+    cloneWatch.clones[model] = nil
+    local kind, statusText = cloneParryStatus(info)
+    local def = ST.deflect - info.stats.deflect
+    local press = ST.press - info.stats.press
+    local whiff = ST.whiff - info.stats.whiff
+    local death = ST.death - info.stats.death
+    L(
+        string.format(
+            "CLONE end owner=%s kind=%s dur=%.1fs def=%d press=%d whiff=%d death=%d -> %s",
+            tostring(info.owner),
+            info.kind,
+            math.max(0, now - info.startedAt),
+            def,
+            press,
+            whiff,
+            death,
+            statusText
+        )
+    )
+    notify(kind, "Encrypted Clone ended", info.who .. " - " .. statusText, 4.5)
+    local activeOwner = nil
+    for _, c in pairs(cloneWatch.clones) do
+        if c.mine then
+            activeOwner = c.owner
+            break
+        end
+        activeOwner = activeOwner or c.owner
+    end
+    ST.cloneActive = activeOwner ~= nil
+    ST.cloneOwner = activeOwner
+end
+
+local function scanClones(now)
+    local alive = workspace:FindFirstChild("Alive")
+    local present = {}
+    local first = not cloneWatch.clonesSeeded
+    if alive then
+        for _, m in ipairs(alive:GetChildren()) do
+            if m:GetAttribute("IsEncryptedClone") == true then
+                present[m] = true
+                local info = cloneWatch.clones[m]
+                if not info then
+                    if first then
+                        local owner = m:GetAttribute("EncryptedCloneOwner")
+                        local who, mine, kind = cloneOwnerLabel(owner)
+                        cloneWatch.clones[m] = {
+                            model = m,
+                            owner = owner,
+                            who = who,
+                            mine = mine,
+                            kind = kind,
+                            startedAt = now,
+                            stats = statsSnapshot(),
+                        }
+                        ST.cloneActive = true
+                        ST.cloneOwner = owner
+                    else
+                        activateClone(m, now)
+                    end
+                elseif info.owner == nil then
+                    local owner = m:GetAttribute("EncryptedCloneOwner")
+                    if type(owner) == "string" and owner ~= "" then
+                        local who, mine, kind = cloneOwnerLabel(owner)
+                        info.owner, info.who, info.mine, info.kind = owner, who, mine, kind
+                    end
+                end
+            end
+        end
+    end
+    cloneWatch.clonesSeeded = true
+    for m, info in pairs(cloneWatch.clones) do
+        if not present[m] then
+            endClone(m, info, now)
+        end
+    end
+end
+
+local function scanCloneEquip(now)
+    if now - cloneWatch.lastEquipScan < 0.25 then
+        return
+    end
+    cloneWatch.lastEquipScan = now
+    local first = not cloneWatch.seeded
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local ab = plr:GetAttribute("CurrentlyEquippedAbility")
+        ab = type(ab) == "string" and ab or ""
+        local prev = cloneWatch.playerEquip[plr]
+        cloneWatch.playerEquip[plr] = ab
+        if not first and (ab == "Encrypted Clone" or ab == "Singularity") and prev ~= ab then
+            local mine = plr == lp
+            L(string.format("%s equip player=%s mine=%s", ab == "Singularity" and "SINGULARITY" or "CLONE", plr.Name, tostring(mine)))
+            notify(
+                mine and "info" or "warning",
+                ab,
+                (mine and "You" or ("Player " .. plr.Name)) .. " equipped " .. ab,
+                3.0
+            )
+        end
+    end
+    for plr in pairs(cloneWatch.playerEquip) do
+        if not plr.Parent then
+            cloneWatch.playerEquip[plr] = nil
+        end
+    end
+    local alive = workspace:FindFirstChild("Alive")
+    if alive then
+        local seen = {}
+        for _, m in ipairs(alive:GetChildren()) do
+            if m:IsA("Model") and m ~= lp.Character and m:GetAttribute("IsEncryptedClone") ~= true then
+                local ab = m:GetAttribute("EquippedAbility")
+                ab = type(ab) == "string" and ab or ""
+                local prev = cloneWatch.enemyEquip[m]
+                cloneWatch.enemyEquip[m] = ab
+                seen[m] = true
+                if not first and (ab == "Encrypted Clone" or ab == "Singularity") and prev ~= ab then
+                    local who = m.Name:match("^BOT") and "BOT" or m.Name
+                    L(string.format("%s equip enemy=%s", ab == "Singularity" and "SINGULARITY" or "CLONE", m.Name))
+                    notify("warning", ab, "Enemy " .. who .. " equipped " .. ab, 3.0)
+                end
+            end
+        end
+        for m in pairs(cloneWatch.enemyEquip) do
+            if not seen[m] then
+                cloneWatch.enemyEquip[m] = nil
+            end
+        end
+    end
+    cloneWatch.seeded = true
+end
+
+local singularityWatch = {
+    active = {},
+    seeded = false,
+    lastScan = -math.huge,
+}
+
+local function singularitySignal(m)
+    return m:FindFirstChild("SingularityCape", true) ~= nil
+        or m:FindFirstChild("SingularityHumanoidRootPart", true) ~= nil
+        or m:GetAttribute("IS_EVENT_SINGULARITY") == true
+        or m:GetAttribute("SingularityInOrbit") == true
+end
+
+local function scanSingularity(now)
+    if now - singularityWatch.lastScan < 0.1 then
+        return
+    end
+    singularityWatch.lastScan = now
+    local first = not singularityWatch.seeded
+    local closest = {}
+    for _, folderName in ipairs({ "Balls", "TrainingBalls" }) do
+        local balls = workspace:FindFirstChild(folderName)
+        if balls then
+            for _, b in ipairs(balls:GetChildren()) do
+                if b:IsA("BasePart") and b:GetAttribute("realBall") == true then
+                    local owner = b:GetAttribute("ClosestSingularity")
+                    if type(owner) == "string" and owner ~= "" then
+                        closest[owner] = true
+                    end
+                end
+            end
+        end
+    end
+    local present = {}
+    local function check(m)
+        if not m or not m:IsA("Model") or present[m] then
+            return
+        end
+        if not (singularitySignal(m) or closest[m.Name]) then
+            return
+        end
+        present[m] = true
+        if singularityWatch.active[m] then
+            return
+        end
+        local who, mine, kind = cloneOwnerLabel(m.Name)
+        singularityWatch.active[m] = { model = m, who = who, mine = mine, kind = kind, startedAt = now }
+        if first then
+            return
+        end
+        L(string.format("SINGULARITY start who=%s kind=%s mine=%s", m.Name, kind, tostring(mine)))
+        notify(mine and "info" or "warning", "Singularity", who .. " activated Singularity", 3.0)
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        check(plr.Character)
+    end
+    local alive = workspace:FindFirstChild("Alive")
+    if alive then
+        for _, m in ipairs(alive:GetChildren()) do
+            check(m)
+        end
+    end
+    for m, info in pairs(singularityWatch.active) do
+        if not present[m] or not m.Parent then
+            singularityWatch.active[m] = nil
+            if not first then
+                local dur = now - info.startedAt
+                L(string.format("SINGULARITY end who=%s dur=%.1fs", info.who, dur))
+                notify(info.mine and "info" or "warning", "Singularity ended", string.format("%s - %.1fs", info.who, dur), 3.0)
+            end
+        end
+    end
+    singularityWatch.seeded = true
+end
+
 G.BBAP_CONN = RunService.RenderStepped:Connect(function()
     local now = os.clock()
+    dribbleState.tick(now)
     if now - lastPing > 0.5 then
         lastPing = now
         refreshPing()
@@ -1365,13 +2460,22 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         end)
         pressing = false
     end
+    scanCloneEquip(now)
+    scanClones(now)
+    scanSingularity(now)
 
     local r, h, balls, training = root()
+    if not r then
+        dribbleState.cancel("no character")
+    end
     if ST.training ~= training then
         ST.training = training
         pending, pressAttempt = nil, nil
-        lockUntil, readyAt, nextPressAt, deflectBypassUntil, lastDeflectAt = 0, 0, 0, 0, 0
+        lockUntil, readyAt, nextPressAt, lastDeflectAt = 0, 0, 0, 0
+        kissProximityUntil, kissBypassUntil = 0, 0
+        lastTgtBall = nil
         clashState.flipAt, clashState.flips, clashState.activeUntil = 0, 0, 0
+        dribbleState.cancel("training switch")
         table.clear(hist)
         table.clear(bstate)
     end
@@ -1413,18 +2517,22 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
     local cand, candT, candSt = nil, math.huge, nil
     local nFast, nTgt, nLate, nBlocked = 0, 0, 0, 0
     local clashBall, clashSt, clashD = nil, nil, math.huge
+    local kissBall, kissSt, kissD = nil, nil, math.huge
     local spamBall, spamSt, spamD = nil, nil, math.huge
     local panicBall, panicSt, panicD = nil, nil, math.huge
     local abilityBall, abilityD = nil, math.huge
     local followBall, followD = nil, math.huge
+    local cloneRushWanted = false
     local enemyNear, enemyNearPos = math.huge, nil
+    local equippedNow = equippedAbility() or ""
+    local cloneNearD, cloneNearPos = math.huge, nil
 
     if balls and r then
         local me = r.Position
         local aliveFolder = workspace:FindFirstChild("Alive")
         if aliveFolder then
             for _, other in ipairs(aliveFolder:GetChildren()) do
-                if other ~= lp.Character then
+                if other ~= lp.Character and other:GetAttribute("IsEncryptedClone") ~= true then
                     local oRoot = other:FindFirstChild("HumanoidRootPart")
                     if oRoot then
                         local dyE = math.abs(oRoot.Position.Y - me.Y)
@@ -1438,6 +2546,13 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                     end
                 end
             end
+        end
+        -- Scan for clones when we own one or an enemy is close enough to hide one beside us.
+        if equippedNow == "Encrypted Clone" or enemyNear <= 16 or ST.cloneActive then
+            cloneNearD, cloneNearPos = scanNearbyBodies(me, lp.Character, 20)
+        end
+        if enemyNear <= 12 or cloneNearD <= 12 then
+            kissProximityUntil = now + 0.25
         end
         local myVel = r.AssemblyLinearVelocity
         local myPred = me + myVel * math.min(latency, 0.12)
@@ -1455,50 +2570,59 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                 local tgtName = b:GetAttribute("target")
                 local isTgt = tgtName == lp.Name
                 local st = stateOf(b, now)
-
-                if isTgt then
-                    if not st.wasTgt then
-                        st.wasTgt = true
-                        st.tgtSince = now
-
-                        hist[b] = nil
-
-                        st.dir = nil
-                        st.dirSince = now
+                local fromMe = b:GetAttribute("from") == lp.Name
+                local dribbleOn = b:GetAttribute("DribbleActive") == true
+                local dribbleEv = dribbleTransition(st, now, dribbleOn, isTgt)
+                if dribbleEv == "start" then
+                    ST.dribble = ST.dribble + 1
+                    if st.dribbleMine then
+                        dribbleState.pendingUntil = 0
+                        dribbleState.confirmed = false
+                        dribbleState.ownUntil = now + 0.15
                     end
-                else
-                    if st.wasTgt and pending and pending.ball == b and now - pending.t <= C.shield + 0.15 then
-                        onDeflectConfirmed(now, b, " retarget")
+                    recentDeflects[b] = nil
+                    if pending and pending.ball == b then
+                        pending = nil
+                        if pressAttempt and pressAttempt.b == b then
+                            pressAttempt = nil
+                        end
                     end
-                    st.wasTgt = false
-                    st.handled = false
+                    L(string.format("DRIBBLE start tgt=%s from=%s mine=%s", tostring(tgtName), tostring(b:GetAttribute("from")), tostring(isTgt)))
+                elseif dribbleEv then
+                    hist[b] = nil
+                    recentDeflects[b] = nil
+                    if dribbleEv == "endMine" then
+                        dribbleState.pendingUntil = 0
+                        dribbleState.confirmed = false
+                        if isTgt then
+                            dribbleState.ownUntil = math.max(dribbleState.ownUntil, now + 0.20)
+                        end
+                        L(string.format("DRIBBLE end mine tgt=%s", tostring(tgtName)))
+                    elseif dribbleEv == "endPass" then
+                        if not (pending and pending.ball == b) then
+                            st.handled = false
+                        end
+                        L("DRIBBLE end -> fresh pass")
+                    else
+                        L(string.format("DRIBBLE end -> target=%s", tostring(tgtName)))
+                    end
                 end
-
-                if st.handled and (not isTgt or (st.handledD and d > st.handledD + C.rearmDist)) then
-                    st.handled = false
-                end
-
                 if
-                    st.handled
-                    and st.handledAt
-                    and now - st.handledAt > C.shield
-                    and not (pending and pending.ball == b)
+                    dribbleOn
+                    or now <= dribbleState.ownUntil
+                    or (st.dribbleOwnUntil and isTgt and now <= st.dribbleOwnUntil)
                 then
-                    st.handled = false
+                    isTgt = false
                 end
-                -- Emergency retry ONLY after >2 RTT if our parry packet was genuinely dropped and ball is still at lethal range
-                if
-                    isTgt
-                    and st.handled
-                    and st.handledAt
-                    and (now - st.handledAt >= math.max(0.28, latency * 2.2 + 0.12))
-                    and d <= range + C.contactMargin
-                then
-                    st.handled = false
-                end
-
-                if d < 60 then
-                    lastNear[#lastNear + 1] = { d, isTgt, v.Magnitude }
+                local tgtDribbler = false
+                if tgtName ~= lp.Name and type(tgtName) == "string" and tgtName ~= "" then
+                    local tp = Players:FindFirstChild(tgtName)
+                    if tp then
+                        tgtDribbler = tp:GetAttribute("CurrentlyEquippedAbility") == "Dribble"
+                    else
+                        local tm = aliveFolder and aliveFolder:FindFirstChild(tgtName)
+                        tgtDribbler = tm ~= nil and tm:GetAttribute("EquippedAbility") == "Dribble"
+                    end
                 end
 
                 local pv = Vector3.new(myVel.X, 0, myVel.Z)
@@ -1512,32 +2636,196 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                 -- Pick stronger of horizontal & full 3D relative approach (handles jump arcs & aerials)
                 local approachV = math.max(approach2D, approach3D)
 
-                -- Guard against Frozen/Infinity/Time Hole stationary balls outside point-blank
-                local ballMoving = v.Magnitude >= 6 or d <= 3.5
+                if isTgt then
+                    lastTgtBall = b
+                    if not st.wasTgt then
+                        st.wasTgt = true
+                        st.tgtSince = now
+                        hist[b] = nil
+                        st.dir = nil
+                        st.dirSince = now
+                    end
+                    if not st.handled then
+                        st.away = false
+                    end
+                else
+                    st.wasTgt = false
+                    if not st.away then
+                        st.away = true
+                        st.awayAt = now
+                    end
+                end
+
+                if isTgt then
+                    tryRearmOnReturn(b, st, now, approachV)
+                end
+
+                -- The post-deflect kiss re-press is only valid for one short window; if nothing
+                -- pressed (slot busy / ball gone), relock the ball so it cannot be whiffed later.
+                if st.kissRearmUntil and not st.handled and now > st.kissRearmUntil then
+                    st.handled = true
+                    st.handledAt = now
+                    st.kissRearmUntil = nil
+                end
+
+                if st.handled and st.handledD and d > st.handledD + C.rearmDist then
+                    st.handled = false
+                    st.kissRearmUntil = nil
+                    st.receded = false
+                    st.away = false
+                end
+
+                -- Do NOT clear `handled` just because time passed: after a parry the replicated
+                -- ball can linger near us for a while while the server ball is already with the
+                -- enemy/clone. Pressing that ghost is a server whiff (1.3s Block lock). Rearm
+                -- happens on a real target flip back to us or on bounce rearm below.
+                -- Point-blank bounce rearm: after a deflect the ball moves away from us, then the
+                -- clone/enemy sends it straight back. Once it is closing again, treat it as a new pass
+                -- even if the target attribute never left us.
+                if
+                    st.handled
+                    and isTgt
+                    and st.handledAt
+                    and not (pending and pending.ball == b and now - pending.t < 0.5)
+                then
+                    local vOut = v - myVel
+                    local alongOut = vec3.Magnitude > 0.5 and vec3.Unit:Dot(vOut) or 0
+                    if alongOut > math.max(8, C.minClosing * 0.5) then
+                        st.receded = true
+                    elseif
+                        st.receded
+                        and approachV > C.minClosing * 0.35
+                        and now - st.handledAt >= 0.01
+                    then
+                        st.receded = false
+                        st.handled = false
+                        st.kissRearmUntil = nil
+                        pending = nil
+                        readyAt = now
+                        nextPressAt = now
+                        lockUntil = 0
+                                            lastDeflectAt = now
+                    end
+                end
+                -- Point-blank return while still marked handled: after a deflect the replicated
+                -- ghost lingers nearby for ~RTT. Once enough time has passed and a ball is genuinely
+                -- closing back into contact range, treat it as a fresh pass even if the target
+                -- attribute never flipped back to us (slow return / own-clone bounce).
+                if
+                    st.handled
+                    and st.handledAt
+                    and isTgt
+                    and not fromMe
+                    -- Replicated post-deflect ghost lingers ~RTT + interpolation (~0.14-0.17s);
+                    -- never mistake it for the real return (a ghost press is a server whiff + 1.3s lock).
+                    and now - st.handledAt >= 0.24
+                    and d <= range + C.contactMargin
+                    and v.Magnitude >= 10
+                    and approachV > math.max(6, C.minClosing * 0.35)
+                    and not (pending and pending.ball == b)
+                then
+                    L(string.format("REARM close d=%.0f v=%.0f app=%.0f tgt=%s", d, v.Magnitude, approachV, tostring(isTgt)))
+                    st.handled = false
+                    st.kissRearmUntil = nil
+                    st.receded = false
+                    st.away = false
+                    readyAt = now
+                    nextPressAt = now
+                    lockUntil = 0
+                                    lastDeflectAt = now
+                end
+                -- Emergency retry ONLY after >2 RTT if our parry packet was genuinely dropped and ball is still at lethal range
+                if
+                    isTgt
+                    and st.handled
+                    and st.handledAt
+                    and (now - st.handledAt >= math.max(0.28, latency * 2.2 + 0.12))
+                    and d <= range + C.contactMargin
+                then
+                    st.handled = false
+                    st.kissRearmUntil = nil
+                end
+                -- Recovery after an early-miss whiff lock: the ball is still incoming and
+                -- the server slot is ready again, so treat it as a fresh pass once.
+                if
+                    earlyMissBall == b
+                    and isTgt
+                    and not st.handled
+                    and now > lockUntil
+                    and d <= range + C.contactMargin + 8
+                    and approachV > C.minClosing * 0.35
+                then
+                    earlyMissBall = nil
+                    readyAt = now
+                    nextPressAt = now
+                end
+                if earlyMissBall and (not isTgt or now > lockUntil + 2.5) then
+                    earlyMissBall = nil
+                end
+
+                if d < 60 then
+                    lastNear[#lastNear + 1] = { d, isTgt, v.Magnitude }
+                end
+
+                -- Frozen/Infinity/Time Hole stationary balls: remember velocity magnitude
+                -- before the predictive branch overwrites `v` below.
+                local stalled = updateStall(st, pos, now, v.Magnitude)
+                local ballMoving = (not stalled) and (v.Magnitude >= 6 or d <= 3.5)
                 straightFor(st, relV, now)
                 local extraLat = math.max(0, latency - baseLat)
                 local clashDistEff = C.clashDist + extraLat * 100
-                local fromMe = b:GetAttribute("from") == lp.Name
-                local fromOk = (not fromMe) or (d <= 14)
+                local fromOk = (not fromMe) or approachV > 0 or d <= 14
+                local freshPassNow = st.freshUntil ~= nil and now <= st.freshUntil
+                local freshOk = freshPassNow and isTgt
+                local dribbleFast = isTgt and st.dribblePassUntil ~= nil and now <= st.dribblePassUntil
                 if
                     isTgt
                     and not st.handled
                     and fromOk
                     and ballMoving
                     and d <= clashDistEff
-                    and (approachV > C.minClosing * 0.35 or d <= range + 5)
+                    and (approachV > C.minClosing * 0.35 or (d <= range + 5 and approachV > -C.minClosing * 0.5))
                 then
                     if d < clashD then
                         clashBall, clashSt, clashD = b, st, d
                     end
                 end
 
+                -- Point-blank ("kiss") clash catch: face-to-face clashes and own Encrypted Clone
+                -- returns can bounce inside parry range before the target attribute flips to us.
+                local kissEnemyCap = math.min(12, math.max(8, C.clashEnemyDist))
+                local kissBallCap = math.min(14, math.max(10, C.clashDist))
+                local bToEnemy = enemyNearPos and (pos - enemyNearPos).Magnitude or math.huge
+                local nearEnemyKiss = enemyNear <= kissEnemyCap and enemyNearPos ~= nil and bToEnemy <= kissBallCap + 4
+                local nearCloneKiss = cloneNearD <= kissEnemyCap
+                    and cloneNearPos ~= nil
+                    and (pos - cloneNearPos).Magnitude <= kissBallCap + 4
+                local freshClose = freshOk
+                    and fromOk
+                    and (nearCloneKiss or nearEnemyKiss or d <= range + C.contactMargin + 4 or equippedNow == "Encrypted Clone")
+                    and d <= kissBallCap + 6
+                -- Only catch a non-target ball when it is a genuine point-blank bounce off a
+                -- parry we just confirmed (target attribute can lag a tick); a ball merely
+                -- flying past us at close range while targeting someone else must not be parried.
+                local justDeflected = recentDeflects[b] and (now - recentDeflects[b] <= 0.35)
+                -- A Dribble owner's bounced ball must never count as a kiss/bounce return:
+                -- it is a bait, and pressing it burns our parry right before the real shot.
+                local kissContext = isTgt or ((st.kissRearmUntil ~= nil or justDeflected) and not tgtDribbler and not dribbleOn)
+                local kissReach = (freshClose and (kissBallCap + 6) or kissBallCap)
+                local kissClosing = approachV > -C.minClosing * 0.5 or d <= range + C.contactMargin or freshClose
+                if not st.handled and fromOk and ballMoving and kissContext and v.Magnitude >= 15 and d <= kissReach and kissClosing and d < kissD then
+                    kissBall, kissSt, kissD = b, st, d
+                end
+
                 local panicRange = range + C.contactMargin + extraLat * math.min(math.max(0, approachV), 320)
+                if freshClose and d <= kissBallCap + 6 then
+                    panicRange = math.max(panicRange, kissBallCap + 6)
+                end
                 if
                     isTgt
                     and not st.handled
                     and ballMoving
-                    and (approachV > 0 or d <= range * 0.85)
+                    and (approachV > 0 or (d <= range * 0.85 and approachV > -C.minClosing * 0.5) or freshClose)
                     and d <= panicRange
                     and d < panicD
                 then
@@ -1546,6 +2834,8 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
 
                 if
                     isTgt
+                    and not st.handled
+                    and now - lastDeflectAt >= 0.08
                     and not fromMe
                     and ballMoving
                     and approachV > 0
@@ -1563,10 +2853,17 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                 if d < followD then
                     followBall, followD = b, d
                 end
+                if isTgt and ballMoving and not stalled and d <= 40 and v.Magnitude >= 10 and approachV > C.minClosing * 0.25 then
+                    cloneRushWanted = true
+                end
 
                 if d < scanDist and v.Magnitude > C.minClosing then
-                    local closing, decreasing, net = sample(b, d, now)
+                    local closing, decreasing, net, curvature, pathSpeed = sample(b, d, now, pos)
                     local inst = approachV
+                    local trajT = nil
+                    if curvature and curvature > 1.03 and pathSpeed and pathSpeed > 20 then
+                        trajT = trajectoryIntercept(b, now, me, range)
+                    end
 
                     local missD = math.huge
                     local vf = relV
@@ -1592,7 +2889,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                         local tQuick = estQuick > 1 and ((d - range) / estQuick) or math.huge
                         local stableReq = (d <= range + C.contactMargin + 6 or tQuick <= 0.14) and 0
                             or math.min(C.targetStable, math.max(0, (tQuick - 0.14) * 0.35))
-                        local stable = isTgt and (now - st.tgtSince >= stableReq)
+                        local stable = isTgt and (dribbleFast or (now - st.tgtSince >= stableReq))
                         if stable then
                             if st.handled then
                                 nBlocked = nBlocked + 1
@@ -1633,7 +2930,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                                     -- Anti-Curve: only boost to 0.72x total speed once the ball is actually
                                     -- turning inward (>= 35% radial), never while flying sideways at d=180+
                                     local lateral = inst > 0 and (relV + toUs * inst).Magnitude or 0
-                                    local curving = lateral > v.Magnitude * 0.30
+                                    local curving = lateral > v.Magnitude * 0.30 or (curvature or 1) > 1.08
                                     if curving and inst >= math.max(C.minClosing, v.Magnitude * 0.35) then
                                         est = math.max(est, v.Magnitude * 0.72)
                                     end
@@ -1663,13 +2960,17 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                                                 t = math.min(t, (-est + math.sqrt(disc)) / acc)
                                             end
                                         end
+                                        if trajT and trajT >= 0 then
+                                            t = math.clamp(t * 0.35 + trajT * 0.65, 0, 1.5)
+                                        end
 
                                         -- Universal ping + renderLag compensation (auto-resolves 15ms..500ms ping)
                                         local lagK = math.clamp((est - 120) / 130, 0, 1)
                                         local shift = (latency - baseLat) + C.renderLag * lagK
-                                        local lo = math.max(0.015, C.ttrLo + shift)
-                                        local hiCap = math.min(0.46, 0.28 + extraLat)
-                                        local hi = math.min(hiCap, C.ttrHi + shift)
+                                        local lo = math.max(0.015, C.ttrLo + shift + tuneState.lo)
+                                        local capBoost = math.max(0, tuneState.hi)
+                                        local hiCap = math.min(0.50, 0.22 + extraLat * 0.90 + capBoost)
+                                        local hi = math.min(hiCap, C.ttrHi + shift + tuneState.hi)
 
                                         local straightFast = willHit
                                             and est > 240
@@ -1680,8 +2981,8 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                                         local hiEff = hi
                                         if est > 260 and (missConf > 0.50 or curving) then
                                             local conf = curving and 0.72 or missConf
-                                            local lead = (conf - 0.50) * 0.18 * math.clamp((est - 260) / 180, 0, 1)
-                                            hiEff = math.min(math.min(0.47, 0.30 + extraLat), hi + lead)
+                                            local lead = (conf - 0.50) * 0.12 * math.clamp((est - 260) / 180, 0, 1)
+                                            hiEff = math.min(math.min(0.52, 0.26 + extraLat * 1.10 + capBoost), hi + lead)
                                         end
 
                                         local slowOk = est > 80 or d <= range * 2.2
@@ -1692,15 +2993,16 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                                             end
                                         end
 
-                                        local fastOk = (straightFast or (curving and est > 200))
-                                            and (now - st.tgtSince) >= 0.12
+                                        local fastOk = (straightFast or (curving and est > 200) or dribbleFast)
+                                            and (dribbleFast or (now - st.tgtSince) >= 0.12)
                                         local dCap = pressCap(est, fastOk, hiEff)
                                         if not blocked and slowOk and d <= dCap and t >= 0.0 then
                                             local take = false
                                             if t >= lo and t <= hiEff then
                                                 take = true
                                             elseif
-                                                t < lo and (straightFast or curving or d <= range + C.contactMargin + 8)
+                                                t < lo
+                                                and (straightFast or curving or dribbleFast or d <= range + C.contactMargin + 8)
                                             then
                                                 take = true
                                             end
@@ -1721,6 +3023,8 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
             end
         end
     end
+
+    tuneTiming(now, nLate, nFast, nTgt)
 
     if #lastNear > 0 then
         table.sort(lastNear, function(a, b)
@@ -1756,20 +3060,50 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         local toMe = clashBall.Position - r.Position
         local closingV = toMe.Magnitude > 0.5 and -(toMe.Unit):Dot(hv) or 0
         local tc = closingV > C.minClosing and (clashD - range) / closingV or math.huge
-        local maxTc = 0.22 + math.max(0, latency - baseLat)
+        local maxTc = 0.10 + math.max(0, latency - baseLat)
         local clashIv = (clashD <= 14 or enemyNear <= 12)
-                and math.clamp(
-                    math.min(clashD, enemyNear) / math.max(clashBall.AssemblyLinearVelocity.Magnitude, 90),
-                    0.016,
-                    0.032
-                )
+            and math.clamp(
+                math.min(clashD, enemyNear) / math.max(clashBall.AssemblyLinearVelocity.Magnitude, 90),
+                0.016,
+                0.032
+            )
             or 0.036
-        if (closingV > C.minClosing and tc <= maxTc) or clashD <= range + 5 then
+        if (closingV > C.minClosing and tc <= maxTc) or (clashD <= range + C.contactMargin and closingV > -C.minClosing * 0.5) then
             if tryPress(now, clashBall, r, h, "clash", clashD, clashSt, clashIv, tc) then
                 ST.clash = ST.clash + 1
                 fired = true
             end
         end
+    end
+
+    if not fired and kissBall and not blocked then
+        local kissIv = math.clamp(
+            math.min(kissD, enemyNear) / math.max(kissBall.AssemblyLinearVelocity.Magnitude, 90),
+            0.016,
+            0.034
+        )
+        if tryPress(now, kissBall, r, h, "clash", kissD, kissSt, kissIv, 0) then
+            ST.clash = ST.clash + 1
+            fired = true
+        end
+    end
+
+    -- Point-blank Encrypted Clone returns faster than one client RTT, so keep native F
+    -- flowing while the clone is close. Only the clone's owner/current target may do this:
+    -- a clone passing near us while the ball targets someone else must not get us pressing.
+    -- Never spam during an early-miss/whiff lock if no ball is actually incoming.
+    if
+        not blocked
+        and not singularityActive(now)
+        and C.enabled
+        and ST.cloneActive
+        and cloneNearD <= 14
+        and cloneRushWanted
+        and now > lockUntil
+        and r
+        and h
+    then
+        cloneRushPress(now)
     end
 
     if spamHeld and not blocked then
@@ -1816,8 +3150,10 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
     -- Lethal-RTT Auto Ability Breaker: when face-to-face clash crosses physical RTT wall (d / v <= ping * 1.35)
     local lethalBall = panicBall or clashBall or abilityBall
     local lethalD = (lethalBall == panicBall and panicD) or (lethalBall == clashBall and clashD) or abilityD
+    local lethalEq = equippedAbility() or ""
     if
         not training and C.clashAbility and not singularityActive(now)
+        and defensiveAbilities[lethalEq] == true
         and lethalBall
         and not blocked
         and enemyNear <= 12
@@ -1888,9 +3224,11 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
 
     if now - lastDiag > 4 then
         lastDiag = now
+        local deltaRush = rushState.count - rushState.lastCount
+        rushState.lastCount = rushState.count
         L(
             string.format(
-                "diag %s mode=%s fast=%d tgt=%d late=%d blk=%d ping=%.0f lock=%.1f",
+                "diag %s mode=%s fast=%d tgt=%d late=%d blk=%d ping=%.0f spike=%.0f lock=%.1f tune=%.0f rush=%d",
                 training and "Lobby Training" or r and "Alive" or "Dead",
                 C.pressMode,
                 nFast,
@@ -1898,7 +3236,10 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                 nLate,
                 nBlocked,
                 pingMs,
-                math.max(0, lockUntil - now)
+                pingState.spikeSec * 1000,
+                math.max(0, lockUntil - now),
+                (tuneState.lo + tuneState.hi) * 500,
+                deltaRush
             )
         )
     end
@@ -2217,14 +3558,15 @@ local COSM = {
     origStreakCol = nil,
     stopped = false,
     wings = nil :: Model?,
-    fury = nil :: BasePart?,
     swordMod = nil,
     swordNames = nil,
     realSwordName = nil,
     appliedSwordName = nil,
+    swordInst = nil,
     swordConns = {},
     swordApplying = false,
     swordPending = false,
+    swordDirty = false,
     swordFxMod = nil,
     expMod = nil,
     expNames = nil,
@@ -2660,21 +4002,39 @@ local function unhookVisualSword()
     COSM.swordPending = false
 end
 
-local function cleanForeignSwords(ch, keepName)
+local function isSwordLike(inst)
+    if inst:GetAttribute("_equippedSword") == true or inst:GetAttribute("_swordAccessory") == true then
+        return true
+    end
+    return inst:IsA("Model") and inst:FindFirstChild("sord", true) ~= nil
+end
+
+-- Keep at most one sword model and one accessory matching keepName, and destroy every
+-- other sword-like child (wrong name, duplicate, or orphaned model without attribute).
+local function cleanForeignSwords(ch, keepName, keepInst)
     if not ch then
         return 0
     end
     local removed = 0
+    local keptSword, keptAcc = nil, nil
+    if keepInst and keepInst.Parent == ch then
+        local same = (not keepName) or keepInst.Name == keepName
+        if keepInst:GetAttribute("_equippedSword") == true and same then
+            keptSword = keepInst
+        elseif keepInst:GetAttribute("_swordAccessory") == true and same then
+            keptAcc = keepInst
+        end
+    end
     for _, inst in ipairs(ch:GetChildren()) do
-        if inst:GetAttribute("_equippedSword") == true then
-            if not keepName or inst.Name ~= keepName then
-                pcall(function()
-                    inst:Destroy()
-                end)
-                removed = removed + 1
-            end
-        elseif inst:GetAttribute("_swordAccessory") == true then
-            if not keepName or inst.Name ~= keepName then
+        if isSwordLike(inst) then
+            local same = (not keepName) or inst.Name == keepName
+            local eq = inst:GetAttribute("_equippedSword") == true
+            local acc = inst:GetAttribute("_swordAccessory") == true
+            if eq and same and not keptSword then
+                keptSword = inst
+            elseif acc and same and not keptAcc then
+                keptAcc = inst
+            else
                 pcall(function()
                     inst:Destroy()
                 end)
@@ -2689,16 +4049,27 @@ local function hasOnlySword(ch, wantName)
     if not ch or not wantName or wantName == "" then
         return false
     end
-    local found = 0
+    local swords, accs = 0, 0
     for _, inst in ipairs(ch:GetChildren()) do
-        if inst:GetAttribute("_equippedSword") == true then
-            if inst.Name ~= wantName then
+        if isSwordLike(inst) then
+            local eq = inst:GetAttribute("_equippedSword") == true
+            local acc = inst:GetAttribute("_swordAccessory") == true
+            if eq then
+                if inst.Name ~= wantName then
+                    return false
+                end
+                swords = swords + 1
+            elseif acc then
+                if inst.Name ~= wantName then
+                    return false
+                end
+                accs = accs + 1
+            else
                 return false
             end
-            found = found + 1
         end
     end
-    return found == 1 and ch:GetAttribute("CurrentlyEquippedSword") == wantName
+    return swords == 1 and accs <= 1 and ch:GetAttribute("CurrentlyEquippedSword") == wantName
 end
 
 local hookVisualSword
@@ -2716,6 +4087,7 @@ local function applyVisualSword(ch, swordName)
     end
     local request = {}
     COSM.swordApplying = request
+    COSM.swordDirty = false
     local m = getSwordMod()
     if COSM.swordApplying ~= request then
         return false, "equip cancelled"
@@ -2735,8 +4107,30 @@ local function applyVisualSword(ch, swordName)
         end
     end
     if hasOnlySword(ch, name) then
+        for _, inst in ipairs(ch:GetChildren()) do
+            if inst:GetAttribute("_equippedSword") == true and inst.Name == name then
+                COSM.swordInst = inst
+                break
+            end
+        end
         COSM.swordApplying = false
         COSM.appliedSwordName = name
+        if C.visualSword and hookVisualSword then
+            hookVisualSword(ch)
+        end
+        return true, "equipped " .. name
+    end
+    cleanForeignSwords(ch, name)
+    if hasOnlySword(ch, name) then
+        for _, inst in ipairs(ch:GetChildren()) do
+            if inst:GetAttribute("_equippedSword") == true and inst.Name == name then
+                COSM.swordInst = inst
+                break
+            end
+        end
+        COSM.swordApplying = false
+        COSM.appliedSwordName = name
+        COSM.swordDirty = false
         if C.visualSword and hookVisualSword then
             hookVisualSword(ch)
         end
@@ -2753,8 +4147,19 @@ local function applyVisualSword(ch, swordName)
         return false, "equip cancelled"
     end
     if ok and res then
+        local inst = typeof(res) == "Instance" and res or nil
         -- Strip any duplicate/server-replicated sword that raced during ForceEquipSwordTo
-        cleanForeignSwords(ch, name)
+        cleanForeignSwords(ch, name, inst)
+        if inst and inst.Parent == ch and inst:GetAttribute("_equippedSword") == true then
+            COSM.swordInst = inst
+        else
+            for _, child in ipairs(ch:GetChildren()) do
+                if child:GetAttribute("_equippedSword") == true and child.Name == name then
+                    COSM.swordInst = child
+                    break
+                end
+            end
+        end
         pcall(function()
             ch:SetAttribute("CurrentlyEquippedSword", name)
         end)
@@ -2767,6 +4172,21 @@ local function applyVisualSword(ch, swordName)
     if ok and res then
         if C.visualSword and hookVisualSword then
             hookVisualSword(ch)
+        end
+        if COSM.swordDirty then
+            COSM.swordDirty = false
+            task.defer(function()
+                if COSM.stopped or COSM.swordApplying or not ch.Parent then
+                    return
+                end
+                if not C.visualSword or C.visualSwordName == "" then
+                    return
+                end
+                cleanForeignSwords(ch, C.visualSwordName, COSM.swordInst)
+                if not hasOnlySword(ch, C.visualSwordName) then
+                    applyVisualSword(ch, C.visualSwordName)
+                end
+            end)
         end
         return true, "equipped " .. name
     end
@@ -2802,7 +4222,30 @@ hookVisualSword = function(ch)
                 return
             end
             if not hasOnlySword(ch, C.visualSwordName) then
-                applyVisualSword(ch, C.visualSwordName)
+                local want = C.visualSwordName
+                local keep = COSM.swordInst
+                if not (keep and keep.Parent == ch and keep.Name == want) then
+                    keep = nil
+                    for _, c in ipairs(ch:GetChildren()) do
+                        if c:GetAttribute("_equippedSword") == true and c.Name == want then
+                            keep = c
+                            break
+                        end
+                    end
+                end
+                if keep then
+                    cleanForeignSwords(ch, want, keep)
+                    COSM.swordInst = keep
+                    pcall(function()
+                        ch:SetAttribute("CurrentlyEquippedSword", want)
+                    end)
+                    pcall(function()
+                        lp:SetAttribute("CurrentlyEquippedSword", want)
+                    end)
+                end
+                if not hasOnlySword(ch, want) then
+                    applyVisualSword(ch, want)
+                end
             end
         end)
     end
@@ -2811,21 +4254,26 @@ hookVisualSword = function(ch)
         if COSM.swordApplying or not C.visualSword or C.visualSwordName == "" then
             return
         end
-        if child:GetAttribute("_equippedSword") == true and child.Name ~= C.visualSwordName then
-            if not COSM.realSwordName and child.Name ~= COSM.appliedSwordName then
-                COSM.realSwordName = child.Name
+        -- A server-replicated sword/accessory can land before or after its attributes;
+        -- check on the next defer so duplicates are caught too, not only wrong names.
+        task.defer(function()
+            if COSM.stopped or COSM.swordApplying or not C.visualSword or C.visualSwordName == "" then
+                return
             end
-            scheduleReapply(0.03)
-        elseif child:IsA("Model") and child.Name ~= C.visualSwordName then
-            task.defer(function()
-                if child.Parent == ch and child:GetAttribute("_equippedSword") == true then
-                    if not COSM.realSwordName and child.Name ~= COSM.appliedSwordName then
-                        COSM.realSwordName = child.Name
-                    end
-                    scheduleReapply(0.03)
+            if child.Parent ~= ch or lp.Character ~= ch or not isSwordLike(child) then
+                return
+            end
+            if child.Name ~= C.visualSwordName then
+                if child:GetAttribute("_equippedSword") == true and not COSM.realSwordName
+                    and child.Name ~= COSM.appliedSwordName then
+                    COSM.realSwordName = child.Name
                 end
-            end)
-        end
+            elseif child == COSM.swordInst then
+                return
+            end
+            COSM.swordDirty = true
+            scheduleReapply(0.03)
+        end)
     end)
 
     COSM.swordConns[#COSM.swordConns + 1] = ch:GetAttributeChangedSignal("CurrentlyEquippedSword"):Connect(function()
@@ -2908,8 +4356,15 @@ local function restoreRealSword(ch)
         return false, "Swords module unavailable"
     end
     if hasOnlySword(targetCh, realName) then
+        for _, c in ipairs(targetCh:GetChildren()) do
+            if c:GetAttribute("_equippedSword") == true and c.Name == realName then
+                COSM.swordInst = c
+                break
+            end
+        end
         COSM.realSwordName = nil
         COSM.appliedSwordName = nil
+        COSM.swordDirty = false
         return true, "restored " .. realName
     end
     local request = { restoring = true }
@@ -2921,7 +4376,18 @@ local function restoreRealSword(ch)
         return false, "restore cancelled"
     end
     if ok and res then
-        cleanForeignSwords(targetCh, realName)
+        local inst = typeof(res) == "Instance" and res or nil
+        cleanForeignSwords(targetCh, realName, inst)
+        if inst and inst.Parent == targetCh and inst:GetAttribute("_equippedSword") == true then
+            COSM.swordInst = inst
+        else
+            for _, c in ipairs(targetCh:GetChildren()) do
+                if c:GetAttribute("_equippedSword") == true and c.Name == realName then
+                    COSM.swordInst = c
+                    break
+                end
+            end
+        end
         pcall(function()
             targetCh:SetAttribute("CurrentlyEquippedSword", realName)
         end)
@@ -2930,6 +4396,7 @@ local function restoreRealSword(ch)
         end)
         COSM.realSwordName = nil
         COSM.appliedSwordName = nil
+        COSM.swordDirty = false
     end
     COSM.swordApplying = false
     if ok and res then
@@ -3102,58 +4569,6 @@ local function setWings(ch)
     weld.Parent = model.PrimaryPart
     model.Parent = ch
     COSM.wings = model
-end
-
-local function previewFury()
-    local ch = lp.Character
-    local root = ch and ch:FindFirstChild("HumanoidRootPart")
-    local assets = ReplicatedStorage:FindFirstChild("Assets")
-    local abilities = assets and assets:FindFirstChild("Abilities")
-    local folder = abilities and abilities:FindFirstChild("Slashes of Fury")
-    local template = folder and folder:FindFirstChild("BallEmit")
-    if COSM.stopped or not root or not root:IsA("BasePart") or not template or not template:IsA("BasePart") then
-        return false
-    end
-
-    if COSM.fury then
-        COSM.fury:Destroy()
-    end
-    local effect = template:Clone()
-    effect.Name = "NSMW_FuryPreview"
-    effect.Anchored = true
-    effect.CanCollide = false
-    effect.CanTouch = false
-    effect.CanQuery = false
-    effect.CFrame = root.CFrame * CFrame.new(0, 0, -4)
-    local emitters = {}
-    local lifetime = 0
-    for _, emitter in ipairs(effect:GetDescendants()) do
-        if emitter:IsA("ParticleEmitter") then
-            emitter.Enabled = false
-            local count = tonumber(emitter:GetAttribute("EmitCount")) or 0
-            if count > 0 then
-                emitters[emitter] = math.floor(count)
-                lifetime = math.max(lifetime, emitter.Lifetime.Max)
-            end
-        end
-    end
-    if not next(emitters) then
-        effect:Destroy()
-        return false
-    end
-    COSM.fury = effect
-    effect.Parent = workspace
-    for emitter, count in pairs(emitters) do
-        emitter:Emit(count)
-    end
-    task.delay(lifetime, function()
-        if COSM.fury ~= effect then
-            return
-        end
-        COSM.fury = nil
-        effect:Destroy()
-    end)
-    return true
 end
 
 local function removeKorblox()
@@ -3390,6 +4805,7 @@ local function clearCharacterCosmetics()
     COSM.swordApplying = false
     COSM.restorePending = nil
     COSM.realSwordName, COSM.appliedSwordName = nil, nil
+    COSM.swordInst, COSM.swordDirty = nil, false
     table.clear(recentDeflects)
     unhookStreak()
     removeHeadless()
@@ -3489,6 +4905,12 @@ if remotesFolder then
     local psClient = remotesFolder:FindFirstChild("ParrySuccessClient")
     if psClient and psClient:IsA("BindableEvent") then
         track(psClient.Event:Connect(function()
+            if os.clock() <= dribbleState.ownUntil then
+                return
+            end
+            if lastTgtBall and lastTgtBall:GetAttribute("DribbleActive") == true then
+                return
+            end
             if C.visualSword and C.visualSwordName ~= "" then
                 task.spawn(playVisualSwordAudio, C.visualSwordName)
             end
@@ -3498,14 +4920,58 @@ if remotesFolder then
     if psRemote and psRemote:IsA("RemoteEvent") then
         track(psRemote.OnClientEvent:Connect(function()
             local now = os.clock()
+            if not (pending and pending.ball) and now <= dribbleState.ownUntil then
+                L("RESULT IGNORE own Dribble parry-success")
+                return
+            end
             if pending and pending.ball then
-                onDeflectConfirmed(now, pending.ball, " parry-success")
+                local b = pending.ball
+                onDeflectConfirmed(now, b, " parry-success")
+                -- Point-blank clash: re-tap in the same signal tick instead of waiting for the
+                -- next RenderStepped frame. The opposing bot/clone can volley the ball back in
+                -- under one RTT, so every saved millisecond matters. SwordsController resets its
+                -- own Block guards inside this same remote handler before us.
+                local st = bstate[b]
+                if st and st.kissRearmUntil and not st.handled and b.Parent then
+                    local r, h = root()
+                    if r and h then
+                        local d = ballDist(b.Position, r.Position)
+                        if tryPress(now, b, r, h, "clash", d, st, 0.018, 0) then
+                            ST.clash = ST.clash + 1
+                        end
+                    end
+                end
             else
+                ST.deflect = ST.deflect + 1
+                bump("clash", "deflect")
+                if lastTgtBall then
+                    recentDeflects[lastTgtBall] = now
+                end
+                L(string.format("RESULT DEFLECT (no pending) kiss=%s", tostring(now <= kissProximityUntil)))
                 readyAt = now
                 nextPressAt = now
                 lockUntil = 0
-                deflectBypassUntil = now + 1.5
-                lastDeflectAt = now
+                            lastDeflectAt = now
+                if lastTgtBall and now <= kissProximityUntil then
+                    local b = lastTgtBall
+                    local r, h = root()
+                    local d = r and ballDist(b.Position, r.Position) or math.huge
+                    if r and h and b.Parent and d <= 18 then
+                        local st = bstate[b]
+                        if st then
+                            st.handled = false
+                            st.handledAt = now
+                            st.receded = false
+                            st.kissRearmUntil = now + 0.12
+                        end
+                        kissBypassUntil = now + 0.14
+                        if st and not st.handled then
+                            if tryPress(now, b, r, h, "clash", d, st, 0.018, 0) then
+                                ST.clash = ST.clash + 1
+                            end
+                        end
+                    end
+                end
             end
             if C.visualSword and C.visualSwordName ~= "" then
                 task.spawn(playVisualSwordAudio, C.visualSwordName)
@@ -3574,6 +5040,8 @@ local api = {
     end,
     refreshCosmetics = refreshCosmetics,
     esp = ESP,
+    cloneWatch = cloneWatch,
+    singularityWatch = singularityWatch,
     debug = {
         abilityKey = function()
             return abilityKey()
@@ -3595,6 +5063,15 @@ local api = {
         end,
         curveHookCalls = function()
             return curveHookCalls
+        end,
+        cloneRushCount = function()
+            return rushState.count
+        end,
+        nativeGuard = function()
+            return findNativeGuard() ~= nil
+        end,
+        ownDribble = function()
+            return dribbleState.ownUntil - os.clock()
         end,
     },
 }
@@ -3638,10 +5115,6 @@ function api.unload(fromUi)
     applyPotatoMode()
     applyFov()
     clearCharacterCosmetics()
-    if COSM.fury then
-        COSM.fury:Destroy()
-        COSM.fury = nil
-    end
     if G.BBAP_CONN then
         pcall(function()
             G.BBAP_CONN:Disconnect()
@@ -3702,6 +5175,31 @@ local ui = guiLib.new({
     end,
 })
 api.window = ui
+-- ui:unload() flips every enabled toggle off through its callback, which would persist
+-- C.enabled=false (and all other toggles off) across a script reload. Restore the config
+-- snapshot taken before teardown so a reload keeps the user's settings.
+do
+    local origUnload = ui.unload
+    if type(origUnload) == "function" then
+        ui.unload = function(self, ...)
+            local snap = {}
+            for k, v in pairs(C) do
+                snap[k] = v
+            end
+            local ok, err = pcall(origUnload, self, ...)
+            for k in pairs(C) do
+                C[k] = nil
+            end
+            for k, v in pairs(snap) do
+                C[k] = v
+            end
+            pcall(saveConfigFile)
+            if not ok then
+                error(err)
+            end
+        end
+    end
+end
 api.removeUI = function()
     if ui and ui.unload then
         pcall(function()
@@ -3731,6 +5229,7 @@ local function repaint(presetName)
         humanize = C.jitter > 0 or C.skipChance > 0,
         abilitySpeed = C.abilityMinSpeed,
         curveDir = curveMode(),
+        parryInput = C.parryInput,
         jitterMs = C.jitter * 1000,
         whiffPct = C.skipChance * 100,
     }
@@ -3778,7 +5277,16 @@ local function buildParryClashTabs()
             end
         end,
     })
-    gParry:create_label({ title = "Parry input", text = "Keypress (F) · Camera stays stable" })
+    S.ui.parryInput = gParry:create_dropdown({
+        title = "Parry input",
+        options = parryInputs,
+        default = C.parryInput,
+        callback = function(v)
+            if table.find(parryInputs, v) then
+                C.parryInput = v
+            end
+        end,
+    })
     S.ui.parryDistance = gParry:create_slider({
         title = "Parry Distance (studs)",
         min = 5,
@@ -3830,7 +5338,7 @@ local function buildParryClashTabs()
     local gPreset = pTab:create_group("Preset", "right")
     S.ui.preset = gPreset:create_dropdown({
         title = "Apply Preset",
-        options = { "Custom", "OP", "Safe", "Balanced", "Human", "Clash" },
+        options = { "Custom", "OP", "Safe", "Balanced", "Human", "Clash", "High Ping" },
         default = "Custom",
         callback = function(v)
             if v ~= "Custom" and applyPreset(v) then
@@ -3839,7 +5347,7 @@ local function buildParryClashTabs()
         end,
     })
     gPreset:create_label(
-        "OP: fastest window, zero jitter, aggressive clash\nSafe: tighter window, 45 stud cap\nBalanced: small timing + 10% cooldown jitter\nHuman: larger jitter + 2% whiff + 90ms floor\nClash: fast close-range duels"
+        "OP: fastest window, zero jitter, aggressive clash\nSafe: tighter window, 45 stud cap\nBalanced: small timing + 10% cooldown jitter\nHuman: larger jitter + 2% whiff + 90ms floor\nClash: fast close-range duels\nHigh Ping: wider lead window for 150ms+ connections"
     )
 
     local gNet = pTab:create_group("Network", "right")
@@ -3857,12 +5365,14 @@ local function buildParryClashTabs()
     R.ping = function()
         pingLbl:set_text(
             string.format(
-                "measured %.0f ms  jitter +%.0fms  eff %.0fms\nwindow %.3f - %.3f s",
+                "measured %.0f ms  jitter +%.0fms  spike +%.0fms  eff %.0fms\ntune %+.0fms  window %.3f - %.3f s",
                 ST.ping,
                 pingJitterSec * 1000,
+                pingState.spikeSec * 1000,
                 latency * 1000,
-                math.max(0.015, C.ttrLo + (latency - baseLat) + C.latPad),
-                math.min(0.46, C.ttrHi + (latency - baseLat) + C.latPad)
+                (tuneState.lo + tuneState.hi) * 500,
+                math.max(0.015, C.ttrLo + (latency - baseLat) + C.latPad + tuneState.lo),
+                math.min(0.52, C.ttrHi + (latency - baseLat) + C.latPad + tuneState.hi)
             )
         )
     end
@@ -4115,14 +5625,6 @@ local function buildAbilityVisualTabs()
             C.potatoMode = on
             local count = applyPotatoMode()
             ST.last = on and ("Potato mode: " .. count .. " changes") or "Potato mode off"
-        end,
-    })
-    local furyLbl = gCam:create_label({ title = "Effect preview", text = "Local effect preview." })
-    gCam:create_button({
-        title = "Preview Slashes of Fury",
-        button_text = "Preview",
-        callback = function()
-            furyLbl:set_text(previewFury() and "Playing local effect." or "Spawn first; asset must be available.")
         end,
     })
 end
@@ -4458,7 +5960,7 @@ local function buildHumanLiveSettingsTabs()
         local acc = total > 0 and (ST.deflect / total * 100) or 0
         liveLbl:set_text(
             string.format(
-                "state %s   mode %s\npress %d   deflect %d (%.1f%%)\nwhiff %d   death %d   abort %d\nspam %d  clash %d  panic %d  abil %d\nblocked %d   range %.1f   ping %.0f\nlock %.2fs   last %s",
+                "state %s   mode %s\npress %d   deflect %d (%.1f%%)\nwhiff %d   death %d   abort %d\nspam %d  clash %d  panic %d  abil %d\nblocked %d  rejected %d  range %.1f\nping %.0f  spike +%.0f  tune %+.0fms\nlock %.2fs   last %s",
                 ST.training and "Lobby Training" or ST.alive and "Alive" or "Dead",
                 ST.mode,
                 total,
@@ -4472,8 +5974,11 @@ local function buildHumanLiveSettingsTabs()
                 ST.panic,
                 ST.ability,
                 ST.blocked or 0,
+                ST.rejected or 0,
                 ST.range,
                 ST.ping,
+                (ST.pingSpike or 0) * 1000,
+                ST.tune or 0,
                 ST.lock,
                 tostring(ST.last)
             )
@@ -4632,5 +6137,5 @@ refreshCosmetics()
 
 api.ui = S.ui
 api.controls = S.controls
-print(string.format("[nsmw/bladeball] online — Keypress (F) | mode %s", C.pressMode))
+print(string.format("[nsmw/bladeball] online — %s | mode %s", C.parryInput, C.pressMode))
 return api
