@@ -105,7 +105,7 @@ local defaults = {
 
 local cfgFile = "nsmw_bladeball.json"
 local json = game:GetService("HttpService")
-local version, build = "v68", "r43"
+local version, build = "v68", "r44"
 local keyNames = { "X", "C", "V", "E", "R", "T", "LeftShift", "LeftControl" }
 local parryInputs = { "Auto", "Mobile (Block Button)" }
 
@@ -1015,7 +1015,7 @@ end
 
 local function cloneRushPress(now)
     local rs = rushState
-    if now < rs.nextAt or now <= lockUntil or now <= dribbleState.ownUntil or pressing or not C.enabled then
+    if now < rs.nextAt or now <= dribbleState.ownUntil then
         return false
     end
     rs.nextAt = now + 0.022
@@ -1743,6 +1743,7 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     local ownDribbleReturn = b ~= nil
         and bSt ~= nil
         and bSt.dribbleMine == true
+        and bSt.dribbleReturnReady == true
         and not bSt.dribbleReturnDone
         and b:GetAttribute("DribbleActive") == true
         and (bSt.approachV or -math.huge) > C.minClosing * 0.35
@@ -2006,6 +2007,10 @@ local function dribbleTransition(st, now, dribbleOn, isTgt)
         st.dribbleMine = isTgt
         st.dribbleAt = now
         st.dribbleReturnDone = false
+        st.dribbleReturnReady = false
+        st.dribbleReceded = false
+        st.dribbleStartD = nil
+        st.dribbleMaxD = nil
         st.kissRearmUntil = nil
         -- The previous shot may still be marked handled; our own Dribble return is a new pass.
         st.handled = false
@@ -2043,6 +2048,32 @@ local function dribbleTransition(st, now, dribbleOn, isTgt)
     end
     st.dribbleMine = false
     return ev
+end
+
+-- Own Dribble return: the ball must first be thrown out and only then close back in.
+function ST.ownDribbleReturnReady(st, d, alongOut, approachV, minClosing)
+    if not (st.dribbleActive and st.dribbleMine) or st.dribbleReturnDone then
+        return false
+    end
+    local maxD = st.dribbleMaxD
+    if maxD == nil or d > maxD then
+        maxD = d
+        st.dribbleMaxD = maxD
+    end
+    if not st.dribbleReceded then
+        if st.dribbleStartD == nil then
+            st.dribbleStartD = d
+        elseif
+            maxD >= st.dribbleStartD + 4
+            or (alongOut > math.max(8, minClosing * 0.5) and d >= maxD - 0.5 and d > 3)
+        then
+            st.dribbleReceded = true
+        end
+    end
+    if st.dribbleReceded and d <= maxD - 1.5 and approachV > minClosing * 0.35 then
+        st.dribbleReturnReady = true
+    end
+    return st.dribbleReturnReady == true and approachV > minClosing * 0.35
 end
 
 local function hookBallTarget(b)
@@ -2716,13 +2747,12 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                 -- Pick stronger of horizontal & full 3D relative approach (handles jump arcs & aerials)
                 local approachV = math.max(approach2D, approach3D)
                 st.approachV = approachV
+                local alongOut = vec3.Magnitude > 0.5 and vec3.Unit:Dot(relV) or 0
 
                 -- Our own Dribble bounces back to us for a second parry while DribbleActive is
                 -- still true; treat that closing return as a real pass, never the outbound bait.
                 local ownDribbleReturn = dribbleOn
-                    and st.dribbleMine == true
-                    and not st.dribbleReturnDone
-                    and approachV > C.minClosing * 0.35
+                    and ST.ownDribbleReturnReady(st, d, alongOut, approachV, C.minClosing)
                     and not (st.dribbleOwnUntil and now <= st.dribbleOwnUntil)
                 if
                     not ownDribbleReturn
@@ -2966,14 +2996,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                 if d < followD then
                     followBall, followD = b, d
                 end
-                if
-                    isTgt
-                    and ballMoving
-                    and not stalled
-                    and d <= 40
-                    and v.Magnitude >= 10
-                    and approachV > C.minClosing * 0.25
-                then
+                if isTgt and ballMoving and d <= 40 and v.Magnitude >= 10 then
                     cloneRushWanted = true
                 end
 
@@ -3212,15 +3235,13 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
     -- Point-blank Encrypted Clone returns faster than one client RTT, so keep native F
     -- flowing while the clone is close. Only the clone's owner/current target may do this:
     -- a clone passing near us while the ball targets someone else must not get us pressing.
-    -- Never spam during an early-miss/whiff lock if no ball is actually incoming.
+    -- This also rides through a rejected-press lock so the rally never stalls on one whiff.
     if
         not blocked
         and not singularityActive(now)
-        and C.enabled
         and ST.cloneActive
         and cloneNearD <= 14
-        and cloneRushWanted
-        and now > lockUntil
+        and (ST.cloneOwner == lp.Name or cloneRushWanted)
         and r
         and h
     then
