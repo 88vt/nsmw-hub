@@ -142,9 +142,14 @@ if type(C) ~= "table" then
                         C[k] = v
                     end
                 elseif type(v) == "number" and type(defaults[k]) == "number" then
-                    if v >= 0 and v < math.huge and (k ~= "shield" or v >= 0.46)
-                        and (k ~= "triggerTime" or v <= 0.20) and (k ~= "maxPressDist" or v <= 420)
-                        and (k ~= "fastPressDist" or v <= 420) then
+                    if
+                        v >= 0
+                        and v < math.huge
+                        and (k ~= "shield" or v >= 0.46)
+                        and (k ~= "triggerTime" or v <= 0.20)
+                        and (k ~= "maxPressDist" or v <= 420)
+                        and (k ~= "fastPressDist" or v <= 420)
+                    then
                         C[k] = v
                     end
                 elseif type(v) == type(defaults[k]) then
@@ -455,7 +460,9 @@ local function root()
     if ch.Parent.Name == "Alive" then
         return r, h, workspace:FindFirstChild("Balls")
     end
-    if ch.Parent.Name ~= "Dead" then return nil end
+    if ch.Parent.Name ~= "Dead" then
+        return nil
+    end
     local balls = workspace:FindFirstChild("TrainingBalls")
     local spawn = balls and workspace:FindFirstChild("Spawn")
     local lobby = spawn and spawn:FindFirstChild("LobbyTraining")
@@ -861,8 +868,12 @@ local function findNativeGuard()
         return gs.fn
     end
     gs.nextTry = now + 1
-    if type(filtergc) ~= "function" or type(debug) ~= "table" or type(debug.getupvalue) ~= "function"
-        or type(debug.setupvalue) ~= "function" then
+    if
+        type(filtergc) ~= "function"
+        or type(debug) ~= "table"
+        or type(debug.getupvalue) ~= "function"
+        or type(debug.setupvalue) ~= "function"
+    then
         return nil
     end
     local ok, res = pcall(filtergc, "function", { Constants = { "Alpha Mode" } }, false)
@@ -899,7 +910,16 @@ local rushState = { nextAt = 0, count = 0, lastCount = 0, warned = false }
 -- Our own Dribble activation is local for a while before the server replicates
 -- DribbleActive onto the ball (it can wait for the ball to come back around).
 -- Suppress auto-parry for that gap so we do not press F on the ball we are dribbling.
-local dribbleState = { ownUntil = 0, pendingUntil = 0, armAt = 0, armFrom = nil, confirmed = false, lastCounts = nil, suspectUntil = 0, holdLogAt = 0 }
+local dribbleState = {
+    ownUntil = 0,
+    pendingUntil = 0,
+    armAt = 0,
+    armFrom = nil,
+    confirmed = false,
+    lastCounts = nil,
+    suspectUntil = 0,
+    holdLogAt = 0,
+}
 function dribbleState.readCounts()
     local ok, n = pcall(function()
         return tonumber(lp.PlayerGui.Hotbar.Ability.ready.counts.Text)
@@ -1308,11 +1328,7 @@ local function trajectoryIntercept(b, now, me, range)
         local p = eval(tau)
         local rel = p - me
         local dist = rel.Magnitude
-        local v = Vector3.new(
-            c1[1] + 2 * c2[1] * tau,
-            c1[2] + 2 * c2[2] * tau,
-            c1[3] + 2 * c2[3] * tau
-        )
+        local v = Vector3.new(c1[1] + 2 * c2[1] * tau, c1[2] + 2 * c2[2] * tau, c1[3] + 2 * c2[3] * tau)
         local f = dist - range
         local df = dist > 1e-3 and rel:Dot(v) / dist or -v.Magnitude
         if math.abs(df) < 1e-3 then
@@ -1605,8 +1621,7 @@ local function singularityActive(now)
     if not singularityOwner then
         return false
     end
-    if now >= singularityUntil or lp.Character ~= singularityOwner
-        or equippedAbility() ~= "Singularity" then
+    if now >= singularityUntil or lp.Character ~= singularityOwner or equippedAbility() ~= "Singularity" then
         singularityOwner = nil
         L("AP pause ended: Singularity")
         return false
@@ -1616,8 +1631,12 @@ end
 
 local spamHeld = false
 track(UIS.InputBegan:Connect(function(input, gp)
-    if not gp and not UIS:GetFocusedTextBox() and input.UserInputType == Enum.UserInputType.Keyboard
-        and input.KeyCode == abilityKey() then
+    if
+        not gp
+        and not UIS:GetFocusedTextBox()
+        and input.UserInputType == Enum.UserInputType.Keyboard
+        and input.KeyCode == abilityKey()
+    then
         pauseForSingularity()
         if equippedAbility() == "Dribble" then
             dribbleState.arm(os.clock(), "key")
@@ -1998,7 +2017,9 @@ local function hookBallTarget(b)
             return
         end
         local r, h, balls = root()
-        if not r or b.Parent ~= balls then return end
+        if not r or b.Parent ~= balls then
+            return
+        end
         local now = os.clock()
         local isTgt = b:GetAttribute("target") == lp.Name
         local st = stateOf(b, now)
@@ -2130,7 +2151,11 @@ local function hookBallTarget(b)
             end
         elseif not st.handled and C.clashSpam and d <= (C.clashDist + extraLat * 100) then
             local tc = approachV > C.minClosing and (d - range) / approachV or math.huge
-            if (approachV > C.minClosing and tc <= 0.09 + extraLat) or (d <= range + C.contactMargin and approachV > -C.minClosing * 0.5) or freshClose then
+            if
+                (approachV > C.minClosing and tc <= 0.09 + extraLat)
+                or (d <= range + C.contactMargin and approachV > -C.minClosing * 0.5)
+                or freshClose
+            then
                 if tryPress(now, b, r, h, "clash", d, st, 0.018, tc) then
                     ST.clash = ST.clash + 1
                 end
@@ -2238,7 +2263,12 @@ local function activateClone(model, now)
     ST.cloneOwner = owner
     local state = C.enabled and ("auto-parry ON (" .. tostring(C.pressMode) .. ")") or "auto-parry OFF"
     L(string.format("CLONE start owner=%s kind=%s mine=%s", tostring(owner), kind, tostring(mine)))
-    notify(kind == "self" and "info" or "warning", "Encrypted Clone", who .. " activated Encrypted Clone - " .. state, 3.5)
+    notify(
+        kind == "self" and "info" or "warning",
+        "Encrypted Clone",
+        who .. " activated Encrypted Clone - " .. state,
+        3.5
+    )
 end
 
 local function endClone(model, info, now)
@@ -2332,7 +2362,14 @@ local function scanCloneEquip(now)
         cloneWatch.playerEquip[plr] = ab
         if not first and (ab == "Encrypted Clone" or ab == "Singularity") and prev ~= ab then
             local mine = plr == lp
-            L(string.format("%s equip player=%s mine=%s", ab == "Singularity" and "SINGULARITY" or "CLONE", plr.Name, tostring(mine)))
+            L(
+                string.format(
+                    "%s equip player=%s mine=%s",
+                    ab == "Singularity" and "SINGULARITY" or "CLONE",
+                    plr.Name,
+                    tostring(mine)
+                )
+            )
             notify(
                 mine and "info" or "warning",
                 ab,
@@ -2440,7 +2477,12 @@ local function scanSingularity(now)
             if not first then
                 local dur = now - info.startedAt
                 L(string.format("SINGULARITY end who=%s dur=%.1fs", info.who, dur))
-                notify(info.mine and "info" or "warning", "Singularity ended", string.format("%s - %.1fs", info.who, dur), 3.0)
+                notify(
+                    info.mine and "info" or "warning",
+                    "Singularity ended",
+                    string.format("%s - %.1fs", info.who, dur),
+                    3.0
+                )
             end
         end
     end
@@ -2587,7 +2629,14 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                             pressAttempt = nil
                         end
                     end
-                    L(string.format("DRIBBLE start tgt=%s from=%s mine=%s", tostring(tgtName), tostring(b:GetAttribute("from")), tostring(isTgt)))
+                    L(
+                        string.format(
+                            "DRIBBLE start tgt=%s from=%s mine=%s",
+                            tostring(tgtName),
+                            tostring(b:GetAttribute("from")),
+                            tostring(isTgt)
+                        )
+                    )
                 elseif dribbleEv then
                     hist[b] = nil
                     recentDeflects[b] = nil
@@ -2692,11 +2741,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                     local alongOut = vec3.Magnitude > 0.5 and vec3.Unit:Dot(vOut) or 0
                     if alongOut > math.max(8, C.minClosing * 0.5) then
                         st.receded = true
-                    elseif
-                        st.receded
-                        and approachV > C.minClosing * 0.35
-                        and now - st.handledAt >= 0.01
-                    then
+                    elseif st.receded and approachV > C.minClosing * 0.35 and now - st.handledAt >= 0.01 then
                         st.receded = false
                         st.handled = false
                         st.kissRearmUntil = nil
@@ -2704,7 +2749,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                         readyAt = now
                         nextPressAt = now
                         lockUntil = 0
-                                            lastDeflectAt = now
+                        lastDeflectAt = now
                     end
                 end
                 -- Point-blank return while still marked handled: after a deflect the replicated
@@ -2724,7 +2769,15 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                     and approachV > math.max(6, C.minClosing * 0.35)
                     and not (pending and pending.ball == b)
                 then
-                    L(string.format("REARM close d=%.0f v=%.0f app=%.0f tgt=%s", d, v.Magnitude, approachV, tostring(isTgt)))
+                    L(
+                        string.format(
+                            "REARM close d=%.0f v=%.0f app=%.0f tgt=%s",
+                            d,
+                            v.Magnitude,
+                            approachV,
+                            tostring(isTgt)
+                        )
+                    )
                     st.handled = false
                     st.kissRearmUntil = nil
                     st.receded = false
@@ -2732,7 +2785,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                     readyAt = now
                     nextPressAt = now
                     lockUntil = 0
-                                    lastDeflectAt = now
+                    lastDeflectAt = now
                 end
                 -- Emergency retry ONLY after >2 RTT if our parry packet was genuinely dropped and ball is still at lethal range
                 if
@@ -2810,10 +2863,20 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                 local justDeflected = recentDeflects[b] and (now - recentDeflects[b] <= 0.35)
                 -- A Dribble owner's bounced ball must never count as a kiss/bounce return:
                 -- it is a bait, and pressing it burns our parry right before the real shot.
-                local kissContext = isTgt or ((st.kissRearmUntil ~= nil or justDeflected) and not tgtDribbler and not dribbleOn)
+                local kissContext = isTgt
+                    or ((st.kissRearmUntil ~= nil or justDeflected) and not tgtDribbler and not dribbleOn)
                 local kissReach = (freshClose and (kissBallCap + 6) or kissBallCap)
                 local kissClosing = approachV > -C.minClosing * 0.5 or d <= range + C.contactMargin or freshClose
-                if not st.handled and fromOk and ballMoving and kissContext and v.Magnitude >= 15 and d <= kissReach and kissClosing and d < kissD then
+                if
+                    not st.handled
+                    and fromOk
+                    and ballMoving
+                    and kissContext
+                    and v.Magnitude >= 15
+                    and d <= kissReach
+                    and kissClosing
+                    and d < kissD
+                then
                     kissBall, kissSt, kissD = b, st, d
                 end
 
@@ -2853,7 +2916,14 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                 if d < followD then
                     followBall, followD = b, d
                 end
-                if isTgt and ballMoving and not stalled and d <= 40 and v.Magnitude >= 10 and approachV > C.minClosing * 0.25 then
+                if
+                    isTgt
+                    and ballMoving
+                    and not stalled
+                    and d <= 40
+                    and v.Magnitude >= 10
+                    and approachV > C.minClosing * 0.25
+                then
                     cloneRushWanted = true
                 end
 
@@ -2982,7 +3052,8 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                                         if est > 260 and (missConf > 0.50 or curving) then
                                             local conf = curving and 0.72 or missConf
                                             local lead = (conf - 0.50) * 0.12 * math.clamp((est - 260) / 180, 0, 1)
-                                            hiEff = math.min(math.min(0.52, 0.26 + extraLat * 1.10 + capBoost), hi + lead)
+                                            hiEff =
+                                                math.min(math.min(0.52, 0.26 + extraLat * 1.10 + capBoost), hi + lead)
                                         end
 
                                         local slowOk = est > 80 or d <= range * 2.2
@@ -3002,7 +3073,12 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                                                 take = true
                                             elseif
                                                 t < lo
-                                                and (straightFast or curving or dribbleFast or d <= range + C.contactMargin + 8)
+                                                and (
+                                                    straightFast
+                                                    or curving
+                                                    or dribbleFast
+                                                    or d <= range + C.contactMargin + 8
+                                                )
                                             then
                                                 take = true
                                             end
@@ -3062,13 +3138,16 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         local tc = closingV > C.minClosing and (clashD - range) / closingV or math.huge
         local maxTc = 0.10 + math.max(0, latency - baseLat)
         local clashIv = (clashD <= 14 or enemyNear <= 12)
-            and math.clamp(
-                math.min(clashD, enemyNear) / math.max(clashBall.AssemblyLinearVelocity.Magnitude, 90),
-                0.016,
-                0.032
-            )
+                and math.clamp(
+                    math.min(clashD, enemyNear) / math.max(clashBall.AssemblyLinearVelocity.Magnitude, 90),
+                    0.016,
+                    0.032
+                )
             or 0.036
-        if (closingV > C.minClosing and tc <= maxTc) or (clashD <= range + C.contactMargin and closingV > -C.minClosing * 0.5) then
+        if
+            (closingV > C.minClosing and tc <= maxTc)
+            or (clashD <= range + C.contactMargin and closingV > -C.minClosing * 0.5)
+        then
             if tryPress(now, clashBall, r, h, "clash", clashD, clashSt, clashIv, tc) then
                 ST.clash = ST.clash + 1
                 fired = true
@@ -3152,7 +3231,9 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
     local lethalD = (lethalBall == panicBall and panicD) or (lethalBall == clashBall and clashD) or abilityD
     local lethalEq = equippedAbility() or ""
     if
-        not training and C.clashAbility and not singularityActive(now)
+        not training
+        and C.clashAbility
+        and not singularityActive(now)
         and defensiveAbilities[lethalEq] == true
         and lethalBall
         and not blocked
@@ -3246,7 +3327,11 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
 end)
 
 L(
-    "autoparry " .. version .. " " .. build .. " mode="
+    "autoparry "
+        .. version
+        .. " "
+        .. build
+        .. " mode="
         .. C.pressMode
         .. " ttr="
         .. C.ttrLo
@@ -4264,8 +4349,11 @@ hookVisualSword = function(ch)
                 return
             end
             if child.Name ~= C.visualSwordName then
-                if child:GetAttribute("_equippedSword") == true and not COSM.realSwordName
-                    and child.Name ~= COSM.appliedSwordName then
+                if
+                    child:GetAttribute("_equippedSword") == true
+                    and not COSM.realSwordName
+                    and child.Name ~= COSM.appliedSwordName
+                then
                     COSM.realSwordName = child.Name
                 end
             elseif child == COSM.swordInst then
@@ -4951,7 +5039,7 @@ if remotesFolder then
                 readyAt = now
                 nextPressAt = now
                 lockUntil = 0
-                            lastDeflectAt = now
+                lastDeflectAt = now
                 if lastTgtBall and now <= kissProximityUntil then
                     local b = lastTgtBall
                     local r, h = root()
@@ -5100,8 +5188,11 @@ function api.unload(fromUi)
         return
     end
     COSM.stopped = true
-    if not COSM.restorePending and not (COSM.swordApplying and COSM.swordApplying.restoring)
-        and (COSM.appliedSwordName or COSM.swordApplying) then
+    if
+        not COSM.restorePending
+        and not (COSM.swordApplying and COSM.swordApplying.restoring)
+        and (COSM.appliedSwordName or COSM.swordApplying)
+    then
         task.spawn(restoreRealSword, lp.Character)
     end
     local deadline = os.clock() + 5
@@ -5149,7 +5240,9 @@ end
 local guiLib = G.NSMW_GUI
 if type(guiLib) ~= "table" or guiLib.version ~= 2 then
     local ok, body = pcall(function()
-        return game:HttpGet("https://raw.githubusercontent.com/88vt/nsmw-hub/e4a5a30ba35da2ce5095ed1b4df79ff75255c87a/ui/lib.luau")
+        return game:HttpGet(
+            "https://raw.githubusercontent.com/88vt/nsmw-hub/e4a5a30ba35da2ce5095ed1b4df79ff75255c87a/ui/lib.luau"
+        )
     end)
     if ok and type(body) == "string" then
         local chunk = loadstring(body)
