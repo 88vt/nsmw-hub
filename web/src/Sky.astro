@@ -1,0 +1,35 @@
+---
+import './sky.css';
+const { title = 'natsumiworld.' } = Astro.props;
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content="An internet home for artists, dreamers & friends. Visit the gallery and read our community journal." />
+    <meta property="og:title" content={title} />
+    <meta property="og:type" content="website" />
+    <link rel="icon" href="/heart0.png" />
+    <script is:inline>
+      const system = matchMedia('(prefers-color-scheme: dark)');
+      let saved;
+      try { saved = localStorage.getItem('sky'); } catch {}
+      function applySky() {
+        const night = saved === 'afterlife' || (saved !== 'heaven' && system.matches);
+        document.documentElement.dataset.sky = night ? 'afterlife' : 'heaven';
+        document.querySelector('link[rel=icon]').href = night ? '/heart1.png' : '/heart0.png';
+      }
+      applySky();
+      system.addEventListener('change', applySky);
+      document.addEventListener('click', event => {
+        if (!event.target.closest('[data-switch]')) return;
+        saved = document.documentElement.dataset.sky === 'heaven' ? 'afterlife' : 'heaven';
+        try { localStorage.setItem('sky', saved); } catch {}
+        applySky();
+      });
+    </script>
+  </head>
+  <body><slot /></body>
+</html>

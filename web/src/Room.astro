@@ -1,0 +1,27 @@
+---
+import Sky from './Sky.astro';
+const { lost = false } = Astro.props;
+---
+<Sky title={`${lost ? '404' : 'Secret Room'} / natsumiworld.`}>
+  <main class:list={['room',{lost}]}>
+    <a href="/"><img src="/wordmark.svg" alt="natsumiworld. home" width="293" /></a>
+    <p>{lost ? '404 / LOST SIGNAL' : <><span class="day">HIDDEN ROOM / POOL 01</span><span class="night">HIDDEN ROOM / WARD 09</span></>}</p>
+    <h1><span class="day">{lost ? 'This floor is missing.' : 'The water is still warm.'}</span><span class="night">{lost ? 'The mall is closed.' : 'No visitors tonight.'}</span></h1>
+    {lost ? <strong>404</strong> : <button data-switch>[ SWITCH SKIES ]</button>}
+    <a href="/">[ BACK TO NATSUMIWORLD. ]</a>
+  </main>
+</Sky>
+<script>
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') location.assign('/'); });
+</script>
+<style>
+  .room{--bg:url(/pool0d.webp);--small:url(/pool0m.webp);display:flex;align-items:center;flex-direction:column;text-align:center;min-height:100svh;padding:4.5vh 12px;gap:10px;background:center/cover var(--bg);font:16px Consolas,monospace;color:var(--light)}
+  :global([data-sky=afterlife]) .room{--bg:url(/ward1d.webp);--small:url(/ward1m.webp)}
+  .room.lost{--bg:url(/mall0d.webp);--small:url(/mall0m.webp)}
+  :global([data-sky=afterlife]) .room.lost{--bg:url(/mall1d.webp);--small:url(/mall1m.webp)}
+  .room>*{text-shadow:0 2px 4px #000}
+  h1{margin-top:auto;font:clamp(36px,6vw,76px)/1 Jacquard,serif;color:white}
+  a,button{min-height:48px;display:grid;place-content:center}
+  a{color:white}img{width:min(55vw,293px)}strong{font:68px/1 Impact,sans-serif}
+  @media(max-aspect-ratio:4/5){.room{background-image:var(--small);font-size:14px}}
+</style>

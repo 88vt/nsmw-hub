@@ -49,8 +49,32 @@ local indexMod = safeReq(Shared, "AnimalIndex")
 local sleighFlow =
     safeReq(Shared and Shared:FindFirstChild("Events") and Shared.Events:FindFirstChild("SleighRun"), "Flow")
 
+local kStealth = {
+    globalCap = 10,
+    globalRefill = 0.9,
+    shotCap = 8,
+    shotRefill = 1.1,
+    utilCap = 4,
+    utilRefill = 0.35,
+    claimCap = 4,
+    claimRefill = 0.22,
+    minGap = 0.14,
+    jitterMin = 0.02,
+    jitterMax = 0.12,
+    breakEveryMin = 240,
+    breakEveryMax = 480,
+    breakMin = 8,
+    breakMax = 18,
+    idleReset = 180,
+    backoffCap = 12,
+    tpCooldown = 4.0,
+    tpMax = 7.0,
+    -- R6 default is 16; 26 stays well short of most server speed check ceilings.
+    maxWalkSpeed = 26,
+}
+
 local state = {
-    version = "snipeanimals-2.2",
+    version = "snipeanimals-2.3",
     gen = ((env.NSMW_SNIPE and env.NSMW_SNIPE.gen) or 0) + 1,
     dead = false,
     conns = {},
@@ -59,6 +83,7 @@ local state = {
     shotsFired = 0,
     kills = 0,
     refused = 0,
+    refuseStreak = 0,
     lastRefuse = "-",
     flyersHit = 0,
     boostClicks = 0,
@@ -70,19 +95,21 @@ local state = {
     gunGameSeq = 0,
     clickedTaps = setmetatable({}, { __mode = "k" }),
     nextShotAt = 0,
+    nextTapAt = 0,
     shotLock = {},
     cfg = {
+        stealthMode = true,
         fullAutoFarm = false,
         cycleMode = true,
-        autoAfkBoost = true,
+        autoAfkBoost = false,
         rareInterrupt = false,
         rareMinRank = 8,
         snipeSecs = 25,
         trainSecs = 25,
         autoSnipe = false,
-        autoMaxScope = true,
-        autoGoLine = true,
-        snipeInterval = 0.36,
+        autoMaxScope = false,
+        autoGoLine = false,
+        snipeInterval = 0.42,
         snipeMode = "Best",
         minStage = 1,
         luckySnipe = false,
@@ -96,16 +123,15 @@ local state = {
         autoUpgFarm = false,
         autoUpgAfk = false,
         autoFrost = false,
-        autoFrostWeather = false,
-        autoChristmasPass = true,
-        autoClaimTrails = true,
-        autoFreeClaims = true,
+        autoChristmasPass = false,
+        autoClaimTrails = false,
+        autoFreeClaims = false,
         autoSleighRun = false,
         autoGunGame = false,
         espAnimals = false,
         espInRangeOnly = true,
         espRareOnly = false,
-        skipCutscene = true,
+        skipCutscene = false,
         hideOtherPets = false,
         hideMyPets = false,
         noFog = false,
@@ -113,13 +139,16 @@ local state = {
         fovOn = false,
         fovVal = 85,
         speedOn = false,
-        speedVal = 30,
-        antiAfk = true,
+        speedVal = 24,
+        antiAfk = false,
     },
     espGui = nil,
     espEntries = {},
     shotCutsceneMod = nil,
     eggHatchMod = nil,
+    scopeMod = nil,
+    invMod = nil,
+    boostIntroOrig = nil,
     origHooks = {},
     fbOrig = nil,
     fogOrig = nil,
@@ -131,23 +160,43 @@ local state = {
     lastEquipAt = 0,
     lastUpgAt = 0,
     lastFrostAt = 0,
-    lastFrostWeatherAt = 0,
     lastPassAt = 0,
     lastEventAt = 0,
     lastSleighAt = 0,
     lastRareInterruptAt = 0,
+    rareReadyAt = 0,
     lastScopeSyncAt = 0,
     lastHatchAt = 0,
     lastFreeClaimAt = 0,
+    lastGunGameScanAt = 0,
+    gunGameMobs = {},
+    lastFlyerAt = 0,
     eventClaimedDone = false,
     cyclePhase = "Snipe",
     cycleSwitchAt = 0,
     lastTargetName = "-",
     inRangeCount = 0,
     totalHerdCount = 0,
+    stealth = {
+        tokensGlobal = kStealth.globalCap,
+        tokensShot = kStealth.shotCap,
+        tokensUtil = kStealth.utilCap,
+        tokensClaim = kStealth.claimCap,
+        refillAt = os.clock(),
+        nextBreakAt = os.clock() + math.random(kStealth.breakEveryMin, kStealth.breakEveryMax),
+        breakUntil = 0,
+        backoffUntil = 0,
+        busy = false,
+        lastAttemptAt = 0,
+        lastTeleportAt = 0,
+        breaks = 0,
+        blocked = 0,
+    },
+    lastSpeedSetAt = 0,
 }
 env.NSMW_SNIPE = state
 local myGen = state.gen
+local syncUiFromCfg
 
 local function say(msg, kind)
     local out = "[nsmw/snipeanimals] " .. tostring(msg)
@@ -163,6 +212,162 @@ end
 local function conn(c)
     state.conns[#state.conns + 1] = c
     return c
+end
+
+-- Stealth budget: client-side pacing only. Server-side gameplay checks still apply.
+local function stealthEnabled()
+    return state.cfg.stealthMode == true
+end
+
+local function stealthBackoff(base)
+    if not stealthEnabled() then
+        return
+    end
+    local s = state.stealth
+    local streak = math.max(1, state.refuseStreak or 0)
+    local wait = math.min(kStealth.backoffCap, base * (2 ^ math.min(streak - 1, 4)))
+    wait += math.random() * 0.35
+    s.backoffUntil = math.max(s.backoffUntil, os.clock() + wait)
+end
+
+local function stealthStep(now)
+    local s = state.stealth
+    local dt = now - s.refillAt
+    if dt > 0 then
+        s.refillAt = now
+        s.tokensGlobal = math.min(kStealth.globalCap, s.tokensGlobal + dt * kStealth.globalRefill)
+        s.tokensShot = math.min(kStealth.shotCap, s.tokensShot + dt * kStealth.shotRefill)
+        s.tokensUtil = math.min(kStealth.utilCap, s.tokensUtil + dt * kStealth.utilRefill)
+        s.tokensClaim = math.min(kStealth.claimCap, s.tokensClaim + dt * kStealth.claimRefill)
+    end
+    if s.lastAttemptAt > 0 and (now - s.lastAttemptAt) >= kStealth.idleReset then
+        -- Idle session resets the rest schedule instead of banking an instant break.
+        s.nextBreakAt = now + math.random(kStealth.breakEveryMin, kStealth.breakEveryMax)
+    end
+    if now >= s.nextBreakAt then
+        s.breakUntil = now + math.random(kStealth.breakMin * 1000, kStealth.breakMax * 1000) / 1000
+        s.nextBreakAt = s.breakUntil + math.random(kStealth.breakEveryMin * 1000, kStealth.breakEveryMax * 1000) / 1000
+        s.breaks += 1
+        say(string.format("stealth rest %.0fs", s.breakUntil - now))
+    end
+end
+
+local function stealthGate(kind, count)
+    if not stealthEnabled() then
+        return true
+    end
+    if not alive() then
+        return false, "unloaded"
+    end
+    local s = state.stealth
+    local waitStarted = os.clock()
+    while s.busy do
+        task.wait(0.02)
+        if not alive() then
+            return false, "unloaded"
+        end
+        if (os.clock() - waitStarted) > 3 then
+            s.blocked += 1
+            return false, "stealth busy"
+        end
+    end
+    s.busy = true
+    local function release(ok, why)
+        s.busy = false
+        return ok, why
+    end
+
+    local now = os.clock()
+    stealthStep(now)
+    if now < s.breakUntil then
+        s.blocked += 1
+        return release(false, string.format("stealth rest %.1fs", s.breakUntil - now))
+    end
+    if now < s.backoffUntil then
+        s.blocked += 1
+        return release(false, string.format("refusal backoff %.1fs", s.backoffUntil - now))
+    end
+
+    local tokKey = "tokensUtil"
+    if kind == "shot" then
+        tokKey = "tokensShot"
+    elseif kind == "claim" then
+        tokKey = "tokensClaim"
+    end
+
+    local cost = math.max(1, math.floor(tonumber(count) or 1))
+    if s.tokensGlobal < cost or s[tokKey] < cost then
+        s.blocked += 1
+        return release(false, "stealth budget")
+    end
+
+    local gap = 0
+    if s.lastAttemptAt > 0 then
+        gap = kStealth.minGap - (now - s.lastAttemptAt)
+    end
+    s.tokensGlobal -= cost
+    s[tokKey] -= cost
+    s.lastAttemptAt = now
+    if gap > 0 then
+        task.wait(gap)
+        if not alive() then
+            return release(false, "unloaded")
+        end
+    end
+    local jitter = kStealth.jitterMin + math.random() * (kStealth.jitterMax - kStealth.jitterMin)
+    if jitter > 0 then
+        task.wait(jitter)
+        if not alive() then
+            return release(false, "unloaded")
+        end
+    end
+    -- Keep refill buckets honest after the waits.
+    local after = os.clock()
+    if after > s.refillAt then
+        local dt = after - s.refillAt
+        s.refillAt = after
+        s.tokensGlobal = math.min(kStealth.globalCap, s.tokensGlobal + dt * kStealth.globalRefill)
+        s.tokensShot = math.min(kStealth.shotCap, s.tokensShot + dt * kStealth.shotRefill)
+        s.tokensUtil = math.min(kStealth.utilCap, s.tokensUtil + dt * kStealth.utilRefill)
+        s.tokensClaim = math.min(kStealth.claimCap, s.tokensClaim + dt * kStealth.claimRefill)
+    end
+    return release(true)
+end
+
+local function fireGuarded(rem, kind, ...)
+    if not rem then
+        return false, "remote missing"
+    end
+    local ok, why = stealthGate(kind, 1)
+    if not ok then
+        return false, why
+    end
+    local args = table.pack(...)
+    local okp, err = pcall(function()
+        rem:FireServer(table.unpack(args, 1, args.n))
+    end)
+    if okp then
+        return true
+    end
+    return false, err
+end
+
+local function invokeGuarded(rem, kind, ...)
+    if not rem then
+        return false, "remote missing"
+    end
+    local ok, why = stealthGate(kind, 1)
+    if not ok then
+        return false, why
+    end
+    local args = table.pack(...)
+    local okp, res = pcall(function()
+        return rem:InvokeServer(table.unpack(args, 1, args.n))
+    end)
+    if okp then
+        return true, res
+    end
+    return false, res
 end
 
 local function fmtNum(n)
@@ -208,6 +413,7 @@ do
                 return
             end
             state.kills += 1
+            state.refuseStreak = 0
             if hid ~= nil then
                 state.shotLock[hid] = nil
             end
@@ -237,17 +443,38 @@ do
             end
             local r = tostring(reason or "refused")
             state.refused += 1
+            state.refuseStreak += 1
             state.lastRefuse = r
             if r == "Wait" then
                 if hid ~= nil then
                     state.shotLock[hid] = nil
                 end
-                state.nextShotAt = math.max(state.nextShotAt, os.clock() + 1.6)
+                stealthBackoff(1.0)
+                state.nextShotAt = math.max(state.nextShotAt, os.clock() + 2.4)
             elseif r == "Line" and state.cfg.autoGoLine then
                 if hid ~= nil then
                     state.shotLock[hid] = nil
                 end
-                state.nextShotAt = math.max(state.nextShotAt, os.clock() + 0.5)
+                stealthBackoff(0.5)
+                state.nextShotAt = math.max(state.nextShotAt, os.clock() + 1.0)
+            else
+                -- Unknown refusal or line refusal while autoGoLine disabled: stop automation.
+                state.cfg.autoSnipe = false
+                state.cfg.fullAutoFarm = false
+                if syncUiFromCfg then
+                    pcall(syncUiFromCfg)
+                end
+                stealthBackoff(1.25)
+                state.nextShotAt = math.max(state.nextShotAt, os.clock() + 3.0)
+            end
+            if state.refuseStreak >= 3 then
+                state.cfg.autoSnipe = false
+                state.cfg.fullAutoFarm = false
+                if syncUiFromCfg then
+                    pcall(syncUiFromCfg)
+                end
+                stealthBackoff(3.0)
+                state.nextShotAt = math.max(state.nextShotAt, os.clock() + 6.0)
             end
         end))
     end
@@ -277,14 +504,18 @@ end
 
 local function syncMaxScope()
     local use = tonumber(lp:GetAttribute("ScopeUse")) or 1
-    if use < 0.999 and (os.clock() - state.lastScopeSyncAt) >= 0.4 then
+    local interval = 0.4
+    if stealthEnabled() then
+        interval = 0.55 + math.random() * 0.65
+    end
+    if use < 0.999 and (os.clock() - state.lastScopeSyncAt) >= interval then
         local rem = remote("ScopeUse")
         if rem then
-            state.lastScopeSyncAt = os.clock()
-            pcall(function()
-                rem:FireServer(1)
-            end)
-            return true
+            local ok = fireGuarded(rem, "util", 1)
+            if ok then
+                state.lastScopeSyncAt = os.clock()
+                return true
+            end
         end
     end
     return false
@@ -368,18 +599,100 @@ local function getScopeLinePos()
     return basePos
 end
 
+local function teleportToPos(pos, label)
+    if typeof(pos) ~= "Vector3" then
+        return false, "invalid teleport position"
+    end
+    local r = myRoot()
+    if not r then
+        return false, "no character"
+    end
+
+    local dest = pos + Vector3.new(0, 3.5, 0)
+    if not stealthEnabled() then
+        pcall(function()
+            r.CFrame = CFrame.new(dest)
+        end)
+        return true, "teleported to " .. label
+    end
+
+    local s = state.stealth
+    local now = os.clock()
+    local since = now - s.lastTeleportAt
+    if s.lastTeleportAt > 0 and since < kStealth.tpCooldown then
+        s.blocked += 1
+        return false, string.format("teleport cooldown %.1fs", kStealth.tpCooldown - since)
+    end
+    s.lastTeleportAt = now
+
+    local startPos = r.Position
+    local distance = (dest - startPos).Magnitude
+    if distance <= 0.25 then
+        pcall(function()
+            local cur = r.CFrame
+            r.CFrame = CFrame.new(dest) * (cur - cur.Position)
+        end)
+        return true, "already at " .. label
+    end
+
+    -- Glide at walk speed instead of a single frame delta; server sees continuous motion.
+    local travelSpeed = 22
+    local deadline = now + math.clamp(distance / travelSpeed + 4, 3, 45)
+    local lastPos = startPos
+    local lastProgressAt = now
+    while alive() do
+        local cr = myRoot()
+        if not cr then
+            return false, "no character"
+        end
+        local delta = dest - cr.Position
+        local d = delta.Magnitude
+        if d <= 1.2 then
+            pcall(function()
+                local cur = cr.CFrame
+                cr.CFrame = CFrame.new(dest) * (cur - cur.Position)
+            end)
+            task.wait(0.06)
+            if not alive() then
+                return false, "unloaded"
+            end
+            local nr = myRoot()
+            if not nr or (nr.Position - dest).Magnitude > kStealth.tpMax then
+                return false, "travel did not stick"
+            end
+            return true, "walked to " .. label
+        end
+
+        local stepDist = math.min(d, travelSpeed * 0.05 * (0.85 + math.random() * 0.3))
+        local nextPos = cr.Position + delta.Unit * stepDist
+        local okStep = pcall(function()
+            local cur = cr.CFrame
+            cr.CFrame = CFrame.new(nextPos) * (cur - cur.Position)
+        end)
+        if not okStep then
+            return false, "travel failed"
+        end
+
+        local curNow = os.clock()
+        if (cr.Position - lastPos).Magnitude >= 0.5 then
+            lastPos = cr.Position
+            lastProgressAt = curNow
+        end
+        if curNow >= deadline or (curNow - lastProgressAt) >= 6 then
+            return false, "travel timeout"
+        end
+
+        task.wait(0.05)
+    end
+    return false, "unloaded"
+end
+
 local function ensureOnShootingLine()
     if lp:GetAttribute("OnScopeLine") == true then
         return true
     end
-    local r = myRoot()
-    if not r then
-        return false
-    end
-    pcall(function()
-        r.CFrame = CFrame.new(getScopeLinePos() + Vector3.new(0, 3, 0))
-    end)
-    return true
+    local ok = teleportToPos(getScopeLinePos(), "Shooting Line")
+    return ok
 end
 
 local function canShootZ(z)
@@ -389,7 +702,18 @@ local function canShootZ(z)
             return res == true
         end
     end
-    return true
+    return false
+end
+
+local function getClientMod(cacheKey, name)
+    if state[cacheKey] ~= nil then
+        return state[cacheKey] or nil
+    end
+    local ps = lp:FindFirstChild("PlayerScripts")
+    local cl = ps and ps:FindFirstChild("Client")
+    local mod = cl and safeReq(cl, name) or nil
+    state[cacheKey] = mod or false
+    return mod
 end
 
 local function pickHerdTarget()
@@ -443,11 +767,21 @@ local function shootOneAnimal()
         syncMaxScope()
     end
     if state.cfg.autoGoLine and lp:GetAttribute("OnScopeLine") ~= true then
-        ensureOnShootingLine()
+        local okTp, tpWhy = ensureOnShootingLine()
+        if not okTp then
+            return false, tpWhy
+        end
+        task.wait(0.22 + math.random() * 0.28)
+        if not alive() or not state.cfg.autoSnipe then
+            return false, "cancelled"
+        end
+    end
+    if lp:GetAttribute("OnScopeLine") ~= true then
+        return false, "not on scope line"
     end
 
     local target, pos, info = pickHerdTarget()
-    if not target then
+    if not target or not target.Parent then
         return false,
             "no target in range (" .. tostring(state.inRangeCount) .. "/" .. tostring(state.totalHerdCount) .. ")"
     end
@@ -455,8 +789,32 @@ local function shootOneAnimal()
     if hid == nil then
         return false, "no HerdId"
     end
+    if not canShootZ(target:GetPivot().Position.Z) then
+        return false, "target out of range"
+    end
+    local scopeMod = getClientMod("scopeMod", "Scope")
+    if scopeMod and type(scopeMod.isActive) == "function" then
+        local okScope, scopeOn = pcall(scopeMod.isActive)
+        if okScope and not scopeOn then
+            return false, "scope not active"
+        end
+    end
 
-    state.shotLock[hid] = os.clock()
+    local okGate = stealthGate("shot", 2)
+    if not okGate then
+        return false, "stealth hold: shot"
+    end
+    local now = os.clock()
+    if not target.Parent or not canShootZ(target:GetPivot().Position.Z) then
+        return false, "target moved"
+    end
+    local lockDur = (herdMod and tonumber(herdMod.KillLock)) or 4.0
+    local lockedAt = state.shotLock[hid]
+    if lockedAt and (now - lockedAt) < lockDur then
+        return false, "target locked"
+    end
+
+    state.shotLock[hid] = now
     state.shotSeq += 1
     local fx = remote("ShotFx")
     if fx and pos then
@@ -464,9 +822,13 @@ local function shootOneAnimal()
             fx:FireServer(pos)
         end)
     end
-    pcall(function()
-        rem:FireServer(hid, state.cfg.luckySnipe == true, state.shotSeq)
+    local okShot = pcall(function()
+        rem:FireServer(hid, state.cfg.luckySnipe == true, tostring(state.shotSeq))
     end)
+    if not okShot then
+        state.shotLock[hid] = nil
+        return false, "HerdShoot failed"
+    end
     state.shotsFired += 1
     state.lastTargetName =
         string.format("%s [%s · S%d]", target.Name, info and info.tier or "?", info and info.stage or 1)
@@ -481,20 +843,37 @@ local function shootOneFlyer()
     if state.cfg.autoMaxScope then
         syncMaxScope()
     end
+    if stealthEnabled() then
+        local now = os.clock()
+        if (now - state.lastFlyerAt) < (1.15 + math.random() * 0.65) then
+            return false
+        end
+        state.lastFlyerAt = now
+    end
     for _, part in ipairs(CollectionService:GetTagged("ShotTarget")) do
         if part and part.Parent and part:IsA("BasePart") and canShootZ(part.Position.Z) then
             local pos = part.Position
             local fx = remote("ShotFx")
+            local okGate = stealthGate("shot", 2)
+            if not okGate then
+                return false
+            end
+            if not part.Parent or not canShootZ(part.Position.Z) then
+                return false, "flyer moved"
+            end
             if fx then
                 pcall(function()
                     fx:FireServer(pos)
                 end)
             end
-            pcall(function()
+            local okShot = pcall(function()
                 rem:FireServer(part, pos)
             end)
-            state.flyersHit += 1
-            return true
+            if okShot then
+                state.flyersHit += 1
+                return true
+            end
+            return false
         end
     end
     return false
@@ -505,9 +884,10 @@ local function equipBestPets()
     if not rem then
         return false, "EggAction missing"
     end
-    pcall(function()
-        rem:FireServer("EquipBest")
-    end)
+    local ok, why = fireGuarded(rem, "util", "EquipBest")
+    if not ok then
+        return false, why or "equip failed"
+    end
     return true, "equipped best pets"
 end
 
@@ -516,13 +896,18 @@ local function sellAllAnimals()
     if not rem then
         return false, "EggAction missing"
     end
-    pcall(function()
-        rem:FireServer("EquipBest")
-    end)
+    local okEq, whyEq = fireGuarded(rem, "util", "EquipBest")
+    if not okEq then
+        return false, whyEq or "equip failed"
+    end
     task.wait(0.15)
-    pcall(function()
-        rem:FireServer("SellAll")
-    end)
+    if not alive() then
+        return false, "unloaded"
+    end
+    local okSale, whySale = fireGuarded(rem, "util", "SellAll")
+    if not okSale then
+        return false, whySale or "sell failed"
+    end
     return true, "sold all unequipped animals"
 end
 
@@ -559,18 +944,20 @@ local function tryUpgradeGun()
     if bestBuy then
         local buyRem = remote("GunShopBuy")
         if buyRem then
-            pcall(function()
-                buyRem:FireServer(bestBuy.Id)
-            end)
+            local okBuy, whyBuy = fireGuarded(buyRem, "util", bestBuy.Id)
+            if not okBuy then
+                return false, whyBuy or "buy failed"
+            end
             say("bought gun #" .. tostring(bestBuy.Id))
             return true, "bought gun #" .. tostring(bestBuy.Id)
         end
     elseif bestOwned > curGun then
         local eqRem = remote("GunShopEquip")
         if eqRem then
-            pcall(function()
-                eqRem:FireServer(bestOwned)
-            end)
+            local okEq, whyEq = fireGuarded(eqRem, "util", bestOwned)
+            if not okEq then
+                return false, whyEq or "equip failed"
+            end
             return true, "equipped gun #" .. tostring(bestOwned)
         end
     end
@@ -593,9 +980,10 @@ local function tryUpgradeFarm()
     if (tonumber(lp:GetAttribute("Money")) or 0) < cost then
         return false, "need $" .. fmtNum(cost)
     end
-    pcall(function()
-        rem:FireServer()
-    end)
+    local okUp, whyUp = fireGuarded(rem, "util")
+    if not okUp then
+        return false, whyUp or "farm upgrade failed"
+    end
     return true, "farm upgrade sent"
 end
 
@@ -627,9 +1015,10 @@ local function tryUpgradeAfk()
     if (tonumber(lp:GetAttribute("Money")) or 0) < cost then
         return false, "need $" .. fmtNum(cost)
     end
-    pcall(function()
-        rem:FireServer()
-    end)
+    local okUp, whyUp = fireGuarded(rem, "util")
+    if not okUp then
+        return false, whyUp or "AFK upgrade failed"
+    end
     return true, "AFK upgrade sent"
 end
 
@@ -641,9 +1030,10 @@ local function claimFreeChest()
     if not rem then
         return false, "FreeChestClaim missing"
     end
-    pcall(function()
-        rem:FireServer()
-    end)
+    local okClaim, whyClaim = fireGuarded(rem, "claim")
+    if not okClaim then
+        return false, whyClaim or "free chest claim failed"
+    end
     return true, "free chest claim sent"
 end
 
@@ -652,25 +1042,24 @@ local function tryFrostMachine()
     if not fr then
         return false, "FrostWeatherRemotes missing"
     end
-    local did = false
-    local cl = fr:FindFirstChild("Claim")
-    if cl and cl:IsA("RemoteFunction") and pcall(function()
-        return cl:InvokeServer()
-    end) then
+    local function trigger(rem)
+        if not rem then
+            return false
+        end
+        if rem:IsA("RemoteFunction") then
+            local ok = invokeGuarded(rem, "claim")
+            return ok
+        elseif rem:IsA("RemoteEvent") then
+            local ok = fireGuarded(rem, "claim")
+            return ok
+        end
+        return false
+    end
+    local did = trigger(fr:FindFirstChild("Claim"))
+    if (tonumber(lp:GetAttribute("FrostShards")) or 0) > 0 and trigger(fr:FindFirstChild("Try")) then
         did = true
     end
-    local tr = fr:FindFirstChild("Try")
-    if
-        tr
-        and tr:IsA("RemoteFunction")
-        and (tonumber(lp:GetAttribute("FrostShards")) or 0) > 0
-        and pcall(function()
-            return tr:InvokeServer()
-        end)
-    then
-        did = true
-    end
-    return did, did and "frost machine invoked" or "nothing to claim/try"
+    return did, did and "frost machine triggered" or "nothing to claim/try"
 end
 
 local function redeemCode(raw)
@@ -682,9 +1071,7 @@ local function redeemCode(raw)
     if not rem then
         return false, "RedeemCode missing"
     end
-    local ok, res = pcall(function()
-        return rem:InvokeServer(code)
-    end)
+    local ok, res = invokeGuarded(rem, "util", code)
     return ok, ok and tostring(res or ("sent " .. code)) or tostring(res)
 end
 
@@ -711,10 +1098,10 @@ local function claimChristmasPass()
         end
         for i, sl in ipairs(slots) do
             if type(sl) == "table" and not sl.Claimed and (tonumber(sl.Got) or 0) >= (tonumber(sl.Goal) or 1) then
-                pcall(function()
-                    rem:FireServer(mode, i)
-                end)
-                count += 1
+                local okClaim = fireGuarded(rem, "claim", mode, i)
+                if okClaim then
+                    count += 1
+                end
             end
         end
     end
@@ -731,16 +1118,16 @@ local function claimChristmasPass()
         local hasPrem = type(passMod.hasPremium) == "function" and select(2, pcall(passMod.hasPremium, lp)) == true
         for t = 1, maxTier do
             if freeBits:sub(t, t) ~= "1" then
-                pcall(function()
-                    rem:FireServer("Tier", "Free", t)
-                end)
-                count += 1
+                local okClaim = fireGuarded(rem, "claim", "Tier", "Free", t)
+                if okClaim then
+                    count += 1
+                end
             end
             if hasPrem and premBits:sub(t, t) ~= "1" then
-                pcall(function()
-                    rem:FireServer("Tier", "Premium", t)
-                end)
-                count += 1
+                local okClaim = fireGuarded(rem, "claim", "Tier", "Premium", t)
+                if okClaim then
+                    count += 1
+                end
             end
         end
     end
@@ -759,11 +1146,11 @@ local function claimTrailsAndEvents()
         if okC and type(list) == "table" then
             for stageName, canClaim in pairs(list) do
                 if canClaim then
-                    pcall(function()
-                        ctRem:FireServer(stageName)
-                    end)
-                    count += 1
-                    state.trailsClaimed += 1
+                    local okClaim = fireGuarded(ctRem, "claim", stageName)
+                    if okClaim then
+                        count += 1
+                        state.trailsClaimed += 1
+                    end
                 end
             end
         end
@@ -771,12 +1158,12 @@ local function claimTrailsAndEvents()
     if not state.eventClaimedDone and lp:GetAttribute("EventRsvpReady") == true then
         local evRem = remote("EventClaim")
         if evRem and evRem:IsA("RemoteFunction") then
-            state.eventClaimedDone = true
-            local okE, res = pcall(function()
-                return evRem:InvokeServer()
-            end)
-            if okE and res then
-                count += 1
+            local okE, res = invokeGuarded(evRem, "claim")
+            if okE then
+                state.eventClaimedDone = true
+                if res then
+                    count += 1
+                end
             end
         end
     end
@@ -788,9 +1175,10 @@ local function claimOfflineEarnings()
     if not rem then
         return false, "OfflineEarnings missing"
     end
-    pcall(function()
-        rem:FireServer("claim")
-    end)
+    local okClaim, whyClaim = fireGuarded(rem, "claim", "claim")
+    if not okClaim then
+        return false, whyClaim or "offline earnings claim failed"
+    end
     return true, "offline earnings claim sent"
 end
 
@@ -804,10 +1192,10 @@ local function tryJoinSleighRun()
         local now = workspace:GetServerTimeNow()
         if okS and type(st) == "table" and type(st.At) == "number" and type(st.End) == "number" then
             if now >= st.At and now < st.End and state.lastSleighAt ~= st.At then
-                state.lastSleighAt = st.At
-                local okJ, res = pcall(function()
-                    return rem:InvokeServer()
-                end)
+                local okJ, res = invokeGuarded(rem, "claim")
+                if okJ then
+                    state.lastSleighAt = st.At
+                end
                 return okJ and res ~= false, okJ and ("Sleigh Run: " .. tostring(res or "joined")) or tostring(res)
             end
             return false, "Sleigh Run portal closed"
@@ -836,27 +1224,21 @@ local function applyPetVisibility()
     end
     for attr, want in pairs({ ShowOtherPets = not state.cfg.hideOtherPets, ShowMyPets = not state.cfg.hideMyPets }) do
         if (lp:GetAttribute(attr) ~= false) ~= want then
+            if rem then
+                local ok = fireGuarded(rem, "util", attr, want)
+                if not ok then
+                    return
+                end
+            end
             pcall(function()
                 lp:SetAttribute(attr, want)
             end)
-            if rem then
-                pcall(function()
-                    rem:FireServer(attr, want)
-                end)
-            end
         end
     end
 end
 
 local function tpPos(pos, label)
-    local r = myRoot()
-    if not r then
-        return false, "no character"
-    end
-    pcall(function()
-        r.CFrame = CFrame.new(pos + Vector3.new(0, 3.5, 0))
-    end)
-    return true, "teleported to " .. label
+    return teleportToPos(pos, label)
 end
 local function tpMyFarm()
     local pos = findMyFarmPos()
@@ -888,7 +1270,7 @@ local function tryRareInterrupt()
         return false
     end
     local now = os.clock()
-    if now < state.nextShotAt or (now - state.lastRareInterruptAt) < 12 then
+    if now < state.nextShotAt or now < (state.rareReadyAt or 0) then
         return false
     end
     local hv = workspace:FindFirstChild("HerdView")
@@ -915,22 +1297,70 @@ local function tryRareInterrupt()
     end
     state.lastRareInterruptAt = now
     say("rare interrupt: sniping " .. bestM.Name .. " (rank " .. tostring(bestRank) .. ")")
-    tpShootingLine()
+    local okTp, tpWhy = tpShootingLine()
+    if not okTp then
+        return false, tpWhy
+    end
     if state.cfg.autoMaxScope then
         syncMaxScope()
     end
-    task.wait(0.20)
+    task.wait(0.22)
+    if not alive() or not bestM.Parent or lp:GetAttribute("OnScopeLine") ~= true then
+        return false
+    end
+    local pAfter = partOf(bestM)
+    if not pAfter or not canShootZ(pAfter.Position.Z) then
+        return false
+    end
+    state.rareReadyAt = os.clock() + 12 + math.random() * 8
+    local scopeMod = getClientMod("scopeMod", "Scope")
+    if scopeMod and type(scopeMod.isActive) == "function" then
+        local okScope, scopeOn = pcall(scopeMod.isActive)
+        if okScope and not scopeOn then
+            return false
+        end
+    end
+    local okGate = stealthGate("shot", 2)
+    if not okGate then
+        return false
+    end
+    if not bestM.Parent then
+        return false
+    end
+    local pGate = partOf(bestM)
+    if not pGate or not canShootZ(pGate.Position.Z) then
+        return false
+    end
+    local fx = remote("ShotFx")
+    if fx then
+        pcall(function()
+            fx:FireServer(pGate.Position)
+        end)
+    end
     state.shotSeq += 1
     state.shotLock[bestHid] = os.clock()
-    pcall(function()
-        rem:FireServer(bestHid, state.cfg.luckySnipe == true, state.shotSeq)
+    local okShot = pcall(function()
+        rem:FireServer(bestHid, state.cfg.luckySnipe == true, tostring(state.shotSeq))
     end)
+    if not okShot then
+        state.shotLock[bestHid] = nil
+        return false
+    end
     state.shotsFired += 1
     state.rareSniped += 1
-    state.nextShotAt = math.max(state.nextShotAt, os.clock() + 4.5)
+    state.nextShotAt = math.max(state.nextShotAt, os.clock() + 4.5 + math.random() * 1.4)
     task.wait(0.35)
-    if not state.cfg.autoSnipe then
-        tpAfkStation()
+    if alive() and not state.cfg.autoSnipe then
+        local backDelay = 0.1
+        if stealthEnabled() then
+            local s = state.stealth
+            backDelay = math.max(0.1, kStealth.tpCooldown - (os.clock() - s.lastTeleportAt) + 0.15)
+        end
+        task.delay(backDelay, function()
+            if alive() and not state.cfg.autoSnipe and state.cfg.rareInterrupt then
+                tpAfkStation()
+            end
+        end)
     end
     return true
 end
@@ -1047,7 +1477,7 @@ local function clickAfkTap(tap)
     end
     state.clickedTaps[tap] = true
     task.spawn(function()
-        task.wait(0.04)
+        task.wait(0.18 + math.random() * 0.28)
         if not alive() or not state.cfg.autoAfkBoost or not tap.Parent then
             return
         end
@@ -1055,16 +1485,19 @@ local function clickAfkTap(tap)
         if not btn or not btn.Parent then
             return
         end
-        if type(firesignal) == "function" and pcall(firesignal, btn.Activated) then
-            state.boostClicks += 1
+        -- Go through the game's own button handler so the server gets the real payload.
+        if type(firesignal) ~= "function" then
             return
         end
-        local r = remote("AfkBoost")
-        if r and r:IsA("RemoteEvent") then
-            state.boostSeq += 1
-            pcall(function()
-                r:FireServer(state.boostSeq)
-            end)
+        local wait = (state.nextTapAt or 0) - os.clock()
+        if wait > 0 then
+            task.wait(wait)
+            if not alive() or not state.cfg.autoAfkBoost or not tap.Parent or not btn.Parent then
+                return
+            end
+        end
+        if pcall(firesignal, btn.Activated) then
+            state.nextTapAt = os.clock() + 0.55 + math.random() * 0.45
             state.boostClicks += 1
         end
     end)
@@ -1158,23 +1591,29 @@ local function applySkipCutscene()
     hookCutsceneFn(state.shotCutsceneMod, "intro", skipNoop)
     hookCutsceneFn(state.eggHatchMod, "play", skipNoop)
     hookCutsceneFn(state.eggHatchMod, "reveal", skipNoop)
-    if state.cfg.skipCutscene then
-        local pg = lp:FindFirstChildOfClass("PlayerGui")
-        local bi = pg and pg:FindFirstChild("BoostIntro")
-        if bi and bi:IsA("ScreenGui") then
+    local pg = lp:FindFirstChildOfClass("PlayerGui")
+    local bi = pg and pg:FindFirstChild("BoostIntro")
+    if bi and bi:IsA("ScreenGui") then
+        if state.cfg.skipCutscene then
+            if state.boostIntroOrig == nil then
+                state.boostIntroOrig = bi.Enabled
+            end
             pcall(function()
                 bi.Enabled = false
+            end)
+        elseif state.boostIntroOrig ~= nil then
+            local orig = state.boostIntroOrig
+            state.boostIntroOrig = nil
+            pcall(function()
+                bi.Enabled = orig
             end)
         end
     end
 end
 
 local function hatchOneEgg()
-    local ps = lp:FindFirstChild("PlayerScripts")
-    local cl = ps and ps:FindFirstChild("Client")
-    local invMod = cl and cl:FindFirstChild("Inventory")
-    local ok, inv = pcall(require, invMod)
-    if not ok or type(inv) ~= "table" or type(inv.state) ~= "table" then
+    local inv = getClientMod("invMod", "Inventory")
+    if type(inv) ~= "table" or type(inv.state) ~= "table" then
         return false, "inventory unavailable"
     end
     local eggKey = nil
@@ -1189,61 +1628,75 @@ local function hatchOneEgg()
     end
     local r = myRoot()
     local pos = r and r.Position or nil
-    if farmMod and type(farmMod.inside) == "function" and (not pos or not farmMod.inside(lp.UserId, pos)) then
-        tpMyFarm()
+    local inFarm = false
+    if pos and farmMod and type(farmMod.inside) == "function" then
+        local okIn, res = pcall(farmMod.inside, lp.UserId, pos)
+        inFarm = okIn and res == true
+    end
+    if not inFarm then
+        local okTp, tpWhy = tpMyFarm()
+        if not okTp then
+            return false, tpWhy
+        end
         task.wait(0.15)
+        if not alive() then
+            return false, "unloaded"
+        end
         r = myRoot()
         pos = r and r.Position or pos
     end
     if not pos then
         return false, "no position"
     end
-    local eggAct = Remotes and Remotes:FindFirstChild("EggAction")
+    local eggAct = remote("EggAction")
     if not eggAct then
         return false, "EggAction missing"
     end
-    pcall(function()
-        eggAct:FireServer("HoldEgg", eggKey)
-    end)
+    local okHold, whyHold = fireGuarded(eggAct, "util", "HoldEgg", eggKey)
+    if not okHold then
+        return false, whyHold or "hold egg failed"
+    end
     task.wait(0.08)
-    pcall(function()
-        eggAct:FireServer("PlaceEgg", pos - Vector3.new(0, 2.5, 0))
-    end)
+    if not alive() then
+        return false, "unloaded"
+    end
+    local okPlace, whyPlace = fireGuarded(eggAct, "util", "PlaceEgg", pos - Vector3.new(0, 2.5, 0))
+    if not okPlace then
+        return false, whyPlace or "place egg failed"
+    end
     task.wait(0.08)
-    pcall(function()
-        eggAct:FireServer("Hold", nil)
-    end)
+    if not alive() then
+        return false, "unloaded"
+    end
+    local okClear, whyClear = fireGuarded(eggAct, "util", "Hold", nil)
+    if not okClear then
+        return false, whyClear or "release egg failed"
+    end
     state.eggsHatched += 1
     return true, "hatched " .. tostring(eggKey)
 end
 
-local function claimFrostWeather()
-    local fw = ReplicatedStorage:FindFirstChild("FrostWeatherRemotes")
-    if not fw then
-        return false, "FrostWeather unavailable"
-    end
-    local fired = false
-    for _, name in ipairs({ "Try", "Claim" }) do
-        local rem = fw:FindFirstChild(name)
-        if rem and rem:IsA("RemoteEvent") then
-            pcall(function()
-                rem:FireServer()
-            end)
-            fired = true
-        end
-    end
-    return fired, fired and "frost weather claimed" or "no frost remotes"
-end
-
 local function stepGunGame()
-    local hitRem = Remotes and Remotes:FindFirstChild("GunGameHit")
+    local hitRem = remote("GunGameHit")
     local r = myRoot()
-    if not hitRem or not r then
+    local h = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+    if not hitRem or not r or not h or h.Health <= 0 then
         return
     end
+    local now = os.clock()
+    if (now - state.lastGunGameScanAt) >= 1.0 + math.random() * 1.3 then
+        state.lastGunGameScanAt = now
+        local found = {}
+        for _, d in ipairs(workspace:GetDescendants()) do
+            if d:IsA("Model") and d:GetAttribute("GunGameMob") ~= nil and d:GetAttribute("Dead") ~= true then
+                found[#found + 1] = d
+            end
+        end
+        state.gunGameMobs = found
+    end
     local best, bestPos, bestDist = nil, nil, math.huge
-    for _, d in ipairs(workspace:GetDescendants()) do
-        if d:IsA("Model") and d:GetAttribute("GunGameMob") ~= nil and d:GetAttribute("Dead") ~= true then
+    for _, d in ipairs(state.gunGameMobs) do
+        if d and d.Parent and d:GetAttribute("Dead") ~= true then
             local p = partOf(d)
             if p then
                 local dist = (p.Position - r.Position).Magnitude
@@ -1257,14 +1710,16 @@ local function stepGunGame()
         return
     end
     local from = r.Position + Vector3.new(0, 1.5, 0)
-    local dir = (bestPos - from)
+    local dir = bestPos - from
     if dir.Magnitude < 0.05 then
         return
     end
     state.gunGameSeq += 1
-    pcall(function()
-        hitRem:FireServer(dir.Unit, { best:GetAttribute("GunGameMob") }, bestPos, from, state.gunGameSeq)
-    end)
+    local okHit =
+        fireGuarded(hitRem, "util", dir.Unit, { best:GetAttribute("GunGameMob") }, bestPos, from, state.gunGameSeq)
+    if not okHit then
+        state.gunGameSeq -= 1
+    end
 end
 
 local function applyLighting()
@@ -1365,9 +1820,12 @@ local function applySpeed()
         if state.speedOrig == nil then
             state.speedOrig = h.WalkSpeed
         end
-        if math.abs(h.WalkSpeed - state.cfg.speedVal) > 0.2 then
+        local wantSpeed = math.clamp(state.cfg.speedVal, 16, kStealth.maxWalkSpeed)
+        local now = os.clock()
+        if math.abs(h.WalkSpeed - wantSpeed) > 0.2 and (now - state.lastSpeedSetAt) >= 0.35 then
+            state.lastSpeedSetAt = now
             pcall(function()
-                h.WalkSpeed = state.cfg.speedVal
+                h.WalkSpeed = wantSpeed
             end)
         end
     elseif state.speedOrig ~= nil then
@@ -1380,7 +1838,6 @@ local function applySpeed()
 end
 
 local cfgFile = "nsmw_snipeanimals.json"
-local syncUiFromCfg
 
 local function saveConfig()
     if type(writefile) ~= "function" then
@@ -1415,6 +1872,11 @@ local function loadConfig()
     end
     for k, v in pairs(data) do
         if state.cfg[k] ~= nil and type(state.cfg[k]) == type(v) then
+            if k == "speedVal" then
+                v = math.clamp(v, 16, kStealth.maxWalkSpeed)
+            elseif k == "snipeInterval" then
+                v = math.clamp(v, 0.40, 1.5)
+            end
             state.cfg[k] = v
         end
     end
@@ -1522,6 +1984,7 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
         toggle(gAuto, "fullAutoFarm", "Full Auto Farm", function(v)
             state.cfg.fullAutoFarm = v
             if v then
+                state.refuseStreak = 0
                 for _, k in ipairs({
                     "autoMaxScope",
                     "autoGoLine",
@@ -1559,7 +2022,7 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
         end)
         toggle(gAuto, "rareInterrupt", "Rare+ Interrupt", function(v)
             state.cfg.rareInterrupt = v
-        end, "12s cooldown while AFK training")
+        end, "12-20s cooldown while AFK training")
         slider(gAuto, "rareMinRank", "Interrupt Min Tier", 5, 15, 1, true, "+", function(v)
             state.cfg.rareMinRank = math.floor(v + 0.5)
         end)
@@ -1573,6 +2036,9 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
         local gSnipe = snipeTab:create_group("Auto Snipe", "right")
         toggle(gSnipe, "autoSnipe", "Auto Snipe in Range", function(v)
             state.cfg.autoSnipe = v
+            if v then
+                state.refuseStreak = 0
+            end
         end)
         toggle(gSnipe, "autoMaxScope", "Auto Max Scope Range", function(v)
             state.cfg.autoMaxScope = v
@@ -1601,7 +2067,7 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
         slider(gSnipe, "minStage", "Min Stage Filter", 1, 18, 1, true, "+", function(v)
             state.cfg.minStage = math.floor(v + 0.5)
         end)
-        slider(gSnipe, "snipeInterval", "Shot Interval", 0.32, 1.5, 0.02, false, "s", function(v)
+        slider(gSnipe, "snipeInterval", "Shot Interval", 0.40, 1.5, 0.02, false, "s", function(v)
             state.cfg.snipeInterval = v
         end)
         gSnipe:create_button(nil, {
@@ -1709,9 +2175,6 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
         end)
         toggle(gEv, "autoFrost", "Auto Frost Machine", function(v)
             state.cfg.autoFrost = v
-        end)
-        toggle(gEv, "autoFrostWeather", "Auto Frost Weather", function(v)
-            state.cfg.autoFrostWeather = v
         end)
         toggle(gEv, "autoSleighRun", "Auto Join Sleigh Run", function(v)
             state.cfg.autoSleighRun = v
@@ -1833,7 +2296,7 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
             state.cfg.speedOn = v
             applySpeed()
         end)
-        slider(gVis, "speedVal", "WalkSpeed", 16, 80, 1, true, "", function(v)
+        slider(gVis, "speedVal", "WalkSpeed", 16, 26, 1, true, "", function(v)
             state.cfg.speedVal = math.floor(v + 0.5)
             if state.cfg.speedOn then
                 applySpeed()
@@ -1878,6 +2341,14 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
         })
 
         local gCfg = utilTab:create_group("Session & Config", "right")
+        toggle(gCfg, "stealthMode", "Stealth Pacing", function(v)
+            state.cfg.stealthMode = v
+            if v then
+                state.stealth.backoffUntil = 0
+            else
+                state.stealth.breakUntil = 0
+            end
+        end, "Token bucket, jitter, breaks, faster refusal backoff")
         toggle(gCfg, "antiAfk", "Anti-AFK", function(v)
             state.cfg.antiAfk = v
         end, "Prevent 20m idle kick")
@@ -1920,6 +2391,17 @@ conn(lp.Idled:Connect(function()
     end
 end))
 
+local function cycleWindow(base)
+    return math.max(8, base + math.random(-3, 4))
+end
+
+local function nextShotGap()
+    local base = math.max(0.40, tonumber(state.cfg.snipeInterval) or 0.42)
+    local jitter = 0.06 + math.random() * 0.26
+    local pause = math.random() < 0.08 and (0.25 + math.random() * 0.55) or 0
+    return base + jitter + pause
+end
+
 task.spawn(function()
     while alive() do
         if state.cfg.fullAutoFarm and state.cfg.cycleMode then
@@ -1929,15 +2411,29 @@ task.spawn(function()
             end
             if now >= state.cycleSwitchAt then
                 if state.cyclePhase == "Snipe" then
-                    state.cyclePhase, state.cycleSwitchAt, state.cfg.autoSnipe =
-                        "Train", now + state.cfg.trainSecs, false
-                    pcall(tpAfkStation)
-                    say("auto farm: training range at AFK Station (" .. tostring(state.cfg.trainSecs) .. "s)")
+                    local okTp, whyTp = tpAfkStation()
+                    if okTp then
+                        state.cyclePhase, state.cycleSwitchAt, state.cfg.autoSnipe =
+                            "Train", now + cycleWindow(state.cfg.trainSecs), false
+                        say("auto farm: training range at AFK Station (" .. tostring(state.cfg.trainSecs) .. "s)")
+                    else
+                        state.cycleSwitchAt = now + math.min(1.5, state.cfg.trainSecs)
+                        if whyTp then
+                            say("auto farm hold: " .. tostring(whyTp))
+                        end
+                    end
                 else
-                    state.cyclePhase, state.cycleSwitchAt, state.cfg.autoSnipe =
-                        "Snipe", now + state.cfg.snipeSecs, true
-                    pcall(tpShootingLine)
-                    say("auto farm: sniping best animals (" .. tostring(state.cfg.snipeSecs) .. "s)")
+                    local okTp, whyTp = tpShootingLine()
+                    if okTp then
+                        state.cyclePhase, state.cycleSwitchAt, state.cfg.autoSnipe =
+                            "Snipe", now + cycleWindow(state.cfg.snipeSecs), true
+                        say("auto farm: sniping best animals (" .. tostring(state.cfg.snipeSecs) .. "s)")
+                    else
+                        state.cycleSwitchAt = now + math.min(1.5, state.cfg.snipeSecs)
+                        if whyTp then
+                            say("auto farm hold: " .. tostring(whyTp))
+                        end
+                    end
                 end
             end
         end
@@ -1949,7 +2445,8 @@ task.spawn(function()
             if os.clock() >= state.nextShotAt then
                 local ok, shot = pcall(shootOneAnimal)
                 if ok and shot then
-                    state.nextShotAt = math.max(state.nextShotAt, os.clock() + math.max(0.35, state.cfg.snipeInterval))
+                    local gap = nextShotGap()
+                    state.nextShotAt = math.max(state.nextShotAt, os.clock() + gap)
                 end
             end
             task.wait(0.10)
@@ -1969,17 +2466,19 @@ task.spawn(function()
             break
         end
         local now = os.clock()
-        if state.cfg.autoEquipBest and (now - state.lastEquipAt) >= 8 then
+        local soldThisTick = false
+        if state.cfg.autoSellAll and (now - state.lastSellAt) >= state.cfg.sellEvery + math.random() * 4 then
+            state.lastSellAt = now
+            soldThisTick = true
+            pcall(sellAllAnimals)
+        end
+        if state.cfg.autoEquipBest and not soldThisTick and (now - state.lastEquipAt) >= 8 + math.random() * 5 then
             state.lastEquipAt = now
             pcall(equipBestPets)
         end
-        if state.cfg.autoSellAll and (now - state.lastSellAt) >= state.cfg.sellEvery then
-            state.lastSellAt = now
-            pcall(sellAllAnimals)
-        end
         if
             (state.cfg.autoBuyGun or state.cfg.autoUpgFarm or state.cfg.autoUpgAfk)
-            and (now - state.lastUpgAt) >= 2.5
+            and (now - state.lastUpgAt) >= 2.5 + math.random() * 2.5
         then
             state.lastUpgAt = now
             if state.cfg.autoBuyGun then
@@ -1992,19 +2491,23 @@ task.spawn(function()
                 pcall(tryUpgradeAfk)
             end
         end
-        if state.cfg.autoFrost and (now - state.lastFrostAt) >= 5 then
+        if state.cfg.autoChristmasPass and (now - state.lastPassAt) >= 6 + math.random() * 5 then
+            state.lastPassAt = now
+            pcall(claimChristmasPass)
+        end
+        if state.cfg.autoClaimTrails and (now - state.lastEventAt) >= 10 + math.random() * 7 then
+            state.lastEventAt = now
+            pcall(claimTrailsAndEvents)
+        end
+        if state.cfg.autoFrost and (now - state.lastFrostAt) >= 5 + math.random() * 5 then
             state.lastFrostAt = now
             pcall(tryFrostMachine)
         end
-        if state.cfg.autoFrostWeather and (now - state.lastFrostWeatherAt) >= 5 then
-            state.lastFrostWeatherAt = now
-            pcall(claimFrostWeather)
-        end
-        if state.cfg.autoHatchEggs and (now - state.lastHatchAt) >= 3 then
+        if state.cfg.autoHatchEggs and (now - state.lastHatchAt) >= 3 + math.random() * 4 then
             state.lastHatchAt = now
             pcall(hatchOneEgg)
         end
-        if state.cfg.autoFreeClaims and (now - state.lastFreeClaimAt) >= 12 then
+        if state.cfg.autoFreeClaims and (now - state.lastFreeClaimAt) >= 12 + math.random() * 8 then
             state.lastFreeClaimAt = now
             if lp:GetAttribute("FreeChestClaimed") ~= true then
                 pcall(claimFreeChest)
@@ -2013,14 +2516,6 @@ task.spawn(function()
             if pg and pg:FindFirstChild("OfflineHud") then
                 pcall(claimOfflineEarnings)
             end
-        end
-        if state.cfg.autoChristmasPass and (now - state.lastPassAt) >= 6 then
-            state.lastPassAt = now
-            pcall(claimChristmasPass)
-        end
-        if state.cfg.autoClaimTrails and (now - state.lastEventAt) >= 10 then
-            state.lastEventAt = now
-            pcall(claimTrailsAndEvents)
         end
         if state.cfg.autoSleighRun then
             pcall(tryJoinSleighRun)
@@ -2033,14 +2528,19 @@ task.spawn(function()
         end
 
         local diceTxt = getDiceSummary()
-        if type(setthreadidentity) == "function" then
-            pcall(setthreadidentity, 8)
-        end
         if lblSnipeLive then
             pcall(function()
+                local rest = 0
+                local s = state.stealth
+                local now = os.clock()
+                if now < s.breakUntil then
+                    rest = math.ceil(s.breakUntil - now)
+                elseif now < s.backoffUntil then
+                    rest = math.ceil(s.backoffUntil - now)
+                end
                 lblSnipeLive:set_text(
                     string.format(
-                        "Range: %d%% (%d pts · S%d) | Line: %s | InRange: %d/%d | Kills: %d | x2: %d",
+                        "Range: %d%% (%d pts · S%d) | Line: %s | InRange: %d/%d | Kills: %d | x2: %d | Rest: %ds",
                         math.floor((tonumber(lp:GetAttribute("ScopeUse")) or 0) * 100 + 0.5),
                         tonumber(lp:GetAttribute("ScopePoints")) or 0,
                         tonumber(lp:GetAttribute("ReachStage")) or 1,
@@ -2048,7 +2548,8 @@ task.spawn(function()
                         state.inRangeCount,
                         state.totalHerdCount,
                         state.kills,
-                        state.boostClicks
+                        state.boostClicks,
+                        rest
                     )
                 )
             end)
@@ -2072,13 +2573,15 @@ task.spawn(function()
     end
 end)
 
+local lastGunGameStepAt = 0
 task.spawn(function()
     while alive() do
         pcall(stepEsp)
         if state.cfg.speedOn then
             pcall(applySpeed)
         end
-        if state.cfg.autoGunGame then
+        if state.cfg.autoGunGame and (os.clock() - lastGunGameStepAt) >= 0.5 + math.random() * 0.6 then
+            lastGunGameStepAt = os.clock()
             pcall(stepGunGame)
         end
         task.wait(0.20)
@@ -2086,30 +2589,38 @@ task.spawn(function()
 end)
 
 local function watchGameEvents()
-    local spawnRem = Remotes and Remotes:FindFirstChild("SpawnAnnounce")
+    local spawnRem = remote("SpawnAnnounce")
     if spawnRem and spawnRem:IsA("RemoteEvent") then
         conn(spawnRem.OnClientEvent:Connect(function(animalId)
             if not alive() or not state.cfg.rareSpawnAlert then
                 return
             end
-            local tier = eggsMod and type(eggsMod.tierOf) == "function" and eggsMod.tierOf(animalId) or "Rare"
-            local shown = eggsMod and type(eggsMod.shown) == "function" and eggsMod.shown(animalId)
-                or tostring(animalId)
+            local tier, shown = "Rare", tostring(animalId)
+            if eggsMod and type(eggsMod.tierOf) == "function" then
+                local okT, v = pcall(eggsMod.tierOf, animalId)
+                if okT and v ~= nil then
+                    tier = tostring(v)
+                end
+            end
+            if eggsMod and type(eggsMod.shown) == "function" then
+                local okS, v = pcall(eggsMod.shown, animalId)
+                if okS and v ~= nil then
+                    shown = tostring(v)
+                end
+            end
             if ui then
                 pcall(function()
-                    ui:notify({ title = "Rare Spawn", text = tostring(tier) .. " " .. tostring(shown), duration = 4 })
+                    ui:notify({ title = "Rare Spawn", text = tier .. " " .. shown, duration = 4 })
                 end)
             end
-            say("rare spawn: " .. tostring(tier) .. " " .. tostring(shown))
+            say("rare spawn: " .. tier .. " " .. shown)
         end))
     end
-    local sleighIntro = Remotes and Remotes:FindFirstChild("SleighRunIntro")
+    local sleighIntro = remote("SleighRunIntro")
     if sleighIntro and sleighIntro:IsA("RemoteEvent") then
         conn(sleighIntro.OnClientEvent:Connect(function()
             if alive() and state.cfg.skipCutscene then
-                pcall(function()
-                    sleighIntro:FireServer("Slope")
-                end)
+                pcall(fireGuarded, sleighIntro, "claim", "Slope")
             end
         end))
     end
@@ -2120,6 +2631,9 @@ local function watchGameEvents()
                 return
             end
             if state.cfg.skipCutscene and ch.Name == "BoostIntro" and ch:IsA("ScreenGui") then
+                if state.boostIntroOrig == nil then
+                    state.boostIntroOrig = ch.Enabled
+                end
                 pcall(function()
                     ch.Enabled = false
                 end)
@@ -2145,9 +2659,14 @@ state.unload = function()
     end)
     pcall(function()
         if state.petVisOrig then
-            state.cfg.hideOtherPets = not state.petVisOrig.ShowOtherPets
-            state.cfg.hideMyPets = not state.petVisOrig.ShowMyPets
+            local showOthers, showMine = state.petVisOrig.ShowOtherPets, state.petVisOrig.ShowMyPets
+            state.cfg.hideOtherPets, state.cfg.hideMyPets = not showOthers, not showMine
             applyPetVisibility()
+            -- Restore local attributes if a stealth gate blocked the remote.
+            pcall(function()
+                lp:SetAttribute("ShowOtherPets", showOthers)
+                lp:SetAttribute("ShowMyPets", showMine)
+            end)
         end
     end)
     pcall(espClearAll)
@@ -2199,6 +2718,20 @@ state.api = {
     tpFrostMachine = tpFrostMachine,
     saveConfig = saveConfig,
     loadConfig = loadConfig,
+    stealthTelemetry = function()
+        local s = state.stealth
+        return {
+            enabled = stealthEnabled(),
+            breaks = s.breaks,
+            blocked = s.blocked,
+            backoffUntil = s.backoffUntil,
+            breakUntil = s.breakUntil,
+            tokensGlobal = s.tokensGlobal,
+            tokensShot = s.tokensShot,
+            tokensUtil = s.tokensUtil,
+            tokensClaim = s.tokensClaim,
+        }
+    end,
     unload = state.unload,
 }
 
@@ -2207,5 +2740,5 @@ pcall(applySkipCutscene)
 pcall(applyPetVisibility)
 pcall(watchAfkBoost)
 pcall(watchGameEvents)
-say("hub ready v2.2 (gen " .. tostring(myGen) .. ")")
+say("hub ready " .. tostring(state.version) .. " (gen " .. tostring(myGen) .. ")")
 return { version = state.version, unload = state.unload }
