@@ -48,6 +48,11 @@ local S = {
     targetSkin = nil,
     playerOverrides = {}, -- [Player] = { kind = "rod"|"skin", name = string }
     playerWatchConns = {}, -- [Player] = { RBXScriptConnection }
+    playerAnimConns = {}, -- [Player] = RBXScriptConnection
+    playerAnimTracks = {}, -- [Player] = { AnimationTrack }
+    playerAnimGuard = {}, -- [Player] = boolean
+    statLockConns = {}, -- [Player] = { RBXScriptConnection }
+    titleLockConns = {}, -- [Player] = { RBXScriptConnection }
     origAnims = setmetatable({}, { __mode = "k" }), -- [Tool] = { [animName] = AnimationId }
     spoofedBagRods = {}, -- { [rodName] = true }
     spoofedVariantGroups = {}, -- { [vg] = true }
@@ -62,6 +67,7 @@ local S = {
     spoofUiBusy = false,
     bagUnlockBusy = false,
     activeBobber = nil,
+    playerBobberOverrides = {}, -- [Player] = bobberName
     activeAccessory = nil,
     activeHalo = nil,
     activeLantern = nil,
@@ -244,7 +250,26 @@ S.selectedCardBg = cardBgNames[1]
 S.selectedCompanion = companionNames[1]
 S.selectedVessel = vesselNames[1]
 
-local animNames = { "idle", "equip", "walk", "throw", "casthold", "waiting", "shake", "pull", "bite", "fighting", "fling", "linesnap" }
+local animNames = { "idle", "equip", "walk", "throw", "cast", "casthold", "hold", "waiting", "shake", "pull", "bite", "fighting", "fling", "linesnap" }
+local animStateAliases = {
+    throw = { "throw", "cast" },
+    cast = { "cast", "throw" },
+    casthold = { "casthold", "hold" },
+    hold = { "hold", "casthold" },
+}
+local defaultFishAnimToState = {}
+do
+    local fishAnimFolder = ReplicatedStorage:FindFirstChild("resources")
+        and ReplicatedStorage.resources:FindFirstChild("animations")
+        and ReplicatedStorage.resources.animations:FindFirstChild("fishing")
+    if fishAnimFolder then
+        for _, c in ipairs(fishAnimFolder:GetChildren()) do
+            if c:IsA("Animation") and c.AnimationId ~= "" then
+                defaultFishAnimToState[c.AnimationId] = c.Name
+            end
+        end
+    end
+end
 local visualTag = "__NSMW_VisualRod"
 
 local function isRodTool(v)
@@ -428,6 +453,151 @@ local function restoreAnims(tool)
     refreshFishingRodClientAnims(tool)
 end
 
+local function playModelAnimations(inst)
+    if not inst then
+        return
+    end
+    local played = {}
+    for _, d in ipairs(inst:GetDescendants()) do
+        if d:IsA("AnimationController") or d:IsA("Humanoid") then
+            local parent = d.Parent
+            local animator = d:FindFirstChildOfClass("Animator")
+            if not animator then
+                animator = Instance.new("Animator")
+                animator.Parent = d
+            end
+            if parent then
+                for _, sub in ipairs(parent:GetDescendants()) do
+                    if sub:IsA("Animation") and sub.AnimationId ~= "" and not played[sub] then
+                        played[sub] = true
+                        pcall(function()
+                            local tr = animator:LoadAnimation(sub)
+                            tr.Looped = true
+                            tr:Play()
+                        end)
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function stopRodAnimHook(player)
+    local p = player or LP
+    local c = S.playerAnimConns[p]
+    if c then
+        pcall(function()
+            c:Disconnect()
+        end)
+        S.playerAnimConns[p] = nil
+    end
+    local tracks = S.playerAnimTracks[p]
+    if tracks then
+        for _, tr in ipairs(tracks) do
+            pcall(function()
+                tr:Stop(0.05)
+            end)
+        end
+        table.clear(tracks)
+        S.playerAnimTracks[p] = nil
+    end
+    S.playerAnimGuard[p] = nil
+end
+
+local function findSrcAnimForState(srcHandle, state)
+    if not srcHandle or not state then
+        return nil
+    end
+    local candidates = animStateAliases[state] or { state }
+    for _, nm in ipairs(candidates) do
+        local a = srcHandle:FindFirstChild(nm)
+        if a and a:IsA("Animation") and a.AnimationId ~= "" then
+            return a
+        end
+    end
+    return nil
+end
+
+local function startRodAnimHook(player, srcHandle)
+    local p = player or LP
+    stopRodAnimHook(p)
+    if not S.cfg.copyAnims or not srcHandle then
+        return
+    end
+    local char = p and p.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local animator = hum and hum:FindFirstChildOfClass("Animator")
+    if not animator then
+        return
+    end
+
+    local animByState = {}
+    local hasAny = false
+    for _, st in ipairs(animNames) do
+        local a = findSrcAnimForState(srcHandle, st)
+        if a then
+            animByState[st] = a
+            hasAny = true
+        end
+    end
+    if not hasAny then
+        return
+    end
+
+    local trackList = {}
+    S.playerAnimTracks[p] = trackList
+
+    local function tryReplace(track)
+        if S.playerAnimGuard[p] or not S.cfg.copyAnims then
+            return
+        end
+        local anim = track and track.Animation
+        if not anim then
+            return
+        end
+        local state = defaultFishAnimToState[anim.AnimationId] or (animByState[track.Name] and track.Name) or (animByState[anim.Name] and anim.Name)
+        if not state then
+            return
+        end
+        local srcAnim = animByState[state]
+        if not srcAnim or anim.AnimationId == srcAnim.AnimationId then
+            return
+        end
+        S.playerAnimGuard[p] = true
+        pcall(function()
+            track:AdjustWeight(0.0001, 0)
+            local newTrack = animator:LoadAnimation(srcAnim)
+            newTrack.Priority = track.Priority
+            newTrack.Looped = (state == "idle" or state == "walk" or state == "waiting" or state == "fighting" or state == "casthold" or state == "hold")
+                and true
+                or track.Looped
+            newTrack:Play(0.06, 1, track.Speed ~= 0 and track.Speed or 1)
+            table.insert(trackList, newTrack)
+            local function stopAndPrune()
+                pcall(function()
+                    newTrack:Stop(0.05)
+                end)
+                local idx = table.find(trackList, newTrack)
+                if idx then
+                    table.remove(trackList, idx)
+                end
+            end
+            track.Stopped:Once(stopAndPrune)
+            track.Ended:Once(stopAndPrune)
+        end)
+        S.playerAnimGuard[p] = false
+    end
+
+    for _, t in ipairs(animator:GetPlayingAnimationTracks()) do
+        tryReplace(t)
+    end
+    S.playerAnimConns[p] = animator.AnimationPlayed:Connect(function(t)
+        if alive() and S.cfg.copyAnims then
+            tryReplace(t)
+        end
+    end)
+end
+
 local function applyAnims(tool, srcHandle)
     local handle = tool:FindFirstChild("handle")
     if not handle or not srcHandle then
@@ -445,10 +615,9 @@ local function applyAnims(tool, srcHandle)
         end
         S.origAnims[tool] = saved
     end
-    for _, animName in ipairs(animNames) do
-        local srcAnim = srcHandle:FindFirstChild(animName)
-        if srcAnim and srcAnim:IsA("Animation") then
-            local dstAnim = handle:FindFirstChild(animName)
+    for _, srcAnim in ipairs(srcHandle:GetChildren()) do
+        if srcAnim:IsA("Animation") and srcAnim.AnimationId ~= "" then
+            local dstAnim = handle:FindFirstChild(srcAnim.Name)
             if dstAnim and dstAnim:IsA("Animation") then
                 dstAnim.AnimationId = srcAnim.AnimationId
             else
@@ -523,7 +692,8 @@ local function applyModelToContainer(container, srcModel, isTool, copyAnims)
     end
 
     clone.Parent = container
-    return true
+    playModelAnimations(clone)
+    return true, cloneHandle
 end
 
 local function fetchSourceModel(kind, name)
@@ -565,9 +735,12 @@ local function applyVisualToPlayer(player, kind, name, copyAnims, swapBack)
     local tool = findRodTool(player)
     local appliedAny = false
     if tool then
-        local ok = applyModelToContainer(tool, srcModel, true, copyAnims)
+        local ok, cloneHandle = applyModelToContainer(tool, srcModel, true, copyAnims)
         if ok then
             appliedAny = true
+            if copyAnims and cloneHandle then
+                startRodAnimHook(player, cloneHandle)
+            end
         end
     end
 
@@ -775,6 +948,7 @@ local function resetPlayerVisual(player)
     if not player then
         return
     end
+    stopRodAnimHook(player)
     for _, tool in ipairs(findRodTools(player)) do
         clearContainerVisual(tool)
     end
@@ -801,7 +975,10 @@ local function reapplyPlayerOverride(player)
         end
         local tool = findRodTool(player)
         if tool and not tool:FindFirstChild(visualTag) then
-            applyModelToContainer(tool, srcModel, true, false)
+            local ok, cloneHandle = applyModelToContainer(tool, srcModel, true, S.cfg.copyAnims)
+            if ok and S.cfg.copyAnims and cloneHandle then
+                startRodAnimHook(player, cloneHandle)
+            end
         end
         if player.Character then
             local rbm = player.Character:FindFirstChild("RodBodyModel")
@@ -814,6 +991,8 @@ end
 
 local applyTitleToPlayer
 local applyPlayerLevelVisual
+local applyBobberToTool
+local clearBobberFromTool
 
 local function unwatchTargetPlayer(player)
     local list = S.playerWatchConns[player]
@@ -832,15 +1011,36 @@ local function watchTargetPlayer(player)
         return
     end
     local list = {}
+    local function hookTargetTool(tool)
+        if not tool or not tool:IsA("Tool") then
+            return
+        end
+        list[#list + 1] = tool.ChildAdded:Connect(function(ch)
+            if alive() and ch.Name == "bobber" and S.playerBobberOverrides[player] then
+                task.defer(applyBobberToTool, tool, S.playerBobberOverrides[player])
+            end
+        end)
+        if S.playerBobberOverrides[player] and tool:FindFirstChild("bobber") then
+            task.defer(applyBobberToTool, tool, S.playerBobberOverrides[player])
+        end
+    end
     local function hookContainer(inst)
         if not inst then
             return
         end
+        for _, ch in ipairs(inst:GetChildren()) do
+            if ch:IsA("Tool") then
+                hookTargetTool(ch)
+            end
+        end
         list[#list + 1] = inst.ChildAdded:Connect(function(child)
-            if not alive() or not S.playerOverrides[player] then
+            if not alive() then
                 return
             end
-            if child:IsA("Tool") or child.Name == "RodBodyModel" then
+            if child:IsA("Tool") then
+                hookTargetTool(child)
+            end
+            if S.playerOverrides[player] and (child:IsA("Tool") or child.Name == "RodBodyModel") then
                 task.defer(reapplyPlayerOverride, player)
             end
         end)
@@ -890,7 +1090,10 @@ local function reapplyActive()
         end
         local tool = findRodTool(LP)
         if tool and not tool:FindFirstChild(visualTag) then
-            applyModelToContainer(tool, srcModel, true, S.cfg.copyAnims)
+            local ok, cloneHandle = applyModelToContainer(tool, srcModel, true, S.cfg.copyAnims)
+            if ok and S.cfg.copyAnims and cloneHandle then
+                startRodAnimHook(LP, cloneHandle)
+            end
         end
         if tool then
             applySpoofedUiName(tool, kind, name)
@@ -920,8 +1123,6 @@ local function disconnectList(list)
     table.clear(list)
 end
 
-local applyBobberToTool
-local clearBobberFromTool
 local applyCharAttachment
 local hookBobberTool
 
@@ -1533,7 +1734,9 @@ applyBobberToTool = function(tool, bobberName)
         return
     end
     clearTagged(bobber, "__NSMW_VisualBobber")
-    local ok, src = pcall(assets.getAsync, "bobber", bobberName, 10)
+    local bobData = bobbersMod and bobbersMod.Bobbers and bobbersMod.Bobbers[bobberName]
+    local assetKey = (type(bobData) == "table" and bobData.OverrideModel) or bobberName
+    local ok, src = pcall(assets.getAsync, "bobber", assetKey, 10)
     if not ok or not src then
         return
     end
@@ -1554,6 +1757,7 @@ applyBobberToTool = function(tool, bobberName)
         weldPartTo(bobber, anchor, CFrame.new(), nil, clone)
     end
     clone.Parent = bobber
+    playModelAnimations(clone)
 end
 
 clearBobberFromTool = function(tool)
@@ -1624,6 +1828,7 @@ applyCharAttachment = function(kind, name, tag, limbName, offsetCFrame, hideFigP
     end
     weldPartTo(limb, anchor, offsetCFrame, nil, clone)
     clone.Parent = char
+    playModelAnimations(clone)
     return true, "Applied " .. tostring(name)
 end
 
@@ -1921,19 +2126,60 @@ local function syncTabProfileTitle()
     end
 end
 
+local function clearTitleLocks(player)
+    local list = S.titleLockConns[player]
+    if list then
+        for _, c in ipairs(list) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        S.titleLockConns[player] = nil
+    end
+end
+
 applyTitleToPlayer = function(player, titleName)
+    clearTitleLocks(player)
     local lbl = getOverheadTitleLabel(player)
     if not lbl then
         return false, "overhead title label not found"
     end
     local ok, msg = applyTitleToLabel(lbl, player, titleName)
     if ok then
+        local busy = false
+        local expectedText = lbl.Text
+        local locks = {}
+        locks[#locks + 1] = lbl:GetPropertyChangedSignal("Text"):Connect(function()
+            if busy or not alive() then
+                return
+            end
+            local wanted = (player == LP) and S.activeTitle or S.playerTitleOverrides[player]
+            if wanted == titleName and lbl.Text ~= expectedText then
+                busy = true
+                applyTitleToLabel(lbl, player, titleName)
+                expectedText = lbl.Text
+                busy = false
+            end
+        end)
+        locks[#locks + 1] = lbl:GetPropertyChangedSignal("Visible"):Connect(function()
+            if busy or not alive() then
+                return
+            end
+            local wanted = (player == LP) and S.activeTitle or S.playerTitleOverrides[player]
+            if wanted == titleName and not lbl.Visible then
+                busy = true
+                lbl.Visible = true
+                busy = false
+            end
+        end)
+        S.titleLockConns[player] = locks
         task.defer(syncTabProfileTitle)
     end
     return ok, msg
 end
 
 local function restorePlayerTitle(player)
+    clearTitleLocks(player)
     restoreTitleLabel(getOverheadTitleLabel(player))
     task.defer(syncTabProfileTitle)
 end
@@ -2075,6 +2321,7 @@ local function applyCompanionVisual(compName)
     local offset = typeof(data.FollowOffset) == "Vector3" and CFrame.new(data.FollowOffset) or CFrame.new(-4, 0, 1.5)
     weldPartTo(hrp, anchor, offset, nil, clone)
     clone.Parent = char
+    playModelAnimations(clone)
     return true, "Spawned companion: " .. compName
 end
 
@@ -2210,6 +2457,7 @@ local function applyBoatVisual(vesselName)
     end
     weldPartTo(base, cloneBase, CFrame.new(), nil, clone)
     clone.Parent = boat
+    playModelAnimations(clone)
     return true, "Replaced boat visual with " .. vesselName
 end
 
@@ -2240,29 +2488,69 @@ local function restoreVisualLabel(lbl)
     end
 end
 
+local function clearStatLocks(player)
+    local list = S.statLockConns[player]
+    if list then
+        for _, c in ipairs(list) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        S.statLockConns[player] = nil
+    end
+end
+
+local function lockStatLabel(player, lbl, newText, checkFn)
+    if not lbl or not lbl:IsA("TextLabel") then
+        return
+    end
+    setVisualLabel(lbl, newText)
+    local list = S.statLockConns[player]
+    if not list then
+        list = {}
+        S.statLockConns[player] = list
+    end
+    local busy = false
+    list[#list + 1] = lbl:GetPropertyChangedSignal("Text"):Connect(function()
+        if busy or not alive() or not checkFn() then
+            return
+        end
+        if lbl.Text ~= newText then
+            busy = true
+            lbl.Text = newText
+            busy = false
+        end
+    end)
+end
+
 applyPlayerLevelVisual = function(player, levelNum)
     if not player or not levelNum then
         return false, "invalid player or level"
     end
     S.statSpoofedLevel[player] = levelNum
+    local function isActive()
+        return S.statSpoofedLevel[player] == levelNum
+    end
+    local plain = tostring(math.floor(levelNum))
+    local formatted = formatCommas(levelNum)
     local row = getPlayerListRow(player)
     if row then
-        setVisualLabel(row:FindFirstChild("Level"), formatCommas(levelNum))
+        lockStatLabel(player, row:FindFirstChild("Level"), formatted, isActive)
     end
     local char = player.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     local userGui = hrp and hrp:FindFirstChild("user")
     if userGui then
-        setVisualLabel(userGui:FindFirstChild("level", true), "Level: " .. formatCommas(levelNum))
+        lockStatLabel(player, userGui:FindFirstChild("level", true), "Level: " .. plain, isActive)
     end
     if player == LP then
         local hud = LP:FindFirstChild("PlayerGui") and LP.PlayerGui:FindFirstChild("hud")
         local sz = hud and hud:FindFirstChild("safezone")
         if sz then
-            setVisualLabel(sz:FindFirstChild("lvl"), "Level " .. formatCommas(levelNum))
+            lockStatLabel(player, sz:FindFirstChild("lvl"), "Level " .. plain, isActive)
         end
     end
-    return true, "Set Level to " .. formatCommas(levelNum) .. " (" .. player.Name .. ")"
+    return true, "Set Level to " .. plain .. " (" .. player.Name .. ")"
 end
 
 local function applyPlayerCoinsVisual(player, coinsNum)
@@ -2270,18 +2558,22 @@ local function applyPlayerCoinsVisual(player, coinsNum)
         return false, "invalid player or C$"
     end
     S.statSpoofedCoins[player] = coinsNum
+    local function isActive()
+        return S.statSpoofedCoins[player] == coinsNum
+    end
+    local formatted = formatCommas(coinsNum)
     local row = getPlayerListRow(player)
     if row then
-        setVisualLabel(row:FindFirstChild("C$"), formatCommas(coinsNum))
+        lockStatLabel(player, row:FindFirstChild("C$"), formatted, isActive)
     end
     if player == LP then
         local hud = LP:FindFirstChild("PlayerGui") and LP.PlayerGui:FindFirstChild("hud")
         local sz = hud and hud:FindFirstChild("safezone")
         if sz then
-            setVisualLabel(sz:FindFirstChild("coins"), formatCommas(coinsNum) .. " C$")
+            lockStatLabel(player, sz:FindFirstChild("coins"), formatted .. " C$", isActive)
         end
     end
-    return true, "Set C$ to " .. formatCommas(coinsNum) .. " (" .. player.Name .. ")"
+    return true, "Set C$ to " .. formatted .. " (" .. player.Name .. ")"
 end
 
 local function applyStreakVisual(streakNum)
@@ -2306,6 +2598,7 @@ local function applyStreakVisual(streakNum)
 end
 
 local function restorePlayerStatsVisual(player)
+    clearStatLocks(player)
     local row = getPlayerListRow(player)
     if row then
         restoreVisualLabel(row:FindFirstChild("Level"))
@@ -2493,8 +2786,21 @@ function S.unload()
     for p in pairs(S.playerOverrides) do
         resetPlayerVisual(p)
     end
+    for p in pairs(S.playerBobberOverrides) do
+        clearBobberFromTool(findRodTool(p))
+    end
+    S.playerBobberOverrides = {}
+    for p in pairs(S.playerAnimConns) do
+        stopRodAnimHook(p)
+    end
     for p in pairs(S.playerWatchConns) do
         unwatchTargetPlayer(p)
+    end
+    for p in pairs(S.titleLockConns) do
+        clearTitleLocks(p)
+    end
+    for p in pairs(S.statLockConns) do
+        clearStatLocks(p)
     end
     for p in pairs(S.playerTitleOverrides) do
         restorePlayerTitle(p)
@@ -2656,6 +2962,12 @@ local function buildRodsTab(ui, toast)
         default = S.cfg.copyAnims,
         callback = function(v)
             S.cfg.copyAnims = v
+            if not v then
+                stopRodAnimHook(LP)
+                for p in pairs(S.playerOverrides) do
+                    stopRodAnimHook(p)
+                end
+            end
         end,
     })
     gOpts:create_toggle({
@@ -2724,11 +3036,15 @@ local function buildRodsTab(ui, toast)
     conn(Players.PlayerAdded:Connect(refreshPlayerList))
     conn(Players.PlayerRemoving:Connect(function(p)
         S.playerOverrides[p] = nil
+        S.playerBobberOverrides[p] = nil
         S.playerTitleOverrides[p] = nil
         S.playerGradOverrides[p] = nil
         S.playerCardBgOverrides[p] = nil
         S.statSpoofedLevel[p] = nil
         S.statSpoofedCoins[p] = nil
+        stopRodAnimHook(p)
+        clearTitleLocks(p)
+        clearStatLocks(p)
         unwatchTargetPlayer(p)
         task.defer(refreshPlayerList)
     end))
@@ -2751,7 +3067,7 @@ local function buildRodsTab(ui, toast)
             end
             toast("Streaming " .. tostring(S.targetRod) .. " for " .. target.Name .. "...")
             task.spawn(function()
-                local ok, appliedAny = applyVisualToPlayer(target, "rod", S.targetRod, false, true)
+                local ok, appliedAny = applyVisualToPlayer(target, "rod", S.targetRod, S.cfg.copyAnims, true)
                 if ok then
                     S.playerOverrides[target] = { kind = "rod", name = S.targetRod }
                     watchTargetPlayer(target)
@@ -2784,7 +3100,7 @@ local function buildRodsTab(ui, toast)
             end
             toast("Streaming " .. tostring(S.targetSkin) .. " for " .. target.Name .. "...")
             task.spawn(function()
-                local ok, appliedAny = applyVisualToPlayer(target, "skin", S.targetSkin, false, true)
+                local ok, appliedAny = applyVisualToPlayer(target, "skin", S.targetSkin, S.cfg.copyAnims, true)
                 if ok then
                     S.playerOverrides[target] = { kind = "skin", name = S.targetSkin }
                     watchTargetPlayer(target)
@@ -2806,6 +3122,8 @@ local function buildRodsTab(ui, toast)
             local target = S.targetPlayerName and Players:FindFirstChild(S.targetPlayerName)
             if target then
                 S.playerOverrides[target] = nil
+                S.playerBobberOverrides[target] = nil
+                clearBobberFromTool(findRodTool(target))
                 unwatchTargetPlayer(target)
                 resetPlayerVisual(target)
                 toast("Restored " .. target.Name)
@@ -2851,6 +3169,37 @@ local function buildCosmeticsTab(ui, toast)
             S.activeBobber = nil
             clearBobberFromTool(findRodTool(LP))
             toast("Restored original bobber")
+        end,
+    })
+    gBobber:create_button(nil, {
+        title = "Apply Bobber (Target Player)",
+        button_text = "Apply Target",
+        callback = function()
+            local target = resolveTargetPlayer(toast)
+            if not target then
+                return
+            end
+            S.playerBobberOverrides[target] = S.selectedBobber
+            watchTargetPlayer(target)
+            local t = findRodTool(target)
+            if t and t:FindFirstChild("bobber") then
+                task.spawn(applyBobberToTool, t, S.selectedBobber)
+            end
+            toast("Target bobber set to " .. tostring(S.selectedBobber) .. " -> " .. target.Name)
+        end,
+    })
+    gBobber:create_button(nil, {
+        title = "Reset Target Bobber",
+        button_text = "Reset Target",
+        callback = function()
+            local target = S.targetPlayerName and Players:FindFirstChild(S.targetPlayerName)
+            if target then
+                S.playerBobberOverrides[target] = nil
+                clearBobberFromTool(findRodTool(target))
+                toast("Restored bobber for " .. target.Name)
+            else
+                toast("No target player selected")
+            end
         end,
     })
 
