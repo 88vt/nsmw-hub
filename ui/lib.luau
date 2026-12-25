@@ -818,10 +818,18 @@ local function txt(parent, props)
     return label
 end
 
+local setThreadId = setthreadidentity or (syn and syn.set_thread_identity)
+local function elevate()
+    if setThreadId then
+        pcall(setThreadId, 8)
+    end
+end
+
 local function safeCall(fnRef, ...)
     if type(fnRef) ~= "function" then
         return
     end
+    elevate()
     local ok, err = pcall(fnRef, ...)
     if not ok then
         warn("[nsmw/ui] " .. tostring(err))
@@ -1154,6 +1162,7 @@ local function attachToggle(ctx, g, flag, opts)
             Text = "",
             ZIndex = 8,
         }).Activated:Connect(function()
+            elevate()
             m:set_value(not state)
         end)
         render = function(anim)
@@ -1218,6 +1227,7 @@ local function attachToggle(ctx, g, flag, opts)
             Text = "",
             ZIndex = 7,
         }).Activated:Connect(function()
+            elevate()
             m:set_value(not state)
         end)
         if wantKey then
@@ -1461,6 +1471,7 @@ local function attachSlider(ctx, g, flag, opts)
         )
     end
     hitBar.InputBegan:Connect(function(i)
+        elevate()
         if not isPress(i) or ctx.drag then
             return
         end
@@ -1503,6 +1514,7 @@ local function attachSlider(ctx, g, flag, opts)
         end)
     end)
     valTxt.FocusLost:Connect(function()
+        elevate()
         local n = tonumber((valTxt.Text:gsub(",", "."):gsub("[^%d%.%-]", "")))
         tween(valBox, 0.2, { BackgroundTransparency = 1 })
         tween(valSt, 0.2, { Color = ctx.theme.line, Transparency = 1 })
@@ -1717,6 +1729,7 @@ local function attachDropdown(ctx, g, flag, opts)
                 tween(b, 0.12, { BackgroundTransparency = o == cur and 0.9 or 1 })
             end)
             b.Activated:Connect(function()
+                elevate()
                 ctx.closeDrops()
                 m:set_value(o)
             end)
@@ -1802,6 +1815,7 @@ local function attachDropdown(ctx, g, flag, opts)
     end
 
     field.Activated:Connect(function()
+        elevate()
         local opening = not isOpen
         ctx.closeDrops()
         if opening then
@@ -1896,11 +1910,13 @@ local function attachButton(ctx, g, flag, opts)
     r:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitLabel)
     fitLabel()
     b.Activated:Connect(function()
+        elevate()
         if busy then
             return
         end
         busy = true
         local ok = safeCall(opts.callback)
+        elevate()
         busy = false
         if not b.Parent then
             return
@@ -1973,6 +1989,7 @@ local function attachTextbox(ctx, g, flag, opts)
         tween(fst, 0.2, { Color = ctx.acc })
     end)
     tb.FocusLost:Connect(function(enter)
+        elevate()
         tween(fst, 0.16, { Color = ctx.theme.line })
         saveText()
         safeCall(opts.callback, tb.Text, enter)

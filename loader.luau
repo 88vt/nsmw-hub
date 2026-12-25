@@ -3,6 +3,8 @@ local base = "https://raw.githubusercontent.com/88vt/nsmw-hub/main/"
 
 -- Matches all sub-places of multi-place experiences.
 local universes = {
+    [5750914919] = "fisch",
+    [6701277882] = "fishit",
     [9289091799] = "dance",
     [10740316645] = "anime",
     [10776505075] = "buildanai",
