@@ -55,17 +55,34 @@ local function calStep(corr, meanErr)
     return math.clamp(nextCorr, -0.08, 0.08)
 end
 
--- pure: gym buff active?
 local function gymPumped(pumpedUntil, now)
     return (tonumber(pumpedUntil) or 0) > now
 end
 
--- pure: server time at which to release a shot so elapsed == target (minus lead).
 local function greenReleaseAt(shooting, target, lead)
     return (tonumber(shooting) or 0) + (tonumber(target) or 0) - (tonumber(lead) or 0)
 end
 
--- pure: bond value for a pet name inside PetBonds ("koro:24,mikan:8").
+local function clampSpeed(speed, cap)
+    local s, c = tonumber(speed) or 0, tonumber(cap) or 0
+    if c <= 0 then
+        return s
+    end
+    return math.min(s, c)
+end
+
+local function shootDue(inMode, holding, shooting)
+    return inMode == true and holding == true and shooting == nil
+end
+
+local function stealDue(inMode, holdingSelf, oppHolding, dist, debounce)
+    return inMode == true
+        and holdingSelf ~= true
+        and oppHolding == true
+        and (tonumber(dist) or 999) <= 5
+        and debounce ~= true
+end
+
 local function bondOf(bonds, name)
     if type(bonds) ~= "string" or type(name) ~= "string" then
         return 0
@@ -80,7 +97,6 @@ local function bondOf(bonds, name)
     return 0
 end
 
--- pure: format the highest-ratio awakening progress entry (style, stage, progress/goal).
 local function awakeningLine(entries)
     local best
     for _, entry in ipairs(entries or {}) do
@@ -105,7 +121,6 @@ local function awakeningLine(entries)
     return string.format("%s s%d %d/%d", best.style, best.stage, best.progress, best.goal)
 end
 
--- pure: safe arithmetic evaluator for ClassQuiz Maths ("12 + 7 * 2", "8 × 3").
 local function evalArith(expr)
     if type(expr) ~= "string" then
         return nil
@@ -217,7 +232,6 @@ local function evalArith(expr)
     return value
 end
 
--- pure: pick the Maths choice matching the evaluated expression.
 local function solveMaths(text, choices)
     if type(text) ~= "string" or type(choices) ~= "table" then
         return nil
@@ -250,23 +264,24 @@ local function solveMaths(text, choices)
     return nil
 end
 
--- pure: ESP label text, e.g. "[NPC] Daiki | 12m · fight/green".
-local function espLabel(category, name, dist, tag)
+local function espLabel(category, name, dist, tag, hp, maxHp)
     local text = string.format("[%s] %s | %dm", tostring(category), tostring(name), math.floor((tonumber(dist) or 0) + 0.5))
+    local max = tonumber(maxHp)
+    if type(hp) == "number" and max and max > 0 then
+        text = text .. string.format(" · %dhp", math.max(math.floor(hp), 0))
+    end
     if type(tag) == "string" and tag ~= "" then
         text = text .. " · " .. tag
     end
     return text
 end
 
--- pure: whether a ProximityPrompt is an Open/Close window prompt.
 local function isWindowPrompt(action, objectText)
     local a = string.lower(tostring(action or ""))
     local o = string.lower(tostring(objectText or ""))
     return a:find("window", 1, true) ~= nil or o:find("window", 1, true) ~= nil
 end
 
--- pure: look up a previously learned Sheet answer by question text.
 local function sheetChoice(text, choices, bank)
     if type(text) ~= "string" or type(choices) ~= "table" or type(bank) ~= "table" then
         return nil
@@ -298,6 +313,16 @@ if not game then
     assert(sheetChoice("new", { "A" }, {}) == nil)
     assert(espLabel("NPC", "Daiki", 12.4, "fight") == "[NPC] Daiki | 12m · fight")
     assert(espLabel("Player", "tot", 3.6, "") == "[Player] tot | 4m")
+    assert(espLabel("NPC", "Daiki", 12.4, "fight", 85.7, 100) == "[NPC] Daiki | 12m · 85hp · fight")
+    assert(espLabel("Pets", "koro", 2, "", nil, 100) == "[Pets] koro | 2m")
+    assert(clampSpeed(200, 150) == 150 and clampSpeed(50, 150) == 50 and clampSpeed(90, 0) == 90)
+    assert(shootDue(true, true, nil) and not shootDue(true, true, 1.5) and not shootDue(false, true, nil))
+    assert(stealDue(true, false, true, 4, false))
+    assert(not stealDue(true, true, true, 4, false))
+    assert(not stealDue(true, false, false, 4, false))
+    assert(not stealDue(true, false, true, 9, false))
+    assert(not stealDue(true, false, true, 4, true))
+    assert(not stealDue(false, false, true, 4, false))
     assert(isWindowPrompt("Open window", "Window"))
     assert(isWindowPrompt("Browse", "Window"))
     assert(not isWindowPrompt("Open", "Dumpster"))
@@ -347,19 +372,43 @@ if not game then
     return
 end
 
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local VIM = game:GetService("VirtualInputManager")
+local HttpService = game:GetService("HttpService")
+
+local S = {
+    grindBusy = false, grindRetry = 0, gymNext = 0, watcherAt = 0, pityNote = 0,
+    vendNext = 0, bChecked = 0, bInst = nil, songNext = 0, songBusy = false, quizNext = 0,
+    fmBlockUntil = 0, fmEquip = 0, fmFace = 0, fmHeavy = 0, fmEvasive = 0, fmTp = 0,
+    awkAt = 0, reviveNext = 0, reviveBusy = false, bNext = { mode = 0, shoot = 0, steal = 0 },
+    codesDone = {}, clientInst = nil, clientCheckedAt = 0, renderConn = nil,
+    espTargets = { npcs = {}, pets = {}, players = {} },
+}
 local library = assert(getgenv().NSMW_GUI, "Load Gakuran through loader.luau")
-local player = game:GetService("Players").LocalPlayer
-local version = "0.9.13"
+local player = Players.LocalPlayer
+local version = "0.10.0"
 local running = true
 local clearEsp
+local cleanupMovement
+local startSongNow
 local ui = library.new({
     title = "natsumiworld. · Gakuran",
     config_path = "NSMW_UI/gakuran.json",
     intro_duration = 0,
     on_unload = function()
         running = false
+        if S.renderConn then
+            S.renderConn:Disconnect()
+            S.renderConn = nil
+        end
         if clearEsp then
             clearEsp()
+        end
+        if cleanupMovement then
+            cleanupMovement()
         end
     end,
 })
@@ -369,10 +418,24 @@ local statsTab = ui:create_tab("Progression", "file:panels", "Main")
 local function label(group, title)
     return group:create_label({ title = title, text = "—" })
 end
+local rowText = setmetatable({}, { __mode = "k" })
 local function put(row, text)
-    if row:get_text() ~= text then
-        row:set_text(text)
+    if rowText[row] == text then
+        return
     end
+    rowText[row] = text
+    -- labels die on unload; a dead row must never kill a tick mid-flight
+    pcall(function()
+        if row:get_text() ~= text then
+            row:set_text(text)
+        end
+    end)
+end
+local function firePrompt(prompt)
+    if type(fireproximityprompt) ~= "function" or not prompt then
+        return false
+    end
+    return pcall(fireproximityprompt, prompt, 1)
 end
 local function toggle(group, flag, title, default, callback)
     return group:create_toggle(flag, { title = title, default = default, keybind = false, callback = callback })
@@ -404,12 +467,12 @@ local function hotUnitModule(unitName)
     return nil
 end
 
--- Rhythm tab: controls left, status + notes right.
-local rhythmGroup = rhythmTab:create_group("Auto Play", "left")
-local autoPerfect = toggle(rhythmGroup, "AutoPerfectRhythm", "Auto perfect rhythm", false)
-local leadSlider = slider(rhythmGroup, "RhythmLeadMs", "Timing lead", -80, 80, 0, "ms")
-local presetByInstrument = {}
-local presetDropdown = rhythmGroup:create_dropdown("RhythmPreset", {
+local W = {}
+W.rg = rhythmTab:create_group("Auto Play", "left")
+W.autoPerfect = toggle(W.rg, "AutoPerfectRhythm", "Auto perfect rhythm", false)
+W.lead = slider(W.rg, "RhythmLeadMs", "Timing lead", -80, 80, 0, "ms")
+W.presetByInst = {}
+W.preset = W.rg:create_dropdown("RhythmPreset", {
     title = "Preset",
     options = { "Perfect", "Human", "Chill" },
     default = "Perfect",
@@ -417,110 +480,160 @@ local presetDropdown = rhythmGroup:create_dropdown("RhythmPreset", {
         local char = player.Character
         local mode = char and normalizeMode(char:GetAttribute("PlayingInstrument"))
         if mode and PRESETS[value] then
-            presetByInstrument[mode] = value
+            W.presetByInst[mode] = value
         end
     end,
 })
-local rhythmInfo = rhythmTab:create_group("Status & Info", "right")
-local rhythmStatus = label(rhythmInfo, "Rhythm status")
-put(rhythmStatus, "Off")
-rhythmInfo:create_label({
+W.playAnywhere = toggle(W.rg, "AutoPlayAnywhere", "Play anywhere (auto-start song)", false)
+W.songId = input(W.rg, "SongId", "Song id (empty = first playable)", "115")
+W.rg:create_button({
+    title = "Start song now",
+    button_text = "Play",
+    callback = function()
+        if startSongNow then
+            startSongNow()
+        end
+    end,
+})
+W.rhythmInfo = rhythmTab:create_group("Status & Info", "right")
+W.rhythmStatus = label(W.rhythmInfo, "Rhythm status")
+put(W.rhythmStatus, "Off")
+W.rhythmInfo:create_label({
     title = "How it works",
-    text = "Presses lanes directly from the rhythm session chart (_laneNotes). Pick the song manually; preset saves per instrument.",
+    text = "Presses lanes directly from the rhythm session chart (_laneNotes). Play anywhere auto-picks the nearest world instrument, then starts the song. Preset saves per instrument.",
 })
 
--- Grind tab: two columns, grouped by activity.
-local classGroup = grindTab:create_group("Class & Gym", "left")
-local autoClass = toggle(classGroup, "AutoClass", "Auto class (Go + sit)", false)
-local classStatus = label(classGroup, "Class status")
-put(classStatus, "Off")
-local autoGym = toggle(classGroup, "AutoGym", "Auto gym (rep until pumped)", false)
-local gymStatus = label(classGroup, "Gym status")
-put(gymStatus, "Off")
-local autoQuiz = toggle(classGroup, "AutoQuiz", "Auto quiz (accept + answer)", false)
-local quizStatus = label(classGroup, "Quiz status")
-put(quizStatus, "Off")
-classGroup:create_label({
+W.cg = grindTab:create_group("Class & Gym", "left")
+W.autoClass = toggle(W.cg, "AutoClass", "Auto class (Go + sit)", false)
+W.classStatus = label(W.cg, "Class status")
+put(W.classStatus, "Off")
+W.autoGym = toggle(W.cg, "AutoGym", "Auto gym (rep until pumped)", false)
+W.gymStatus = label(W.cg, "Gym status")
+put(W.gymStatus, "Off")
+W.autoQuiz = toggle(W.cg, "AutoQuiz", "Auto quiz (accept + answer)", false)
+W.quizStatus = label(W.cg, "Quiz status")
+put(W.quizStatus, "Off")
+W.cg:create_label({
     title = "Notes",
     text = "Class: press Go, sit on a free seat. Gym: sit at a station and repeat reps until 20 (10 min buff). Quiz: accepts offers, solves Maths/Science, learns Sheet answers.",
 })
-local worldGroup = grindTab:create_group("Pets & Vending", "left")
-local autoPet = toggle(worldGroup, "AutoPet", "Auto pet (nearest cat/dog)", false)
-local petActionStatus = label(worldGroup, "Pet action")
-put(petActionStatus, "Off")
-local autoVending = toggle(worldGroup, "AutoVending", "Auto vending (browse + buy first)", false)
-local vendingStatus = label(worldGroup, "Vending status")
-put(vendingStatus, "Off")
-worldGroup:create_label({
+W.wg = grindTab:create_group("Pets & Vending", "left")
+W.autoPet = toggle(W.wg, "AutoPet", "Auto pet (nearest cat/dog)", false)
+W.petStatusRow = label(W.wg, "Pet action")
+put(W.petStatusRow, "Off")
+W.autoVending = toggle(W.wg, "AutoVending", "Auto vending (browse + buy first)", false)
+W.vendingStatus = label(W.wg, "Vending status")
+put(W.vendingStatus, "Off")
+W.wg:create_label({
     title = "Notes",
     text = "Pet: fire nearest PetPrompt. Vending: browse machine, buy first item.",
 })
-local combatGroup = grindTab:create_group("Combat & Job", "right")
-local autoFight = toggle(combatGroup, "AutoFight", "Auto combat (stance + M1 + skills)", false)
-local fightStatus = label(combatGroup, "Fight status")
-put(fightStatus, "Off")
-local awakeningStatus = label(combatGroup, "Awakening tracker")
-put(awakeningStatus, "—")
-local autoJob = toggle(combatGroup, "AutoJob", "Auto job (Indeed + prompts)", false)
-local jobStatus = label(combatGroup, "Job status")
-put(jobStatus, "Off")
-local autoGreen = toggle(combatGroup, "AutoGreenBasket", "Auto green basketball release", false)
-local greenStatus = label(combatGroup, "Basket status")
-put(greenStatus, "Off")
-combatGroup:create_label({
+W.combatGroup = grindTab:create_group("Combat & Job", "right")
+W.autoFight = toggle(W.combatGroup, "AutoFight", "Auto combat (stance + M1 + skills)", false)
+W.fightStatus = label(W.combatGroup, "Fight status")
+put(W.fightStatus, "Off")
+W.awakeningStatus = label(W.combatGroup, "Awakening tracker")
+W.autoJob = toggle(W.combatGroup, "AutoJob", "Auto job (Indeed + prompts)", false)
+W.jobStatus = label(W.combatGroup, "Job status")
+put(W.jobStatus, "Off")
+W.autoGreen = toggle(W.combatGroup, "AutoGreenBasket", "Auto green basketball release", false)
+W.greenStatus = label(W.combatGroup, "Basket status")
+put(W.greenStatus, "Off")
+W.equip = toggle(W.combatGroup, "AutoEquip", "Auto equip stance", false)
+W.m1 = toggle(W.combatGroup, "AutoM1", "Auto M1 (hold)", false)
+W.m2 = toggle(W.combatGroup, "AutoM2", "Auto M2 (heavy)", false)
+W.m2Int = slider(W.combatGroup, "M2Interval", "M2 interval", 1, 10, 3, "s")
+W.parry = toggle(W.combatGroup, "AutoParry", "Auto parry (block on swing)", false)
+W.dodge = toggle(W.combatGroup, "AutoDodge", "Auto dodge (evasive on hit)", false)
+W.camLock = toggle(W.combatGroup, "CameraLock", "Camera aim lock", false)
+W.revive = toggle(W.combatGroup, "AutoRevive", "Auto revive (Downed players)", false)
+W.reviveStatus = label(W.combatGroup, "Revive status")
+put(W.reviveStatus, "Off")
+W.basketMode = toggle(W.combatGroup, "AutoBasketMode", "Auto basketball mode (enter on court)", false)
+W.shoot = toggle(W.combatGroup, "AutoShoot", "Auto shoot (start + green release)", false)
+W.steal = toggle(W.combatGroup, "AutoSteal", "Auto steal (ball handler nearby)", false)
+W.combatGroup:create_label({
     title = "Notes",
     text = "Fight: nearest living CanFight NPC outside greenzone. Uses direct combat modules (desktop + mobile): stance, M1 hold, heavy, block/parry, evasive. Job: phone → INDEED → apply → prompts. Basket: release at ShootTarget.",
 })
-local espGroup = grindTab:create_group("ESP", "right")
-local espToggle = toggle(espGroup, "ESP", "ESP (client-side)", false)
-local espDistSlider = slider(espGroup, "ESPDistance", "ESP distance", 30, 500, 120, " studs")
-local espNpcToggle = toggle(espGroup, "ESPNPC", "ESP NPCs", true)
-local espPetToggle = toggle(espGroup, "ESPPets", "ESP Pets", true)
-local espPlayerToggle = toggle(espGroup, "ESPPlayers", "ESP Players", true)
-local espPromptToggle = toggle(espGroup, "ESPPrompts", "ESP Prompts", true)
-local espTracerToggle = toggle(espGroup, "ESPTracer", "ESP tracer lines", true)
-local espHealthToggle = toggle(espGroup, "ESPHealth", "ESP health bars", true)
-local espSkipWindowToggle = toggle(espGroup, "ESPSkipWindow", "Skip window prompts", true)
-local espStatus = label(espGroup, "ESP status")
-put(espStatus, "Off")
-espGroup:create_label({
+W.espGroup = grindTab:create_group("ESP", "right")
+W.esp = toggle(W.espGroup, "ESP", "ESP (client-side)", false)
+W.espDist = slider(W.espGroup, "ESPDistance", "ESP distance", 30, 500, 120, " studs")
+W.espNpc = toggle(W.espGroup, "ESPNPC", "ESP NPCs", true)
+W.espPets = toggle(W.espGroup, "ESPPets", "ESP Pets", true)
+W.espPlayers = toggle(W.espGroup, "ESPPlayers", "ESP Players", true)
+W.espPromptsT = toggle(W.espGroup, "ESPPrompts", "ESP Prompts", true)
+W.espTracer = toggle(W.espGroup, "ESPTracer", "ESP tracer lines", true)
+W.espHealth = toggle(W.espGroup, "ESPHealth", "ESP health bars", true)
+W.espSkipWindow = toggle(W.espGroup, "ESPSkipWindow", "Skip window prompts", true)
+W.espStatus = label(W.espGroup, "ESP status")
+put(W.espStatus, "Off")
+W.espGroup:create_label({
     title = "Notes",
     text = "Client-side boxes + labels: [NPC], [Pets], [Player], [Prompt] with name and distance. Toggle categories, distance, tracers, health bars, and window-prompt filter.",
 })
+W.moveGroup = grindTab:create_group("Movement", "right")
+W.antiFling = toggle(W.moveGroup, "AntiFling", "Anti-fling (velocity cap)", false)
+W.wsOn = toggle(W.moveGroup, "WalkSpeedOn", "WalkSpeed", false)
+W.ws = slider(W.moveGroup, "WalkSpeed", "Walk speed", 16, 250, 50, "")
+W.fly = toggle(W.moveGroup, "Fly", "Fly (Space up / Shift down)", false)
+W.flySpeed = slider(W.moveGroup, "FlySpeed", "Fly speed", 10, 200, 60, "")
+W.moveStatus = label(W.moveGroup, "Movement status")
+put(W.moveStatus, "Off")
+W.moveGroup:create_button({
+    title = "Server hop",
+    button_text = "Hop",
+    callback = function()
+        task.spawn(function()
+            local ts = game:GetService("TeleportService")
+            local from = game.JobId
+            for attempt = 1, 5 do
+                put(W.moveStatus, "Hop attempt " .. attempt .. "…")
+                local ok = pcall(function()
+                    ts:Teleport(game.PlaceId, player)
+                end)
+                if not ok then
+                    put(W.moveStatus, "Hop failed (attempt " .. attempt .. ")")
+                    return
+                end
+                task.wait(2)
+                if game.JobId ~= from then
+                    return
+                end
+            end
+            put(W.moveStatus, "Hop: same server after 5 tries")
+        end)
+    end,
+})
 
--- Progression tab: reroll left, codes/dorm/trackers right.
-local prog = statsTab:create_group("Reroll", "left")
-local autoReroll = toggle(prog, "AutoReroll", "Auto reroll (uses reroll balance)", false)
-local rerollTrack = prog:create_dropdown("RerollTrack", {
+W.prog = statsTab:create_group("Reroll", "left")
+W.autoReroll = toggle(W.prog, "AutoReroll", "Auto reroll (uses reroll balance)", false)
+W.rerollTrack = W.prog:create_dropdown("RerollTrack", {
     title = "Reroll track",
     options = { "FightStyle", "Uniform", "Face", "Deck", "LastName" },
     default = "FightStyle",
 })
-local rerollStop = slider(prog, "RerollStop", "Stop at pity", 1, 100, 100, "%")
-local pityWatch = toggle(prog, "PityWatch", "Pity watcher", true)
-local pityStatus = label(prog, "Pity status")
-put(pityStatus, "—")
-local progExtra = statsTab:create_group("Codes & Dorm", "right")
-local autoCodes = toggle(progExtra, "AutoCodes", "Auto redeem codes", false)
-local codesInput = input(progExtra, "CodesList", "Codes (comma separated)", "CODE1,CODE2")
-local codesStatus = label(progExtra, "Codes status")
-put(codesStatus, "Off")
-local autoDorm = toggle(progExtra, "AutoDorm", "Auto dorm apply", false)
-local dormRoom = progExtra:create_dropdown("DormRoom", {
+W.rerollStop = slider(W.prog, "RerollStop", "Stop at pity", 1, 100, 100, "%")
+W.pityWatch = toggle(W.prog, "PityWatch", "Pity watcher", true)
+W.pityStatus = label(W.prog, "Pity status")
+W.progExtra = statsTab:create_group("Codes & Dorm", "right")
+W.autoCodes = toggle(W.progExtra, "AutoCodes", "Auto redeem codes", false)
+W.codesInput = input(W.progExtra, "CodesList", "Codes (comma separated)", "CODE1,CODE2")
+W.codesStatus = label(W.progExtra, "Codes status")
+put(W.codesStatus, "Off")
+W.autoDorm = toggle(W.progExtra, "AutoDorm", "Auto dorm apply", false)
+W.dormRoom = W.progExtra:create_dropdown("DormRoom", {
     title = "Dorm room",
     options = { "Default", "Delinquent", "Otaku", "Luxury" },
     default = "Default",
 })
-local dormStatus = label(progExtra, "Dorm status")
-put(dormStatus, "Off")
-local trackers = statsTab:create_group("Trackers", "left")
-local clubStatus = label(trackers, "Club status")
-put(clubStatus, "—")
-local petStatus = label(trackers, "Pet bonds")
-put(petStatus, "—")
+W.dormStatus = label(W.progExtra, "Dorm status")
+put(W.dormStatus, "Off")
+W.trackers = statsTab:create_group("Trackers", "left")
+W.clubStatus = label(W.trackers, "Club status")
+W.petStatus = label(W.trackers, "Pet bonds")
 
 local function resolveClientModule()
-    local RS = game:GetService("ReplicatedStorage")
     local shared = RS:FindFirstChild("Shared")
     local services = shared and shared:FindFirstChild("Services")
     local rhythm = services and services:FindFirstChild("RhythmService")
@@ -534,20 +647,25 @@ local function resolveClientModule()
     return hotUnitModule("RhythmServiceClient")
 end
 
-local clientMod, clientInst
 local function getClient()
-    if clientInst then
-        return clientInst
+    -- re-validate periodically: after a rejoin Get() hands back a fresh instance
+    -- and the cached one would point at a dead session forever
+    local now = time()
+    if S.clientInst and now - S.clientCheckedAt < 5 then
+        return S.clientInst
     end
-    clientMod = clientMod or resolveClientModule()
-    if clientMod and type(clientMod.Get) == "function" then
-        local ok, inst = pcall(clientMod.Get)
+    S.clientCheckedAt = now
+    S.cm = resolveClientModule() or S.cm
+    if S.cm and type(S.cm.Get) == "function" then
+        local ok, inst = pcall(function()
+            return S.cm:Get()
+        end)
         if ok and type(inst) == "table" then
-            clientInst = inst
+            S.clientInst = inst
             return inst
         end
     end
-    return nil
+    return S.clientInst
 end
 
 local function activeSession()
@@ -620,37 +738,12 @@ local function releaseLane(session, lane)
 end
 
 local sessionState = setmetatable({}, { __mode = "k" })
-local statusAt, lastStatus = 0, ""
+local statusAt = 0
 
 local function setStatus(text)
-    if text ~= lastStatus then
-        lastStatus = text
-        put(rhythmStatus, text)
-    end
+    put(W.rhythmStatus, text)
 end
 
-local classSeatsCache, classScanStarted = nil, false
-local function scanClassSeats()
-    if classSeatsCache or classScanStarted then
-        return classSeatsCache
-    end
-    classScanStarted = true
-    task.spawn(function()
-        local seats = {}
-        for _, desc in ipairs(workspace:GetDescendants()) do
-            if desc:IsA("Seat") and desc:GetFullName():lower():find("class") then
-                seats[#seats + 1] = desc
-                if #seats >= 40 then
-                    break
-                end
-            end
-        end
-        classSeatsCache = seats
-    end)
-    return nil
-end
-
-local promptCache, promptScanStarted = nil, false
 local function promptWorldPos(prompt)
     local node = prompt.Parent
     while node and node ~= workspace do
@@ -665,12 +758,183 @@ local function promptWorldPos(prompt)
     return nil
 end
 
-local function scanPrompts()
-    if promptCache or promptScanStarted then
-        return promptCache
+local function tryPickupInstrument()
+    local char = player.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then
+        return false
     end
-    promptScanStarted = true
+    local items = workspace:FindFirstChild("Items")
+    if not items then
+        return false
+    end
+    local bestPrompt, bestPos, bestDist
+    for _, model in ipairs(items:GetChildren()) do
+        if model:IsA("Model") and normalizeMode(model.Name) then
+            local part = model:FindFirstChild("body") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+            for _, desc in ipairs(model:GetDescendants()) do
+                if desc:IsA("ProximityPrompt") and desc.Enabled and desc.ActionText == "Pick up" then
+                    local pos = (part and part.Position) or promptWorldPos(desc)
+                    if pos then
+                        local dist = (pos - root.Position).Magnitude
+                        if not bestDist or dist < bestDist then
+                            bestPrompt, bestPos, bestDist = desc, pos, dist
+                        end
+                    end
+                    break
+                end
+            end
+        end
+    end
+    if not bestPrompt then
+        return false
+    end
+    if bestDist > 3.5 then
+        root.CFrame = CFrame.new(bestPos + Vector3.new(0, 3, 0))
+        task.wait(0.35)
+        if (bestPos - root.Position).Magnitude > 4 then
+            root.CFrame = CFrame.new(bestPos + Vector3.new(0, 3, 0))
+            task.wait(0.35)
+        end
+    end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then
+        pcall(function()
+            hum.Sit = true
+        end)
+    end
+    task.wait(0.3)
+    local fired = firePrompt(bestPrompt)
+    task.wait(1)
+    local mode = normalizeMode(char:GetAttribute("PlayingInstrument"))
+    local equipped = char:GetAttribute("ItemEquipped") ~= nil
+    return fired and (mode ~= nil or equipped)
+end
+
+startSongNow = function()
+    local inst = getClient()
+    local target = (inst and type(inst.StartPlay) == "function" and inst) or S.cm
+    if not target or type(target.StartPlay) ~= "function" then
+        setStatus("Play anywhere: rhythm client not ready")
+        return false
+    end
+    local okBusy, busy = pcall(function()
+        return target:Busy()
+    end)
+    if okBusy and busy == true then
+        setStatus("Play anywhere: busy (song ending?)")
+        return false
+    end
+    local okPlaying, playing = pcall(function()
+        return target:IsPlaying()
+    end)
+    if okPlaying and playing == true then
+        setStatus("Play anywhere: already playing")
+        return false
+    end
+    local charNow = player.Character
+    if not (charNow and normalizeMode(charNow:GetAttribute("PlayingInstrument"))) then
+        local okHeld, heldInfos = pcall(function()
+            return target:ListPlayableSongInfosForHeld()
+        end)
+        if okHeld and type(heldInfos) == "table" and #heldInfos == 0 then
+            local okPickup = pcall(tryPickupInstrument)
+            if not okPickup then
+                setStatus("Play anywhere: hold an instrument first")
+                return false
+            end
+            task.wait(0.6)
+        end
+    end
+    local songId = W.songId:get_value()
+    if type(songId) ~= "string" or songId:gsub("%s+", "") == "" then
+        songId = nil
+        local okInfos, infos = pcall(function()
+            return target:ListPlayableSongInfosForHeld()
+        end)
+        if okInfos and type(infos) == "table" and type(infos[1]) == "table" then
+            songId = infos[1].id
+        end
+        if not songId then
+            local okIds, ids = pcall(function()
+                return target:ListSongIds()
+            end)
+            if okIds and type(ids) == "table" then
+                songId = ids[1]
+            end
+        end
+    end
+    if type(songId) ~= "string" and type(songId) ~= "number" then
+        setStatus("Play anywhere: no song id available")
+        return false
+    end
+    local modeNow = charNow and normalizeMode(charNow:GetAttribute("PlayingInstrument"))
+    local okStart = pcall(function()
+        if modeNow then
+            return target:StartPlay(songId, modeNow)
+        end
+        return target:StartPlay(songId)
+    end)
+    setStatus("Play anywhere: start " .. tostring(songId) .. (okStart and " sent" or " failed"))
+    return okStart
+end
+
+local function autoplayTick(now)
+    if not W.playAnywhere:get_value() then
+        return
+    end
+    if S.songBusy then
+        return
+    end
+    now = now or time()
+    if S.songNext and now < S.songNext then
+        return
+    end
+    S.songNext = now + 1.5
+    S.songBusy = true
     task.spawn(function()
+        local ok, err = pcall(startSongNow)
+        if not ok then
+            setStatus("Play anywhere: " .. tostring(err):sub(1, 60))
+        end
+        S.songBusy = false
+    end)
+end
+
+local function cachedScan(slot, ttl, fn)
+    if slot.cache and time() - slot.at > ttl then
+        slot.cache, slot.started = nil, false
+    end
+    if slot.cache or slot.started then
+        return slot.cache
+    end
+    slot.started = true
+    task.spawn(function()
+        slot.cache = fn()
+        slot.at = time()
+    end)
+    return nil
+end
+
+local seatCache = {}
+local function scanClassSeats()
+    return cachedScan(seatCache, 30, function()
+        local seats = {}
+        for _, desc in ipairs(workspace:GetDescendants()) do
+            if desc:IsA("Seat") and desc:GetFullName():lower():find("class") then
+                seats[#seats + 1] = desc
+                if #seats >= 40 then
+                    break
+                end
+            end
+        end
+        return seats
+    end)
+end
+
+local pc = {}
+local function scanPrompts()
+    return cachedScan(pc, 30, function()
         local found = {}
         local keywords = {
             { kind = "job", words = { "konbini", "cafe", "till", "shift", "work" } },
@@ -701,16 +965,10 @@ local function scanPrompts()
                 end
             end
         end
-        promptCache = found
+        return found
     end)
-    return nil
 end
 
-local grindBusy, grindRetryAt = false, 0
-local gymSeat, gymNextAt = nil, 0
-local pityTracks, pityNotifiedAt, watcherAt = nil, 0, 0
-local codesDone = {}
-local indeedAppliedAt = 0
 
 local function pressButton(btn)
     if type(firesignal) ~= "function" or not btn then
@@ -737,13 +995,13 @@ local function pressButton(btn)
     return fired
 end
 
-local quizBank, quizBankLoaded = {}, false
+local qb = { bank = {}, loaded = false }
 local QUIZ_BANK_PATH = "NSMW_UI/gakuran_quizbank.json"
 local function loadQuizBank()
-    if quizBankLoaded then
+    if qb.loaded then
         return
     end
-    quizBankLoaded = true
+    qb.loaded = true
     if type(readfile) ~= "function" then
         return
     end
@@ -752,10 +1010,10 @@ local function loadQuizBank()
         return
     end
     local okDec, data = pcall(function()
-        return game:GetService("HttpService"):JSONDecode(raw)
+        return HttpService:JSONDecode(raw)
     end)
     if okDec and type(data) == "table" then
-        quizBank = data
+        qb.bank = data
     end
 end
 local function saveQuizBank()
@@ -763,7 +1021,7 @@ local function saveQuizBank()
         return
     end
     local ok, raw = pcall(function()
-        return game:GetService("HttpService"):JSONEncode(quizBank)
+        return HttpService:JSONEncode(qb.bank)
     end)
     if not ok then
         return
@@ -774,19 +1032,14 @@ local function saveQuizBank()
     pcall(writefile, QUIZ_BANK_PATH, raw)
 end
 
-local quizServiceMod, quizActiveRef, quizPickedIndex, quizPickedRound, quizRecipe, quizRecipeRound
-local quizLastStatus = ""
 local function setQuizStatus(text)
-    if text ~= quizLastStatus then
-        quizLastStatus = text
-        put(quizStatus, text)
-    end
+    put(W.quizStatus, text)
 end
 local function getQuizService()
-    if not quizServiceMod then
-        quizServiceMod = hotUnitModule("MinigameServiceClient")
+    if not S.quizMod then
+        S.quizMod = hotUnitModule("MinigameServiceClient")
     end
-    return quizServiceMod
+    return S.quizMod
 end
 local function patchQuizClient(active)
     if active._nsmwQuizPatched then
@@ -797,8 +1050,8 @@ local function patchQuizClient(active)
     if type(origUpdate) == "function" then
         active.Update = function(self, payload)
             if type(payload) == "table" and payload.Kind == "Recipe" and type(payload.Recipe) == "table" then
-                quizRecipe = table.clone(payload.Recipe)
-                quizRecipeRound = tonumber(payload.Round) or self.Round
+                S.quizRecipe = table.clone(payload.Recipe)
+                S.quizRecipeRound = tonumber(payload.Round) or self.Round
             end
             return origUpdate(self, payload)
         end
@@ -811,8 +1064,8 @@ local function patchQuizClient(active)
                 local right = tonumber(payload.Right) or 0
                 if q and type(q.Text) == "string" and type(q.Choices) == "table" and q.Choices[right] ~= nil then
                     local answer = tostring(q.Choices[right])
-                    if quizBank[q.Text] ~= answer then
-                        quizBank[q.Text] = answer
+                    if qb.bank[q.Text] ~= answer then
+                        qb.bank[q.Text] = answer
                         saveQuizBank()
                     end
                 end
@@ -822,11 +1075,16 @@ local function patchQuizClient(active)
     end
 end
 
-local function quizTick()
-    if not autoQuiz:get_value() then
+local function quizTick(now)
+    if not W.autoQuiz:get_value() then
         setQuizStatus("Off")
         return
     end
+    now = now or time()
+    if now < S.quizNext then
+        return
+    end
+    S.quizNext = now + 0.15
     loadQuizBank()
     local pgNow = player:FindFirstChildOfClass("PlayerGui")
     local offer = pgNow and pgNow:FindFirstChild("ClassQuizOffer")
@@ -843,9 +1101,9 @@ local function quizTick()
         setQuizStatus("Waiting for class quiz…")
         return
     end
-    if quizActiveRef ~= active then
-        quizActiveRef = active
-        quizPickedIndex, quizPickedRound, quizRecipe, quizRecipeRound = nil, nil, nil, nil
+    if S.quizActive ~= active then
+        S.quizActive = active
+        S.quizPicked, S.quizRound, S.quizRecipe, S.quizRecipeRound = nil, nil, nil, nil
     end
     patchQuizClient(active)
     local subject = tostring(active.Subject or "?")
@@ -863,17 +1121,17 @@ local function quizTick()
     end
     if active.Paper == false then
         if active.Phase == "Answer" then
-            if quizRecipe and quizRecipeRound and quizPickedRound ~= quizRecipeRound then
-                local round = quizRecipeRound
+            if S.quizRecipe and S.quizRecipeRound and S.quizRound ~= S.quizRecipeRound then
+                local round = S.quizRecipeRound
                 local ok = pcall(function()
-                    for _, id in ipairs(quizRecipe) do
+                    for _, id in ipairs(S.quizRecipe) do
                         active:PickBottle(id)
                     end
                     active:SubmitRound()
                 end)
-                quizPickedRound = round
+                S.quizRound = round
                 setQuizStatus("Science: round " .. tostring(round) .. (ok and " submitted" or " failed"))
-            elseif not quizRecipe then
+            elseif not S.quizRecipe then
                 setQuizStatus("Science: waiting recipe")
             end
         else
@@ -886,7 +1144,7 @@ local function quizTick()
         return
     end
     local index = tonumber(active.Index) or 0
-    if index <= 0 or quizPickedIndex == index then
+    if index <= 0 or S.quizPicked == index then
         return
     end
     local q = active.Questions and active.Questions[index]
@@ -895,9 +1153,9 @@ local function quizTick()
     end
     local pick
     if subject == "Maths" then
-        pick = solveMaths(q.Text, q.Choices) or sheetChoice(q.Text, q.Choices, quizBank)
+        pick = solveMaths(q.Text, q.Choices) or sheetChoice(q.Text, q.Choices, qb.bank)
     else
-        pick = sheetChoice(q.Text, q.Choices, quizBank)
+        pick = sheetChoice(q.Text, q.Choices, qb.bank)
     end
     local known = pick ~= nil
     if not pick then
@@ -907,7 +1165,7 @@ local function quizTick()
         active:Pick(pick)
     end)
     if ok then
-        quizPickedIndex = index
+        S.quizPicked = index
     end
     setQuizStatus(
         string.format(
@@ -937,10 +1195,9 @@ local function indeedFlow()
         local statusLabel = detailPage:FindFirstChild("DetailStatusLabel", true)
         if applyBtn and applyBtn:IsA("TextButton") and applyBtn.Visible and applyBtn.Text:upper():find("APPLY") and titleLabel and titleLabel.Text ~= "-" then
             pressButton(applyBtn)
-            indeedAppliedAt = time()
-            put(jobStatus, "Indeed: APPLY clicked · " .. tostring(titleLabel.Text))
+            put(W.jobStatus, "Indeed: APPLY clicked · " .. tostring(titleLabel.Text))
         elseif statusLabel and statusLabel.Text ~= "" then
-            put(jobStatus, "Indeed: " .. tostring(statusLabel.Text):sub(1, 60))
+            put(W.jobStatus, "Indeed: " .. tostring(statusLabel.Text):sub(1, 60))
         end
         return
     end
@@ -949,41 +1206,43 @@ local function indeedFlow()
         local row = listFrame and listFrame:FindFirstChild("ShiftRow_1")
         if row then
             pressButton(row)
-            put(jobStatus, "Indeed: opening first posting…")
+            put(W.jobStatus, "Indeed: opening first posting…")
         end
         return
     end
     local indeedBtn = phone:FindFirstChild("INDEED", true)
     if indeedBtn and indeedBtn:IsA("GuiObject") and indeedBtn.Visible then
         pressButton(indeedBtn)
-        put(jobStatus, "Indeed: opened app")
+        put(W.jobStatus, "Indeed: opened app")
         return
     end
     local menuBtn = phone:FindFirstChild("HomeMenuButton", true)
     if menuBtn and menuBtn:IsA("GuiObject") and menuBtn.Visible then
         pressButton(menuBtn)
-        put(jobStatus, "Indeed: opening menu…")
+        put(W.jobStatus, "Indeed: opening menu…")
     end
 end
 local function watcherTick(now)
-    if not pityWatch:get_value() or now - watcherAt < 2 then
+    if now - S.watcherAt < 2 then
         return
     end
-    watcherAt = now
-    if not pityTracks then
+    S.watcherAt = now
+    local wantPity = W.pityWatch:get_value()
+    local wantReroll = W.autoReroll:get_value()
+    if (wantPity or wantReroll) and not S.pityTracks then
         local ok, mod = pcall(function()
-            return require(game:GetService("ReplicatedStorage").Shared.Config.RerollPityConfig)
+            return require(RS.Shared.Config.RerollPityConfig)
         end)
         if ok and type(mod) == "table" and type(mod.GetTracks) == "function" then
             local okTracks, tracks = pcall(mod.GetTracks)
             if okTracks and type(tracks) == "table" then
-                pityTracks = tracks
+                S.pityTracks = tracks
             end
         end
     end
-    if pityTracks then
+    if wantPity and S.pityTracks then
         local bestId, bestCount, bestThreshold, bestRatio = nil, 0, 1, -1
-        for _, track in ipairs(pityTracks) do
+        for _, track in ipairs(S.pityTracks) do
             local threshold = tonumber(track.Threshold) or 0
             local count = tonumber(player:GetAttribute("PityCount_" .. tostring(track.Id))) or 0
             if threshold > 0 and count / threshold > bestRatio then
@@ -991,24 +1250,24 @@ local function watcherTick(now)
             end
         end
         if bestId then
-            put(pityStatus, string.format("%s %d/%d (%.0f%%)", tostring(bestId), bestCount, bestThreshold, bestRatio * 100))
-            if bestRatio >= 0.9 and now - pityNotifiedAt > 300 then
-                pityNotifiedAt = now
+            put(W.pityStatus, string.format("%s %d/%d (%.0f%%)", tostring(bestId), bestCount, bestThreshold, bestRatio * 100))
+            if bestRatio >= 0.9 and now - S.pityNote > 300 then
+                S.pityNote = now
                 ui:notify({ type = "info", text = "Pity near guaranteed: " .. tostring(bestId) .. " " .. bestCount .. "/" .. bestThreshold })
             end
         else
-            put(pityStatus, "No pity track")
+            put(W.pityStatus, "No pity track")
         end
     end
-    if autoReroll:get_value() then
-        local pg = player:FindFirstChildOfClass("PlayerGui")
-        local stats = pg and pg:FindFirstChild("StatsScreenGui")
+    local pgNow = player:FindFirstChildOfClass("PlayerGui")
+    if wantReroll then
+        local stats = pgNow and pgNow:FindFirstChild("StatsScreenGui")
         local balanceLabel = stats and stats:FindFirstChild("RerollBalance", true)
         local balance = balanceLabel and tonumber(balanceLabel.Text:match("(%d+)")) or 0
-        local trackId = tostring(rerollTrack:get_value())
+        local trackId = tostring(W.rerollTrack:get_value())
         local trackDef
-        if pityTracks then
-            for _, track in ipairs(pityTracks) do
+        if S.pityTracks then
+            for _, track in ipairs(S.pityTracks) do
                 if track.Id == trackId then
                     trackDef = track
                     break
@@ -1017,96 +1276,88 @@ local function watcherTick(now)
         end
         local count = tonumber(player:GetAttribute("PityCount_" .. trackId)) or 0
         local threshold = trackDef and (tonumber(trackDef.Threshold) or 0) or 0
-        local stopAt = threshold * (tonumber(rerollStop:get_value()) or 100) / 100
+        local stopAt = threshold * (tonumber(W.rerollStop:get_value()) or 100) / 100
         if balance > 0 and threshold > 0 and count < stopAt then
             local chip = stats and stats:FindFirstChild("PityChip_" .. trackId, true)
             if chip and chip:IsA("TextButton") and pressButton(chip) then
-                put(pityStatus, string.format("Rolled %s · left %d · pity %d/%d", trackId, balance, count, threshold))
+                put(W.pityStatus, string.format("Rolled %s · left %d · pity %d/%d", trackId, balance, count, threshold))
             end
         end
     end
-    if autoJob:get_value() then
+    if W.autoJob:get_value() then
         indeedFlow()
     end
-    -- codes redeem + dorm apply + job/gym trackers (GUI-driven, best effort)
-    do
-        local pgNow = player:FindFirstChildOfClass("PlayerGui")
-        if autoCodes:get_value() and pgNow then
-            local codesGui = pgNow:FindFirstChild("Codes")
-            if codesGui and codesGui.Enabled then
-                local box, hitbox
-                for _, desc in ipairs(codesGui:GetDescendants()) do
-                    if desc:IsA("TextBox") and not box then
-                        box = desc
-                    elseif desc:IsA("TextButton") and desc.Name == "Hitbox" and not hitbox then
-                        hitbox = desc
-                    end
-                end
-                local listText = codesInput:get_value()
-                if box and type(listText) == "string" and listText ~= "" then
-                    codesDone = codesDone or {}
-                    for code in listText:gmatch("[^,]+") do
-                        local trimmed = code:gsub("^%s+", ""):gsub("%s+$", "")
-                        if trimmed ~= "" and not codesDone[trimmed] then
-                            codesDone[trimmed] = true
-                            box.Text = trimmed
-                            if hitbox then
-                                pressButton(hitbox)
-                            end
-                            pcall(function()
-                                firesignal(box.FocusLost, true)
-                            end)
-                            put(codesStatus, "Redeemed attempt: " .. trimmed)
-                            break
-                        end
-                    end
+    if W.autoCodes:get_value() and pgNow then
+        local codesGui = pgNow:FindFirstChild("Codes")
+        if codesGui and codesGui.Enabled then
+            local box, hitbox
+            for _, desc in ipairs(codesGui:GetDescendants()) do
+                if desc:IsA("TextBox") and not box then
+                    box = desc
+                elseif desc:IsA("TextButton") and desc.Name == "Hitbox" and not hitbox then
+                    hitbox = desc
                 end
             end
-        end
-        if autoDorm:get_value() and pgNow then
-            local dormGui = pgNow:FindFirstChild("DormPanel")
-            if dormGui and dormGui.Enabled then
-                local want = tostring(dormRoom:get_value())
-                for _, desc in ipairs(dormGui:GetDescendants()) do
-                    if desc:IsA("TextLabel") and desc.Text == want then
-                        local node = desc.Parent
-                        while node and not (node:IsA("TextButton") and node.Name == "Body") and node ~= dormGui do
-                            node = node.Parent
+            local listText = W.codesInput:get_value()
+            if box and type(listText) == "string" and listText ~= "" then
+                S.codesDone = S.codesDone or {}
+                for code in listText:gmatch("[^,]+") do
+                    local trimmed = code:gsub("^%s+", ""):gsub("%s+$", "")
+                    if trimmed ~= "" and not S.codesDone[trimmed] then
+                        S.codesDone[trimmed] = true
+                        box.Text = trimmed
+                        if hitbox then
+                            pressButton(hitbox)
                         end
-                        if node and node:IsA("TextButton") and pressButton(node) then
-                            put(dormStatus, "Dorm: applied " .. want)
-                        end
+                        pcall(function()
+                            firesignal(box.FocusLost, true)
+                        end)
+                        put(W.codesStatus, "Redeemed attempt: " .. trimmed)
                         break
                     end
                 end
             end
         end
-        if pgNow then
-            for _, guiName in ipairs({ "JobShiftCard", "GymTrainingChip", "JobPaySlip" }) do
-                local guiNow = pgNow:FindFirstChild(guiName)
-                if guiNow then
-                    for _, desc in ipairs(guiNow:GetDescendants()) do
-                        if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and desc.Visible and desc.Text ~= "" then
-                            put(jobStatus, guiName .. ": " .. tostring(desc.Text):sub(1, 60))
-                            break
-                        end
+    end
+    if W.autoDorm:get_value() and pgNow then
+        local dormGui = pgNow:FindFirstChild("DormPanel")
+        if dormGui and dormGui.Enabled then
+            local want = tostring(W.dormRoom:get_value())
+            for _, desc in ipairs(dormGui:GetDescendants()) do
+                if desc:IsA("TextLabel") and desc.Text == want then
+                    local node = desc.Parent
+                    while node and not (node:IsA("TextButton") and node.Name == "Body") and node ~= dormGui do
+                        node = node.Parent
+                    end
+                    if node and node:IsA("TextButton") and pressButton(node) then
+                        put(W.dormStatus, "Dorm: applied " .. want)
+                    end
+                    break
+                end
+            end
+        end
+    end
+    if pgNow then
+        for _, guiName in ipairs({ "JobShiftCard", "GymTrainingChip", "JobPaySlip" }) do
+            local guiNow = pgNow:FindFirstChild(guiName)
+            if guiNow then
+                for _, desc in ipairs(guiNow:GetDescendants()) do
+                    if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and desc.Visible and desc.Text ~= "" then
+                        put(W.jobStatus, guiName .. ": " .. tostring(desc.Text):sub(1, 60))
+                        break
                     end
                 end
             end
         end
     end
-    put(clubStatus, "XP " .. tostring(player:GetAttribute("ClubXp") or 0) .. " · Points " .. tostring(player:GetAttribute("ClubPoints") or 0))
+    put(W.clubStatus, "XP " .. tostring(player:GetAttribute("ClubXp") or 0) .. " · Points " .. tostring(player:GetAttribute("ClubPoints") or 0))
     local bonds = player:GetAttribute("PetBonds")
-    put(petStatus, "Bonds: " .. (type(bonds) == "string" and bonds ~= "" and bonds or "—"))
+    put(W.petStatus, "Bonds: " .. (type(bonds) == "string" and bonds ~= "" and bonds or "—"))
 end
 
-local vendingCache, vendingScanStarted, vendingNextAt = nil, false, 0
+local vendCache = {}
 local function scanVending()
-    if vendingCache or vendingScanStarted then
-        return vendingCache
-    end
-    vendingScanStarted = true
-    task.spawn(function()
+    return cachedScan(vendCache, 30, function()
         local found = {}
         local root = workspace:FindFirstChild("VendingMachines")
         if root then
@@ -1119,21 +1370,20 @@ local function scanVending()
                 end
             end
         end
-        vendingCache = found
+        return found
     end)
-    return nil
 end
 
 local function grindTick(now)
-    if grindBusy or now < grindRetryAt then
+    if S.grindBusy or now < S.grindRetry then
         return
     end
     watcherTick(now)
-    local wantClass = autoClass:get_value()
-    local wantPrompts = autoJob:get_value()
-    local wantGym = autoGym:get_value()
-    local wantPet = autoPet:get_value()
-    local wantVending = autoVending:get_value()
+    local wantClass = W.autoClass:get_value()
+    local wantPrompts = W.autoJob:get_value()
+    local wantGym = W.autoGym:get_value()
+    local wantPet = W.autoPet:get_value()
+    local wantVending = W.autoVending:get_value()
     if not wantClass and not wantPrompts and not wantGym and not wantPet and not wantVending then
         return
     end
@@ -1143,7 +1393,7 @@ local function grindTick(now)
     if not char or not root or not humanoid then
         return
     end
-    grindBusy = true
+    S.grindBusy = true
     task.spawn(function()
         if wantClass then
             local pgNow = player:FindFirstChildOfClass("PlayerGui")
@@ -1162,13 +1412,13 @@ local function grindTick(now)
                         how = "failed"
                     end
                 end
-                put(classStatus, "Class: Go pressed · " .. how)
+                put(W.classStatus, "Class: Go pressed · " .. how)
             elseif humanoid.Sit then
-                put(classStatus, "Class: seated, waiting for lesson")
+                put(W.classStatus, "Class: seated, waiting for lesson")
             else
                 local seats = scanClassSeats()
                 if not seats then
-                    put(classStatus, "Class: scanning seats…")
+                    put(W.classStatus, "Class: scanning seats…")
                 else
                     local best, bestDist
                     for _, seat in ipairs(seats) do
@@ -1185,9 +1435,9 @@ local function grindTick(now)
                         local okSit = pcall(function()
                             best:Sit(humanoid)
                         end)
-                        put(classStatus, "Class: sit " .. tostring(okSit) .. " (" .. math.floor(bestDist) .. " studs)")
+                        put(W.classStatus, "Class: sit " .. tostring(okSit) .. " (" .. math.floor(bestDist) .. " studs)")
                     else
-                        put(classStatus, "Class: no free classroom seat found")
+                        put(W.classStatus, "Class: no free classroom seat found")
                     end
                 end
             end
@@ -1196,18 +1446,18 @@ local function grindTick(now)
             local serverNow = workspace:GetServerTimeNow()
             local pumpedUntil = player:GetAttribute("GymPumpedUntil")
             if gymPumped(pumpedUntil, serverNow) then
-                put(gymStatus, string.format("Pumped · %ds left", math.floor(pumpedUntil - serverNow + 0.5)))
+                put(W.gymStatus, string.format("Pumped · %ds left", math.floor(pumpedUntil - serverNow + 0.5)))
                 if humanoid.Sit then
                     pcall(function()
                         humanoid.Sit = false
                     end)
                 end
-                gymSeat = nil
+                S.gymSeat = nil
             else
-                local station = gymSeat
+                local station = S.gymSeat
                 if station and (not station.Parent or not station:FindFirstChild("GymRepPrompt", true)) then
                     station = nil
-                    gymSeat = nil
+                    S.gymSeat = nil
                 end
                 if not station or humanoid.SeatPart ~= station then
                     local best, bestDist
@@ -1228,7 +1478,7 @@ local function grindTick(now)
                     end
                     if best then
                         station = best
-                        gymSeat = best
+                        S.gymSeat = best
                         if humanoid.Sit then
                             pcall(function()
                                 humanoid.Sit = false
@@ -1242,20 +1492,18 @@ local function grindTick(now)
                         end)
                         task.wait(0.4)
                     else
-                        put(gymStatus, "Gym: no station found")
+                        put(W.gymStatus, "Gym: no station found")
                     end
                 end
                 if station then
                     local prompt = station:FindFirstChild("GymRepPrompt", true)
                     local seated = player:GetAttribute("GymSeat_" .. station.Name) == true
                     if prompt and prompt.Enabled and seated then
-                        if now >= gymNextAt then
-                            local okFire = pcall(function()
-                                fireproximityprompt(prompt, 1)
-                            end)
-                            gymNextAt = now + 0.85
+                        if now >= S.gymNext then
+                            local okFire = firePrompt(prompt)
+                            S.gymNext = now + 0.85
                             put(
-                                gymStatus,
+                                W.gymStatus,
                                 string.format(
                                     "Rep %d/20 · %s",
                                     tonumber(player:GetAttribute("GymReps")) or 0,
@@ -1264,9 +1512,9 @@ local function grindTick(now)
                             )
                         end
                     elseif humanoid.Sit then
-                        put(gymStatus, "Gym: seated, waiting prompt…")
+                        put(W.gymStatus, "Gym: seated, waiting prompt…")
                     else
-                        put(gymStatus, "Gym: sitting…")
+                        put(W.gymStatus, "Gym: sitting…")
                     end
                 end
             end
@@ -1299,14 +1547,9 @@ local function grindTick(now)
                         task.wait(0.3)
                     end
                 end
-                local okFire = false
-                if type(fireproximityprompt) == "function" then
-                    okFire = pcall(function()
-                        fireproximityprompt(prompt, 1)
-                    end)
-                end
+                local okFire = firePrompt(prompt)
                 put(
-                    petActionStatus,
+                    W.petStatusRow,
                     string.format(
                         "Pet %s · %s · %d studs",
                         tostring(prompt.ObjectText),
@@ -1315,14 +1558,14 @@ local function grindTick(now)
                     )
                 )
             else
-                put(petActionStatus, "Pet: all pets capped (24) or none found")
+                put(W.petStatusRow, "Pet: all pets capped (24) or none found")
             end
         end
         if wantVending then
             local pgNow = player:FindFirstChildOfClass("PlayerGui")
             local vg = pgNow and pgNow:FindFirstChild("VendingMachineGui")
             if vg and vg.Enabled then
-                if now >= vendingNextAt then
+                if now >= S.vendNext then
                     local buy
                     for _, desc in ipairs(vg:GetDescendants()) do
                         if desc:IsA("TextButton") and desc.Visible and desc.Text == "押す" then
@@ -1332,16 +1575,16 @@ local function grindTick(now)
                     end
                     if buy then
                         local okBuy = pressButton(buy)
-                        vendingNextAt = now + 3
-                        put(vendingStatus, "Vending: buy " .. (okBuy and "ok" or "fail"))
+                        S.vendNext = now + 3
+                        put(W.vendingStatus, "Vending: buy " .. (okBuy and "ok" or "fail"))
                     else
-                        put(vendingStatus, "Vending: open, no item button")
+                        put(W.vendingStatus, "Vending: open, no item button")
                     end
                 end
             else
                 local spots = scanVending()
                 if not spots then
-                    put(vendingStatus, "Vending: scanning machines…")
+                    put(W.vendingStatus, "Vending: scanning machines…")
                 else
                     local best, bestDist
                     for _, entry in ipairs(spots) do
@@ -1357,12 +1600,10 @@ local function grindTick(now)
                             root.CFrame = CFrame.new(best.pos + Vector3.new(0, 2, 2))
                             task.wait(0.3)
                         end
-                        local okFire = pcall(function()
-                            fireproximityprompt(best.prompt, 1)
-                        end)
-                        put(vendingStatus, "Vending: browse " .. (okFire and "fired" or "fail"))
+                        local okFire = firePrompt(best.prompt)
+                        put(W.vendingStatus, "Vending: browse " .. (okFire and "fired" or "fail"))
                     else
-                        put(vendingStatus, "Vending: no machine found")
+                        put(W.vendingStatus, "Vending: no machine found")
                     end
                 end
             end
@@ -1370,7 +1611,7 @@ local function grindTick(now)
         if wantPrompts then
             local prompts = scanPrompts()
             if not prompts then
-                put(jobStatus, "Scanning prompts…")
+                put(W.jobStatus, "Scanning prompts…")
             else
                 local best, bestDist
                 for _, entry in ipairs(prompts) do
@@ -1386,19 +1627,14 @@ local function grindTick(now)
                         root.CFrame = CFrame.new(best.pos + Vector3.new(0, 2, 0))
                         task.wait(0.4)
                     end
-                    local okFire = false
-                    if type(fireproximityprompt) == "function" then
-                        okFire = pcall(function()
-                            fireproximityprompt(best.prompt, 1)
-                        end)
-                    end
-                    put(jobStatus, string.format("%s prompt · %s · %d studs", best.kind, okFire and "fired" or "fire failed", math.floor(bestDist)))
+                    local okFire = firePrompt(best.prompt)
+                    put(W.jobStatus, string.format("%s prompt · %s · %d studs", best.kind, okFire and "fired" or "fire failed", math.floor(bestDist)))
                 else
-                    put(jobStatus, "Job/club/pet: no prompt found")
+                    put(W.jobStatus, "Job/club/pet: no prompt found")
                 end
             end
         end
-        grindBusy = false
+        S.grindBusy = false
         local retryDelay = 2
         if wantGym and not gymPumped(player:GetAttribute("GymPumpedUntil"), workspace:GetServerTimeNow()) then
             retryDelay = math.min(retryDelay, 0.9)
@@ -1409,77 +1645,66 @@ local function grindTick(now)
         if wantVending then
             retryDelay = math.min(retryDelay, 0.6)
         end
-        grindRetryAt = time() + retryDelay
+        S.grindRetry = time() + retryDelay
     end)
 end
 
-local basketClientInst, greenShotAt, greenReleased, greenReleaseAtTime, lastGreenStatus = nil, nil, nil, nil, "Off"
 local function getBasketClient()
-    if basketClientInst then
-        return basketClientInst
+    local now = time()
+    if S.bInst and now - S.bChecked < 5 then
+        return S.bInst
     end
+    S.bChecked = now
     local mod = hotUnitModule("BasketballServiceClient")
     if not mod or type(mod.Get) ~= "function" then
-        return nil
+        return S.bInst
     end
-    local okGet, client = pcall(mod.Get, mod)
+    local okGet, client = pcall(function()
+        return mod:Get()
+    end)
     if okGet and type(client) == "table" then
-        basketClientInst = client
+        S.bInst = client
         return client
     end
-    return nil
+    return S.bInst
 end
 
-local function greenTick()
-    if not autoGreen:get_value() then
-        greenShotAt, greenReleased, greenReleaseAtTime = nil, nil, nil
-        if lastGreenStatus ~= "Off" then
-            lastGreenStatus = "Off"
-            put(greenStatus, "Off")
-        end
+local function greenTick(now)
+    now = now or time()
+    local anyOn = W.autoGreen:get_value()
+        or W.shoot:get_value()
+        or W.steal:get_value()
+        or W.basketMode:get_value()
+    if not anyOn then
+        S.gShot, S.gRel, S.gRelAt = nil, nil, nil
+        put(W.greenStatus, "Off")
         return
     end
     local client = getBasketClient()
     if not client then
-        put(greenStatus, "Basket: client not found")
+        put(W.greenStatus, "Basket: client not found")
         return
     end
     local props = client._properties
     if not props then
-        put(greenStatus, "Basket: waiting for court")
+        put(W.greenStatus, "Basket: waiting for court")
         return
     end
+    local function call(fn, ...)
+        local args = { ... }
+        local ok, v = pcall(function()
+            return client[fn](client, table.unpack(args))
+        end)
+        return ok and v or nil
+    end
+    local inMode = call("IsBasketballMode") == true
+    local holding = call("IsHoldingBall") == true
+    local canToggle = call("CanToggleMode") == true
     local shooting = props:GetAttribute("Shooting")
     local target = props:GetAttribute("ShootTarget")
     if type(shooting) == "number" and type(target) == "number" and target > 0 then
-        local nowServer = workspace:GetServerTimeNow()
-        if greenShotAt ~= shooting then
-            greenShotAt = shooting
-            greenReleased = nil
-            greenReleaseAtTime = greenReleaseAt(shooting, target, 0.008)
-            local delay = greenReleaseAtTime - nowServer
-            put(greenStatus, string.format("Shot · target %.3fs · %+.0fms", target, delay * 1000))
-            local function releaseShot()
-                local t = workspace:GetServerTimeNow()
-                local ok = pcall(function()
-                    if type(client._sendShoot) == "function" then
-                        client:_sendShoot(false)
-                    elseif type(client._releaseShot) == "function" then
-                        client:_releaseShot(t)
-                    end
-                end)
-                put(greenStatus, string.format("Released %.3fs · target %.3fs · %s", t - shooting, target, ok and "ok" or "fail"))
-            end
-            task.delay(math.max(0, delay), function()
-                if greenShotAt ~= shooting or greenReleased == shooting then
-                    return
-                end
-                greenReleased = shooting
-                releaseShot()
-            end)
-        elseif greenReleased ~= shooting and greenReleaseAtTime and nowServer >= greenReleaseAtTime then
-            greenReleased = shooting
-            local t = nowServer
+        local releaseNow = function()
+            local t = workspace:GetServerTimeNow()
             local ok = pcall(function()
                 if type(client._sendShoot) == "function" then
                     client:_sendShoot(false)
@@ -1487,32 +1712,98 @@ local function greenTick()
                     client:_releaseShot(t)
                 end
             end)
-            put(greenStatus, string.format("Released %.3fs · target %.3fs · %s", t - shooting, target, ok and "ok" or "fail"))
+            put(W.greenStatus, string.format("Released %.3fs · target %.3fs · %s", t - shooting, target, ok and "ok" or "fail"))
         end
-    else
-        if greenShotAt then
-            greenShotAt, greenReleased, greenReleaseAtTime = nil, nil, nil
-            put(greenStatus, "Basket: ready (hold shoot)")
+        if S.gShot ~= shooting then
+            S.gShot = shooting
+            S.gRel = nil
+            S.gRelAt = greenReleaseAt(shooting, target, 0.008)
+            local delay = S.gRelAt - workspace:GetServerTimeNow()
+            put(W.greenStatus, string.format("Shot · target %.3fs · %+.0fms", target, delay * 1000))
+            if W.autoGreen:get_value() then
+                task.delay(math.max(0, delay), function()
+                    if S.gShot ~= shooting or S.gRel == shooting then
+                        return
+                    end
+                    S.gRel = shooting
+                    releaseNow()
+                end)
+            end
+        elseif W.autoGreen:get_value() and S.gRel ~= shooting and S.gRelAt and workspace:GetServerTimeNow() >= S.gRelAt then
+            S.gRel = shooting
+            releaseNow()
+        end
+        return
+    end
+    if S.gShot then
+        S.gShot, S.gRel, S.gRelAt = nil, nil, nil
+    end
+    local acted = false
+    if W.basketMode:get_value() and not inMode and canToggle and now >= S.bNext.mode then
+        S.bNext.mode = now + 2
+        call("RequestMode")
+        put(W.greenStatus, "Basket: entering mode…")
+        acted = true
+    end
+    if not acted and W.steal:get_value() and inMode and not holding then
+        local char = player.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if root then
+            local stealName, stealDist
+            for _, other in ipairs(Players:GetPlayers()) do
+                if other ~= player then
+                    local ochar = other.Character
+                    local oroot = ochar and ochar:FindFirstChild("HumanoidRootPart")
+                    if ochar and oroot and ochar:GetAttribute("BasketballHoldingBall") == true then
+                        local dist = (oroot.Position - root.Position).Magnitude
+                        if not stealDist or dist < stealDist then
+                            stealName, stealDist = other.Name, dist
+                        end
+                    end
+                end
+            end
+            if stealName and stealDue(inMode, holding, true, stealDist, props:GetAttribute("StealDebounce") == true) and now >= S.bNext.steal then
+                S.bNext.steal = now + 0.9
+                call("RequestSteal")
+                put(W.greenStatus, "Steal vs " .. stealName .. " · " .. math.floor(stealDist) .. " studs")
+                acted = true
+            end
+        end
+    end
+    if not acted and W.shoot:get_value() and shootDue(inMode, holding, shooting) and now >= S.bNext.shoot then
+        S.bNext.shoot = now + 1
+        local okReq = pcall(function()
+            return client:RequestShoot("Press")
+        end)
+        if not okReq then
+            pcall(function()
+                client:_sendShoot(true)
+            end)
+        end
+        put(W.greenStatus, "Auto shoot pressed")
+        acted = true
+    end
+    if not acted then
+        if inMode and holding then
+            put(W.greenStatus, "Basket: holding ball")
+        elseif inMode then
+            put(W.greenStatus, "Basket: in mode")
+        else
+            put(W.greenStatus, "Basket: not in mode (on court?)")
         end
     end
 end
 
-local fightMouseDown, fightBlocking, fightBlockUntil = false, false, 0
-local fightNextEquip, fightNextFace, fightNextHeavy, fightNextEvasive, fightNextTeleport = 0, 0, 0, 0, 0
-local fightSeenToken, fightLastHp, fightLastStatus = nil, nil, ""
-local awakeningGoals, awakeningAt = nil, 0
 
 local function keyDown(keyCode)
-    local vim = game:GetService("VirtualInputManager")
     pcall(function()
-        vim:SendKeyEvent(true, keyCode, false, game)
+        VIM:SendKeyEvent(true, keyCode, false, game)
     end)
 end
 
 local function keyUp(keyCode)
-    local vim = game:GetService("VirtualInputManager")
     pcall(function()
-        vim:SendKeyEvent(false, keyCode, false, game)
+        VIM:SendKeyEvent(false, keyCode, false, game)
     end)
 end
 
@@ -1524,39 +1815,39 @@ local function tapKey(keyCode, hold)
 end
 
 local function mouseButton(down)
-    local vim = game:GetService("VirtualInputManager")
     local cam = workspace.CurrentCamera
     local vs = cam and cam.ViewportSize or Vector2.new(1280, 720)
     local x, y = math.floor(vs.X / 2), math.floor(vs.Y / 2)
     pcall(function()
-        vim:SendMouseButtonEvent(x, y, 0, down, game, 0)
+        VIM:SendMouseButtonEvent(x, y, 0, down, game, 0)
     end)
 end
 
 -- Direct combat modules work on desktop and mobile (no VirtualInputManager).
-local combatMods
 local function combatModules()
-    if combatMods then
-        return combatMods
+    if S.cMods then
+        return S.cMods
     end
-    combatMods = {}
-    local base = game:GetService("ReplicatedStorage")
+    local base = RS
     for _, seg in ipairs({ "CombatSystemClient", "Combat", "Base" }) do
         base = base and base:FindFirstChild(seg)
     end
+    local found = {}
     if not base then
-        return combatMods
+        -- do not cache an empty table: the modules may stream in later
+        return found
     end
     for _, name in ipairs({ "Equip", "M1", "M2", "Block", "Evasive" }) do
         local node = base:FindFirstChild(name)
         if node then
             local ok, mod = pcall(require, node)
             if ok and type(mod) == "table" then
-                combatMods[name] = mod
+                found[name] = mod
             end
         end
     end
-    return combatMods
+    S.cMods = found
+    return S.cMods
 end
 
 local function equipStance()
@@ -1627,7 +1918,7 @@ local function putAwayItem(char)
         end
     end
     local auth = hotUnitModule("AuthServiceClient")
-    local remotes = game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+    local remotes = RS:FindFirstChild("Remotes")
     local toggle = remotes and remotes:FindFirstChild("ItemToggle")
     if auth and toggle and type(auth.NextForKey) == "function" then
         local ok, v1, v2, v3 = pcall(function()
@@ -1645,24 +1936,25 @@ local function putAwayItem(char)
 end
 
 local function stopFightInputs()
-    if fightMouseDown then
-        fightMouseDown = false
+    if S.fmDown then
+        S.fmDown = false
         m1Hold(false)
     end
-    if fightBlocking then
-        fightBlocking = false
+    if S.fmBlock then
+        S.fmBlock = false
         blockGuard(false)
     end
 end
 
 -- Nearest living CanFight NPC outside a greenzone (greenzone blocks Equip/M1).
-local function findFightTarget(rootPos)
+-- includePlayers also considers other players (reaction only, never teleported to).
+local function findFightTarget(rootPos, includePlayers)
     local npcs = workspace:FindFirstChild("NPCs")
-    if not npcs then
+    if not npcs and not includePlayers then
         return nil, "no NPCs folder"
     end
     local best, bestDist, safeZoneName
-    for _, npc in ipairs(npcs:GetChildren()) do
+    for _, npc in ipairs(npcs and npcs:GetChildren() or {}) do
         if npc:IsA("Model") and npc:GetAttribute("CanFight") == true then
             local hum = npc:FindFirstChildOfClass("Humanoid")
             local npcRoot = npc:FindFirstChild("HumanoidRootPart") or npc.PrimaryPart
@@ -1677,6 +1969,24 @@ local function findFightTarget(rootPos)
             end
         end
     end
+    if includePlayers then
+        for _, other in ipairs(Players:GetPlayers()) do
+            if other ~= player then
+                local char = other.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                local oroot = char and char:FindFirstChild("HumanoidRootPart")
+                if hum and hum.Health > 0 and oroot then
+                    local dist = (oroot.Position - rootPos).Magnitude
+                    if char:GetAttribute("Greenzone") == true then
+                        safeZoneName = safeZoneName or other.Name
+                    elseif not best or dist < bestDist then
+                        best = { npc = char, root = oroot, hum = hum }
+                        bestDist = dist
+                    end
+                end
+            end
+        end
+    end
     if best then
         return best, nil
     end
@@ -1686,14 +1996,109 @@ local function findFightTarget(rootPos)
     return nil, "no CanFight NPC"
 end
 
-local function fightTick(now)
-    if not autoFight:get_value() then
-        stopFightInputs()
-        fightSeenToken, fightLastHp = nil, nil
-        if fightLastStatus ~= "Off" then
-            fightLastStatus = "Off"
-            put(fightStatus, "Off")
+local function applyCameraLock(targetRoot, targetModel)
+    if not W.camLock:get_value() then
+        return
+    end
+    local cam = workspace.CurrentCamera
+    if not cam or not targetRoot or not targetRoot.Parent then
+        return
+    end
+    local head = targetModel and targetModel:FindFirstChild("Head")
+    local look = head and head.Position or (targetRoot.Position + Vector3.new(0, 1.5, 0))
+    if (look - cam.CFrame.Position).Magnitude > 0.1 then
+        cam.CFrame = CFrame.lookAt(cam.CFrame.Position, look)
+    end
+end
+
+local function ensureStance(char, now, report)
+    if char:GetAttribute("Equip") == true then
+        return true
+    end
+    if S.fmDown then
+        S.fmDown = false
+        m1Hold(false)
+    end
+    if not W.equip:get_value() then
+        if report then
+            put(W.fightStatus, "Fight: not equipped (auto-equip off)")
         end
+        return false
+    end
+    if char:GetAttribute("Greenzone") ~= true and now >= S.fmEquip then
+        local held = char:GetAttribute("ItemEquipped")
+        if held then
+            putAwayItem(char)
+            S.fmEquip = now + 0.4
+            if report then
+                put(W.fightStatus, "Fight: putting away " .. tostring(held) .. "…")
+            end
+        else
+            equipStance()
+            S.fmEquip = now + 0.7
+            if report then
+                put(W.fightStatus, "Fight: equipping stance…")
+            end
+        end
+    end
+    return false
+end
+
+local function handleDefense(char, hum, target, dist, now, tracker, prefix)
+    local token = target.npc:GetAttribute("CombatActionToken")
+    local hp = hum.Health
+    if tracker.token == nil then
+        tracker.token, tracker.hp = token, hp
+        return false, token
+    end
+    local swung = token ~= tracker.token
+    local hpDropped = tracker.hp ~= nil and hp < tracker.hp
+    if swung then
+        tracker.token = token
+    end
+    if hpDropped then
+        tracker.hp = hp
+    end
+    if hpDropped and W.dodge:get_value() and now >= S.fmEvasive and char:GetAttribute("EvasiveCooldownRemaining") == nil then
+        S.fmEvasive = now + 2.2
+        combatEvasive()
+        put(W.fightStatus, string.format("%s: evasive · HP %d", prefix, math.floor(hp)))
+        return true, token
+    end
+    if swung and W.parry:get_value() and dist <= 7 then
+        if S.fmDown then
+            S.fmDown = false
+            m1Hold(false)
+        end
+        S.fmBlock = true
+        S.fmBlockUntil = now + 0.28
+        blockGuard(true)
+        put(W.fightStatus, string.format("%s: parry %s · HP %d", prefix, tostring(target.npc.Name), math.floor(target.hum.Health)))
+        return true, token
+    end
+    return false, token
+end
+
+local function updateOffense(now)
+    local wantM1 = W.m1:get_value()
+    if not wantM1 and S.fmDown then
+        S.fmDown = false
+        m1Hold(false)
+    elseif wantM1 and not S.fmDown then
+        S.fmDown = true
+        m1Hold(true)
+    end
+    if W.m2:get_value() and now >= S.fmHeavy then
+        S.fmHeavy = now + (tonumber(W.m2Int:get_value()) or 3)
+        combatHeavy()
+    end
+end
+
+local function fightTick(now)
+    if not W.autoFight:get_value() then
+        stopFightInputs()
+        S.fmToken, S.fmHp = nil, nil
+        put(W.fightStatus, "Off")
         return
     end
     local char = player.Character
@@ -1701,134 +2106,138 @@ local function fightTick(now)
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not char or not root or not hum or hum.Health <= 0 then
         stopFightInputs()
-        put(fightStatus, "Fight: waiting for character")
+        put(W.fightStatus, "Fight: waiting for character")
         return
     end
     local target, reason = findFightTarget(root.Position)
     if not target then
         stopFightInputs()
-        fightSeenToken, fightLastHp = nil, nil
-        put(fightStatus, "Fight: " .. reason)
+        S.fmToken, S.fmHp = nil, nil
+        put(W.fightStatus, "Fight: " .. reason)
         return
     end
     local npcRoot, npcHum = target.root, target.hum
     local dist = (npcRoot.Position - root.Position).Magnitude
     if dist > 5 then
         stopFightInputs()
-        if now >= fightNextTeleport then
-            fightNextTeleport = now + 0.6
+        if now >= S.fmTp then
+            S.fmTp = now + 0.6
             local flatDir = Vector3.new(root.Position.X - npcRoot.Position.X, 0, root.Position.Z - npcRoot.Position.Z)
             local dir = flatDir.Magnitude > 0.1 and flatDir.Unit or Vector3.new(0, 0, 1)
-            local pos = npcRoot.Position + dir * 3
-            root.CFrame = CFrame.lookAt(pos, npcRoot.Position)
-            put(fightStatus, "Fight: approaching " .. target.npc.Name)
+            root.CFrame = CFrame.lookAt(npcRoot.Position + dir * 3, npcRoot.Position)
+            put(W.fightStatus, "Fight: approaching " .. target.npc.Name)
         end
         return
     end
     if char:GetAttribute("Greenzone") == true then
         stopFightInputs()
-        put(fightStatus, "Fight: in greenzone — moving out…")
+        put(W.fightStatus, "Fight: in greenzone — moving out…")
         return
     end
-    if char:GetAttribute("Equip") ~= true then
-        stopFightInputs()
-        if now >= fightNextEquip then
-            local held = char:GetAttribute("ItemEquipped")
-            if held then
-                putAwayItem(char)
-                fightNextEquip = now + 0.4
-                put(fightStatus, "Fight: putting away " .. tostring(held) .. "…")
-            else
-                equipStance()
-                fightNextEquip = now + 0.7
-                put(fightStatus, "Fight: equipping stance…")
-            end
-        end
+    if not ensureStance(char, now, true) then
         return
     end
-    if now >= fightNextFace then
-        fightNextFace = now + 0.12
+    if now >= S.fmFace then
+        S.fmFace = now + 0.12
         local flat = Vector3.new(npcRoot.Position.X, root.Position.Y, npcRoot.Position.Z)
         if (flat - root.Position).Magnitude > 0.1 then
             root.CFrame = CFrame.lookAt(root.Position, flat)
         end
     end
-    if fightBlocking then
-        if now >= fightBlockUntil then
-            fightBlocking = false
+    if dist <= 14 then
+        applyCameraLock(npcRoot, target.npc)
+    end
+    if S.fmBlock then
+        if now >= S.fmBlockUntil then
+            S.fmBlock = false
             blockGuard(false)
         else
-            put(fightStatus, string.format("Fight: block/parry %s · HP %d", target.npc.Name, math.floor(npcHum.Health)))
+            put(W.fightStatus, string.format("Fight: block/parry %s · HP %d", target.npc.Name, math.floor(npcHum.Health)))
             return
         end
     end
-    local token = target.npc:GetAttribute("CombatActionToken")
-    local hp = hum.Health
-    if fightSeenToken == nil then
-        fightSeenToken = token
-        fightLastHp = hp
-    else
-        local targetSwung = token ~= fightSeenToken
-        local hpDropped = fightLastHp and hp < fightLastHp
-        if targetSwung then
-            fightSeenToken = token
-        end
-        if hpDropped then
-            fightLastHp = hp
-        end
-        if hpDropped and now >= fightNextEvasive and char:GetAttribute("EvasiveCooldownRemaining") == nil then
-            fightNextEvasive = now + 2.2
-            combatEvasive()
-            put(fightStatus, string.format("Fight: evasive · HP %d", math.floor(hp)))
-            return
-        end
-        if targetSwung and dist <= 7 then
-            if fightMouseDown then
-                fightMouseDown = false
-                m1Hold(false)
-            end
-            fightBlocking = true
-            fightBlockUntil = now + 0.28
-            blockGuard(true)
-            put(fightStatus, string.format("Fight: block/parry %s · HP %d", target.npc.Name, math.floor(npcHum.Health)))
-            return
-        end
+    local fmTracker = { token = S.fmToken, hp = S.fmHp }
+    local acted, token = handleDefense(char, hum, target, dist, now, fmTracker, "Fight")
+    S.fmToken, S.fmHp = fmTracker.token, fmTracker.hp
+    if acted then
+        return
     end
-    if not fightMouseDown then
-        fightMouseDown = true
-        m1Hold(true)
-    end
-    if now >= fightNextHeavy then
-        fightNextHeavy = now + 3.2
-        combatHeavy()
-    end
-    if now >= fightNextEvasive and char:GetAttribute("EvasiveCooldownRemaining") == nil then
-        fightNextEvasive = now + 4
+    updateOffense(now)
+    if W.dodge:get_value() and now >= S.fmEvasive and char:GetAttribute("EvasiveCooldownRemaining") == nil then
+        S.fmEvasive = now + 4
         combatEvasive()
     end
-    local line = string.format(
-        "Fight: %s · HP %d/%d · %.1f studs · token %s",
-        target.npc.Name,
-        math.floor(npcHum.Health),
-        math.floor(npcHum.MaxHealth),
-        dist,
-        tostring(token)
+    put(
+        W.fightStatus,
+        string.format(
+            "Fight: %s · HP %d/%d · %.1f studs · token %s",
+            target.npc.Name,
+            math.floor(npcHum.Health),
+            math.floor(npcHum.MaxHealth),
+            dist,
+            tostring(token)
+        )
     )
-    if line ~= fightLastStatus then
-        fightLastStatus = line
-        put(fightStatus, line)
+end
+
+local solo = {}
+-- standalone M1/M2/parry/dodge/equip/camera-lock, active only while AutoFight is off
+local function soloTick(now)
+    if W.autoFight:get_value() then
+        return
+    end
+    local anyOn = W.equip:get_value()
+        or W.m1:get_value()
+        or W.m2:get_value()
+        or W.parry:get_value()
+        or W.dodge:get_value()
+        or W.camLock:get_value()
+    if not anyOn then
+        stopFightInputs()
+        solo.target, solo.token, solo.hp = nil, nil, nil
+        return
+    end
+    local char = player.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not char or not root or not hum or hum.Health <= 0 then
+        stopFightInputs()
+        return
+    end
+    if S.fmBlock and now >= S.fmBlockUntil then
+        S.fmBlock = false
+        blockGuard(false)
+    end
+    local target = findFightTarget(root.Position, true)
+    local dist = target and (target.root.Position - root.Position).Magnitude or 999
+    if target and dist <= 14 then
+        applyCameraLock(target.root, target.npc)
+    end
+    if target and solo.target ~= target.npc then
+        solo.target, solo.token, solo.hp = target.npc, nil, hum.Health
+    end
+    if not ensureStance(char, now, false) then
+        return
+    end
+    if target and dist <= 7 and not S.fmBlock then
+        if handleDefense(char, hum, target, dist, now, solo, "Solo") then
+            return
+        end
+    end
+    if not S.fmBlock then
+        updateOffense(now)
     end
 end
 
 local function awakeningTick(now)
-    if now - awakeningAt < 2 then
+    if now - S.awkAt < 2 then
         return
     end
-    awakeningAt = now
-    if not awakeningGoals then
-        awakeningGoals = {}
+    S.awkAt = now
+    if not S.awkGoals then
+        S.awkGoals = {}
         local ok, cfg = pcall(function()
-            return require(game:GetService("ReplicatedStorage").Shared.Config.AwakeningConfig)
+            return require(RS.Shared.Config.AwakeningConfig)
         end)
         if ok and type(cfg) == "table" and type(cfg.Styles) == "table" then
             for style, data in pairs(cfg.Styles) do
@@ -1836,7 +2245,7 @@ local function awakeningTick(now)
                 for i, stage in ipairs(data.Stages or {}) do
                     goals[i] = tonumber(stage.Goal) or 0
                 end
-                awakeningGoals[style] = goals
+                S.awkGoals[style] = goals
             end
         end
     end
@@ -1846,7 +2255,7 @@ local function awakeningTick(now)
             local style = key:match("^AwakeningProgress_(.+)$")
             if style then
                 local stage = tonumber(player:GetAttribute("AwakeningStage_" .. style)) or 1
-                local goals = awakeningGoals[style]
+                local goals = S.awkGoals[style]
                 entries[#entries + 1] = {
                     style = style,
                     progress = tonumber(value) or 0,
@@ -1856,30 +2265,202 @@ local function awakeningTick(now)
             end
         end
     end
-    put(awakeningStatus, awakeningLine(entries))
+    put(W.awakeningStatus, awakeningLine(entries))
+end
+
+local function reviveTick(now)
+    now = now or time()
+    if S.reviveBusy or now < S.reviveNext then
+        return
+    end
+    S.reviveNext = now + 0.6
+    if not W.revive:get_value() then
+        put(W.reviveStatus, "Off")
+        return
+    end
+    local char = player.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not char or not root then
+        put(W.reviveStatus, "Revive: waiting for character")
+        return
+    end
+    local bestModel, bestPos, bestDist, bestName
+    local function consider(model, name)
+        local mroot = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+        if not mroot then
+            return
+        end
+        local dist = (mroot.Position - root.Position).Magnitude
+        if not bestDist or dist < bestDist then
+            bestModel, bestPos, bestDist, bestName = model, mroot.Position, dist, name
+        end
+    end
+    for _, other in ipairs(Players:GetPlayers()) do
+        if other ~= player and other.Character and other.Character:GetAttribute("Downed") == true then
+            consider(other.Character, other.Name)
+        end
+    end
+    local npcs = workspace:FindFirstChild("NPCs")
+    if npcs then
+        for _, npc in ipairs(npcs:GetChildren()) do
+            if npc:IsA("Model") and npc:GetAttribute("Downed") == true then
+                consider(npc, npc.Name)
+            end
+        end
+    end
+    if not bestModel then
+        put(W.reviveStatus, "Revive: nobody downed")
+        return
+    end
+    local prompt
+    for _, desc in ipairs(bestModel:GetDescendants()) do
+        if desc:IsA("ProximityPrompt") and desc.Enabled then
+            local hay = (desc.ActionText .. " " .. desc.ObjectText):lower()
+            if hay:find("revive", 1, true) or hay:find("help", 1, true) then
+                prompt = desc
+                break
+            end
+        end
+    end
+    if not prompt then
+        put(W.reviveStatus, "Revive: " .. bestName .. " downed · no prompt yet")
+        return
+    end
+    S.reviveBusy = true
+    local away = root.Position - bestPos
+    away = Vector3.new(away.X, 0, away.Z)
+    local dir = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
+    root.CFrame = CFrame.lookAt(bestPos + dir * 3 + Vector3.new(0, 2, 0), bestPos)
+    task.wait(0.25)
+    local okFire = firePrompt(prompt)
+    S.reviveBusy = false
+    put(W.reviveStatus, "Reviving " .. bestName .. " · " .. (okFire and "fired" or "fail"))
+end
+
+local mv = {}
+local function destroyFly()
+    if mv.vel then
+        mv.vel:Destroy()
+        mv.vel = nil
+    end
+    if mv.gyro then
+        mv.gyro:Destroy()
+        mv.gyro = nil
+    end
+    if mv.hum then
+        pcall(function()
+            mv.hum.PlatformStand = false
+        end)
+        mv.hum = nil
+    end
+end
+cleanupMovement = function()
+    destroyFly()
+    if mv.wsApplied then
+        local char = player.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            hum.WalkSpeed = mv.wsOrig
+        end
+        mv.wsApplied = false
+    end
+end
+local function movementTick()
+    local char = player.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not char or not root or not hum then
+        destroyFly()
+        return
+    end
+    local anyOn = W.antiFling:get_value() or W.wsOn:get_value() or W.fly:get_value()
+    if W.antiFling:get_value() and not W.fly:get_value() then
+        local vel = root.AssemblyLinearVelocity
+        local mag = vel.Magnitude
+        local capped = clampSpeed(mag, 150)
+        if capped < mag and mag > 0 then
+            root.AssemblyLinearVelocity = vel.Unit * capped
+        end
+    end
+    if W.wsOn:get_value() then
+        if not mv.wsApplied then
+            mv.wsOrig = hum.WalkSpeed > 0 and hum.WalkSpeed or 16
+            mv.wsApplied = true
+        end
+        local want = tonumber(W.ws:get_value()) or 16
+        if hum.WalkSpeed ~= want then
+            hum.WalkSpeed = want
+        end
+    elseif mv.wsApplied then
+        hum.WalkSpeed = mv.wsOrig
+        mv.wsApplied = false
+    end
+    if W.fly:get_value() then
+        mv.hum = hum
+        pcall(function()
+            hum.PlatformStand = true
+        end)
+        if not mv.gyro or not mv.gyro.Parent then
+            mv.gyro = Instance.new("BodyGyro")
+            mv.gyro.MaxTorque = Vector3.new(1e6, 1e6, 1e6)
+            mv.gyro.P = 1e4
+            mv.gyro.Parent = root
+        end
+        if not mv.vel or not mv.vel.Parent then
+            mv.vel = Instance.new("BodyVelocity")
+            mv.vel.MaxForce = Vector3.new(1e6, 1e6, 1e6)
+            mv.vel.Parent = root
+        end
+        local cam = workspace.CurrentCamera
+        if cam then
+            local move = Vector3.zero
+            if UIS:IsKeyDown(Enum.KeyCode.W) then
+                move += cam.CFrame.LookVector
+            end
+            if UIS:IsKeyDown(Enum.KeyCode.S) then
+                move -= cam.CFrame.LookVector
+            end
+            if UIS:IsKeyDown(Enum.KeyCode.A) then
+                move -= cam.CFrame.RightVector
+            end
+            if UIS:IsKeyDown(Enum.KeyCode.D) then
+                move += cam.CFrame.RightVector
+            end
+            if UIS:IsKeyDown(Enum.KeyCode.Space) then
+                move += Vector3.yAxis
+            end
+            if UIS:IsKeyDown(Enum.KeyCode.LeftShift) then
+                move -= Vector3.yAxis
+            end
+            local speed = tonumber(W.flySpeed:get_value()) or 60
+            mv.vel.Velocity = move.Magnitude > 0 and move.Unit * speed or Vector3.zero
+            mv.gyro.CFrame = CFrame.lookAt(root.Position, root.Position + cam.CFrame.LookVector)
+        end
+    else
+        destroyFly()
+    end
+    if anyOn then
+        put(W.moveStatus, "Move on · WS " .. tostring(W.wsOn:get_value() and W.ws:get_value() or "—") .. (W.fly:get_value() and " · fly" or "") .. (W.antiFling:get_value() and " · anti-fling" or ""))
+    else
+        put(W.moveStatus, "Off")
+    end
 end
 
 -- ESP: client-side ScreenGui boxes/labels for NPCs, players and ProximityPrompts.
-local espGui, espPool, espPoolCount, espVisible = nil, {}, 0, 0
-local espTargets = { npcs = {}, pets = {}, players = {} }
-local espTargetsAt, espPrompts, espPromptScanning, espPromptScanAt = 0, nil, false, 0
-local espLastStatus, espLastStatusAt = "", 0
+local espPool = {}
+local eS = { poolCount = 0, visible = 0, targetsAt = 0, scanAt = 0, statusAt = 0 }
 
 local function espSetStatus(text, now)
-    if text == espLastStatus then
+    if now and now - eS.statusAt < 0.5 then
         return
     end
-    if now and now - espLastStatusAt < 0.5 then
-        return
-    end
-    espLastStatus = text
-    espLastStatusAt = now or time()
-    put(espStatus, text)
+    eS.statusAt = now or time()
+    put(W.espStatus, text)
 end
 
 local function ensureEspGui()
-    if espGui and espGui.Parent then
-        return espGui
+    if eS.gui and eS.gui.Parent then
+        return eS.gui
     end
     local parent = gethui and gethui() or game:GetService("CoreGui")
     local old = parent:FindFirstChild("NSMW_Gakuran_ESP")
@@ -1893,7 +2474,7 @@ local function ensureEspGui()
     gui.ResetOnSpawn = false
     gui.Enabled = false
     gui.Parent = parent
-    espGui = gui
+    eS.gui = gui
     return gui
 end
 
@@ -1957,14 +2538,14 @@ local function espEntry(index)
     hpFill.Parent = hpBack
     e = { line = line, box = box, stroke = stroke, text = txt, hpBack = hpBack, hpFill = hpFill }
     espPool[index] = e
-    if index > espPoolCount then
-        espPoolCount = index
+    if index > eS.poolCount then
+        eS.poolCount = index
     end
     return e
 end
 
 local function espHideFrom(first)
-    for i = first, espPoolCount do
+    for i = first, eS.poolCount do
         local e = espPool[i]
         if e then
             e.line.Visible = false
@@ -1976,10 +2557,10 @@ local function espHideFrom(first)
 end
 
 local function scanEspPrompts()
-    if espPromptScanning then
+    if eS.scanning then
         return
     end
-    espPromptScanning = true
+    eS.scanning = true
     task.spawn(function()
         local found = {}
         for _, desc in ipairs(workspace:GetDescendants()) do
@@ -2002,17 +2583,17 @@ local function scanEspPrompts()
                 end
             end
         end
-        espPrompts = found
-        espPromptScanAt = time()
-        espPromptScanning = false
+        eS.prompts = found
+        eS.scanAt = time()
+        eS.scanning = false
     end)
 end
 
 local function refreshEspTargets(now)
-    if now - espTargetsAt < 0.5 then
+    if now - eS.targetsAt < 0.5 then
         return
     end
-    espTargetsAt = now
+    eS.targetsAt = now
     local npcs, pets, players = {}, {}, {}
     local npcFolder = workspace:FindFirstChild("NPCs")
     if npcFolder then
@@ -2075,7 +2656,7 @@ local function refreshEspTargets(now)
             end
         end
     end
-    for _, plr in ipairs(game:GetService("Players"):GetPlayers()) do
+    for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= player then
             local char = plr.Character
             local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -2092,7 +2673,7 @@ local function refreshEspTargets(now)
             end
         end
     end
-    espTargets = { npcs = npcs, pets = pets, players = players }
+    S.espTargets = { npcs = npcs, pets = pets, players = players }
 end
 
 local function drawEspEntry(index, sp, h, w, text, color, hum, tracer, vp)
@@ -2112,7 +2693,7 @@ local function drawEspEntry(index, sp, h, w, text, color, hum, tracer, vp)
     e.text.Text = text
     e.text.TextColor3 = color
     e.text.Visible = true
-    if tracer and espTracerToggle:get_value() then
+    if tracer and W.espTracer:get_value() then
         local sx, sy = vp.X * 0.5, vp.Y - 8
         local dx, dy = sp.X - sx, sp.Y + h * 0.5 - sy
         local len = math.sqrt(dx * dx + dy * dy)
@@ -2128,7 +2709,7 @@ local function drawEspEntry(index, sp, h, w, text, color, hum, tracer, vp)
     else
         e.line.Visible = false
     end
-    if hum and hum.Parent and espHealthToggle:get_value() then
+    if hum and hum.Parent and W.espHealth:get_value() then
         local maxHp = tonumber(hum.MaxHealth) or 100
         local hp = tonumber(hum.Health) or 0
         local ratio = maxHp > 0 and math.clamp(hp / maxHp, 0, 1) or 0
@@ -2148,13 +2729,13 @@ local function drawEspEntry(index, sp, h, w, text, color, hum, tracer, vp)
 end
 
 local function espTick(now)
-    if not espToggle:get_value() then
-        if espVisible > 0 then
+    if not W.esp:get_value() then
+        if eS.visible > 0 then
             espHideFrom(1)
-            espVisible = 0
+            eS.visible = 0
         end
-        if espGui and espGui.Enabled then
-            espGui.Enabled = false
+        if eS.gui and eS.gui.Enabled then
+            eS.gui.Enabled = false
         end
         espSetStatus("Off", now)
         return
@@ -2174,20 +2755,20 @@ local function espTick(now)
     if not cam or not myPos then
         return
     end
-    if not espPrompts and not espPromptScanning then
+    if not eS.prompts and not eS.scanning then
         scanEspPrompts()
     end
-    if espPrompts and now - espPromptScanAt > 5 and not espPromptScanning then
+    if eS.prompts and now - eS.scanAt > 5 and not eS.scanning then
         scanEspPrompts()
     end
     refreshEspTargets(now)
-    local maxDist = tonumber(espDistSlider:get_value()) or 120
+    local maxDist = tonumber(W.espDist:get_value()) or 120
     local vp = cam.ViewportSize
     local pxScale = vp.Y / (2 * math.tan(math.rad(cam.FieldOfView) * 0.5))
-    local wantNpc = espNpcToggle:get_value()
-    local wantPet = espPetToggle:get_value()
-    local wantPlayer = espPlayerToggle:get_value()
-    local wantPrompt = espPromptToggle:get_value()
+    local wantNpc = W.espNpc:get_value()
+    local wantPet = W.espPets:get_value()
+    local wantPlayer = W.espPlayers:get_value()
+    local wantPrompt = W.espPromptsT:get_value()
     local candidates = {}
     local function addWorld(target)
         local part = target.part
@@ -2210,32 +2791,32 @@ local function espTick(now)
             dist = dist,
             h = h,
             w = h * 0.5,
-            text = espLabel(target.category, target.name, dist, target.tag),
+            text = espLabel(target.category, target.name, dist, target.tag, target.hum and target.hum.Health, target.hum and target.hum.MaxHealth),
             color = target.color,
             hum = target.hum,
             tracer = true,
         }
     end
     if wantNpc then
-        for _, target in ipairs(espTargets.npcs) do
+        for _, target in ipairs(S.espTargets.npcs) do
             addWorld(target)
         end
     end
     if wantPet then
-        for _, target in ipairs(espTargets.pets) do
+        for _, target in ipairs(S.espTargets.pets) do
             addWorld(target)
         end
     end
     if wantPlayer then
-        for _, target in ipairs(espTargets.players) do
+        for _, target in ipairs(S.espTargets.players) do
             addWorld(target)
         end
     end
     local shownPrompts = 0
-    if wantPrompt and espPrompts then
-        local skipWindow = espSkipWindowToggle:get_value()
+    if wantPrompt and eS.prompts then
+        local skipWindow = W.espSkipWindow:get_value()
         local promptCandidates = {}
-        for _, entry in ipairs(espPrompts) do
+        for _, entry in ipairs(eS.prompts) do
             local prompt = entry.prompt
             if prompt.Parent and prompt.Enabled and not (skipWindow and entry.window) then
                 local dist = (entry.pos - myPos).Magnitude
@@ -2277,17 +2858,17 @@ local function espTick(now)
         used += 1
         drawEspEntry(used, c.sp, c.h, c.w, c.text, c.color, c.hum, c.tracer, vp)
     end
-    if espVisible > used then
+    if eS.visible > used then
         espHideFrom(used + 1)
     end
-    espVisible = used
-    if espPrompts then
+    eS.visible = used
+    if eS.prompts then
         espSetStatus(
             string.format(
                 "On · %d NPC · %d pets · %d players · %d prompts",
-                wantNpc and #espTargets.npcs or 0,
-                wantPet and #espTargets.pets or 0,
-                wantPlayer and #espTargets.players or 0,
+                wantNpc and #S.espTargets.npcs or 0,
+                wantPet and #S.espTargets.pets or 0,
+                wantPlayer and #S.espTargets.players or 0,
                 shownPrompts
             ),
             now
@@ -2298,34 +2879,44 @@ local function espTick(now)
 end
 
 clearEsp = function()
-    if espGui then
+    if eS.gui then
         pcall(function()
-            espGui:Destroy()
+            eS.gui:Destroy()
         end)
-        espGui = nil
+        eS.gui = nil
     end
-    espPool, espPoolCount, espVisible = {}, 0, 0
-    espPrompts = nil
-    espTargets = { npcs = {}, pets = {}, players = {} }
+    espPool, eS.poolCount, eS.visible = {}, 0, 0
+    eS.prompts = nil
+    S.espTargets = { npcs = {}, pets = {}, players = {} }
 end
 
-game:GetService("RunService").RenderStepped:Connect(function()
+S.renderConn = RunService.RenderStepped:Connect(function()
     if not running then
         return
     end
     local now = time()
-    espTick(now)
-    greenTick()
-    fightTick(now)
-    awakeningTick(now)
-    quizTick()
-    grindTick(now)
-    if not autoPerfect:get_value() then
+    pcall(espTick, now)
+    pcall(greenTick, now)
+    pcall(fightTick, now)
+    pcall(soloTick, now)
+    pcall(awakeningTick, now)
+    pcall(quizTick, now)
+    pcall(grindTick, now)
+    pcall(autoplayTick, now)
+    pcall(movementTick, now)
+    if W.revive:get_value() and not S.reviveBusy and now >= S.reviveNext then
+        task.spawn(pcall, reviveTick, now)
+    end
+    if not W.autoPerfect:get_value() then
         if now - statusAt > 1 then
             statusAt = now
             local session = activeSession()
             if session then
-                for lane = 1, 8 do
+                local held = {}
+                for lane in pairs(botHeld) do
+                    held[#held + 1] = lane
+                end
+                for _, lane in ipairs(held) do
                     releaseLane(session, lane)
                 end
                 botHeld = {}
@@ -2350,26 +2941,27 @@ game:GetService("RunService").RenderStepped:Connect(function()
     end
     local state = sessionState[session]
     if not state then
-        state = { pressed = {}, released = {}, pressedAt = {}, offsets = {}, relAt = {}, cursors = {} }
+        state = {
+            pressed = {},
+            released = {},
+            pressedAt = {},
+            offsets = {},
+            relAt = {},
+            activeHolds = {},
+            calCorr = 0,
+            calSamples = {},
+            calSum = 0,
+            calSampled = {},
+            rng = Random.new(),
+        }
         sessionState[session] = state
     end
-    state.pressedAt = state.pressedAt or {}
-    state.offsets = state.offsets or {}
-    state.relAt = state.relAt or {}
-    state.calCorr = state.calCorr or 0
-    state.calSamples = state.calSamples or {}
-    state.calSum = state.calSum or 0
-    state.calSampled = state.calSampled or {}
     local charNow = player.Character
     local instMode = charNow and normalizeMode(charNow:GetAttribute("PlayingInstrument")) or nil
-    local presetName = (instMode and presetByInstrument[instMode]) or presetDropdown:get_value()
+    local presetName = (instMode and W.presetByInst[instMode]) or W.preset:get_value()
     local preset = PRESETS[presetName] or PRESETS.Perfect
     local rng = state.rng
-    if not rng then
-        rng = Random.new()
-        state.rng = rng
-    end
-    local leadSec = (tonumber(leadSlider:get_value()) or 0) / 1000 + state.calCorr
+    local leadSec = (tonumber(W.lead:get_value()) or 0) / 1000 + state.calCorr
     local laneNotes = session._laneNotes
     if type(laneNotes) ~= "table" then
         if now - statusAt > 1 then
@@ -2388,16 +2980,19 @@ game:GetService("RunService").RenderStepped:Connect(function()
                     if state.offsets[note] == nil and not state.pressed[note] then
                         state.offsets[note] = preset.maxOffset > 0 and (rng:NextNumber() * 2 - 1) * preset.maxOffset or 0
                     end
-                    local presses = duePresses({ note }, songTime, leadSec, state.pressed, state.released, state.pressedAt, state.offsets, state.relAt)
-                    for _, due in ipairs(presses) do
-                        local noteLane = tonumber(due.lane) or lane
+                    local target = note.t + leadSec + (state.offsets[note] or 0)
+                    if not state.pressed[note] and not note.hit and not note.resolved and songTime >= target then
+                        local noteLane = tonumber(note.lane) or lane
                         if pressLane(session, noteLane) then
-                            state.pressed[due] = true
-                            state.pressedAt[due] = songTime
-                            local len = tonumber(due.len) or 0
-                            if len > 0 and preset.minRel < 1 then
-                                local factor = preset.minRel + rng:NextNumber() * (1 - preset.minRel)
-                                state.relAt[due] = songTime + len * factor
+                            state.pressed[note] = true
+                            state.pressedAt[note] = songTime
+                            local len = tonumber(note.len) or 0
+                            if len > 0 then
+                                state.activeHolds[note] = noteLane
+                                if preset.minRel < 1 then
+                                    local factor = preset.minRel + rng:NextNumber() * (1 - preset.minRel)
+                                    state.relAt[note] = songTime + len * factor
+                                end
                             end
                         end
                     end
@@ -2411,32 +3006,30 @@ game:GetService("RunService").RenderStepped:Connect(function()
             local lane = tonumber(laneKey) or 1
             for _, note in ipairs(notes) do
                 if type(note) == "table" and type(note.t) == "number" and note.t + leadSec <= songTime + 0.25 then
-                    local _, releases = duePresses({ note }, songTime, leadSec, state.pressed, state.released, state.pressedAt, state.offsets, state.relAt)
-                    for _, due in ipairs(releases) do
-                        local noteLane = tonumber(due.lane) or lane
-                        local blockedByHold = false
-                        for active in pairs(state.pressed) do
-                            if
-                                active ~= due
-                                and not state.released[active]
-                                and type(active) == "table"
-                                and (tonumber(active.lane) or lane) == noteLane
-                                and (tonumber(active.len) or 0) > 0
-                                and state.pressedAt[active]
-                            then
-                                local activeEnd = state.pressedAt[active] + (tonumber(active.len) or 0)
-                                if activeEnd > songTime then
-                                    blockedByHold = true
-                                    break
+                    if state.pressed[note] then
+                        pressedCount += 1
+                        if not state.released[note] then
+                            local len = tonumber(note.len) or 0
+                            local from = state.pressedAt[note] or (note.t + leadSec + (state.offsets[note] or 0))
+                            local releaseAt = state.relAt[note] or (from + (len > 0 and len or 0.06))
+                            if songTime >= releaseAt then
+                                local noteLane = tonumber(note.lane) or lane
+                                local blockedByHold = false
+                                for active, activeLane in pairs(state.activeHolds) do
+                                    if active ~= note and activeLane == noteLane then
+                                        local activeEnd = (state.pressedAt[active] or 0) + (tonumber(active.len) or 0)
+                                        if activeEnd > songTime then
+                                            blockedByHold = true
+                                            break
+                                        end
+                                    end
+                                end
+                                if not blockedByHold and releaseLane(session, noteLane) then
+                                    state.released[note] = true
+                                    state.activeHolds[note] = nil
                                 end
                             end
                         end
-                        if not blockedByHold and releaseLane(session, noteLane) then
-                            state.released[due] = true
-                        end
-                    end
-                    if state.pressed[note] then
-                        pressedCount += 1
                     end
                 end
             end
@@ -2474,7 +3067,7 @@ game:GetService("RunService").RenderStepped:Connect(function()
             songTime,
             pressedCount,
             tostring(perfect),
-            tostring(presetDropdown:get_value()),
+            tostring(presetName),
             math.floor(state.calCorr * 1000 + 0.5)
         ))
     end
@@ -2484,7 +3077,7 @@ return {
     version = version,
     _session = activeSession,
     _preset = function()
-        return presetDropdown:get_value()
+        return W.preset:get_value()
     end,
     _solveMaths = solveMaths,
     unload = function()
