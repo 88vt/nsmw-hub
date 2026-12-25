@@ -1,5 +1,5 @@
 -- NSMW · Blade Ball
--- Auto parry: OS-level keypress (F) / mouse left click.
+-- Auto parry: OS-level Keypress / Mouse and External OS input.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -107,7 +107,7 @@ local cfgFile = "nsmw_bladeball.json"
 local json = game:GetService("HttpService")
 local version, build = "v68", "r44"
 local keyNames = { "X", "C", "V", "E", "R", "T", "LeftShift", "LeftControl" }
-local parryInputs = { "Auto", "Keypress", "Mouse", "External Keypress", "External Mouse", "Mobile (Block Button)" }
+local parryInputs = { "Auto", "Keypress", "Mouse", "External Keypress", "External Mouse" }
 local curveModes = { "Off", "Backwards", "Up", "Left", "Right", "Random" }
 
 local function loadConfigFile()
@@ -276,13 +276,9 @@ local perfFFlags = {
     DFIntCSGLevelOfDetailSwitchingDistanceL12 = "0",
     DFIntCSGLevelOfDetailSwitchingDistanceL23 = "0",
     DFIntCSGLevelOfDetailSwitchingDistanceL34 = "0",
-    FFlagDebugForceFutureIsBrightPhase3 = "False",
-    FFlagDebugForceFutureIsBrightPhase2 = "False",
     FIntRenderLocalLightUpdatesMax = "8",
     FIntRenderLocalLightUpdatesMin = "4",
     DFIntDebugFRMQualityLevelOverride = "1",
-    DFIntTextureCompositorActiveJobs = "0",
-    DFIntMaxFrameBufferSize = "1",
 }
 
 local function applyPerfFFlags()
@@ -346,7 +342,7 @@ if G.BBAP_CONN then
     G.BBAP_CONN = nil
 end
 
-local pressing, pressAt, lockUntil, readyAt, nextPressAt, lastDeflectAt = false, 0, 0, 0, 0, 0
+local pressing, pressAt, pressSeq, lockUntil, readyAt, nextPressAt, lastDeflectAt = false, 0, 0, 0, 0, 0, 0
 local lastRejectCountAt = 0
 local clashState = { flipAt = 0, flips = 0, activeUntil = 0, strafeSign = 1, strafeAt = 0, lastJumpAt = 0 }
 -- Point-blank (kiss) clash re-arm: after a confirmed deflect with enemy/clone on top of us
@@ -382,6 +378,27 @@ local pingState = { spikeSec = 0, spikeUntil = 0, spikePeak = 0, ewma = 0, empSa
 local empLat = nil
 local pingSamples = {}
 local tuneState = { lo = 0, hi = 0, lateAt = 0, lateCount = 0, at = 0 }
+local frameState = { ewma = 1 / 60, hitchSec = 0, hitchUntil = 0, pad = 0 }
+
+local function updateFramePad(dt, now)
+    local fs = frameState
+    local clamped = math.clamp(tonumber(dt) or (1 / 60), 0.002, 0.25)
+    fs.ewma = fs.ewma * 0.88 + clamped * 0.12
+    if clamped > math.max(0.028, fs.ewma * 1.85) then
+        fs.hitchSec = math.max(fs.hitchSec, math.clamp(clamped, 0.02, 0.09))
+        fs.hitchUntil = now + 1.5
+    elseif now <= fs.hitchUntil then
+        fs.hitchSec = fs.hitchSec * math.clamp((fs.hitchUntil - now) / 1.5, 0, 1)
+    else
+        fs.hitchSec = 0
+    end
+    fs.pad = math.clamp(math.max(0, fs.ewma - 0.008) * 1.25 + fs.hitchSec, 0, 0.09)
+end
+
+local function nudgeTuneHi(delta)
+    tuneState.hi = math.clamp(tuneState.hi + delta, -0.04, 0.10)
+    ST.tune = (tuneState.lo + tuneState.hi) * 0.5
+end
 
 local function recomputeLatency()
     local base = math.clamp(pingMs * 0.00080, 0.012, 0.50)
@@ -422,7 +439,7 @@ local function tuneTiming(now, lateCount, nFast, nTgt)
     local targetLo = -lateRate * 0.02
     tuneState.hi += math.clamp(targetHi - tuneState.hi, -0.01, 0.015)
     tuneState.lo += math.clamp(targetLo - tuneState.lo, -0.008, 0.008)
-    tuneState.hi = math.clamp(tuneState.hi, -0.04, 0.07)
+    tuneState.hi = math.clamp(tuneState.hi, -0.04, 0.10)
     tuneState.lo = math.clamp(tuneState.lo, -0.025, 0.02)
     ST.tune = (tuneState.lo + tuneState.hi) * 0.5
 end
@@ -460,7 +477,7 @@ local function refreshPing()
         pingJitterSec = math.clamp((p90 - p50) * 0.0005, 0, 0.08)
         -- Spike guard: react immediately when the newest sample or EWMA jumps above the
         -- rolling median instead of waiting for the 10-sample window to catch up.
-        if n >= 3 and (p > p50 * 1.35 + 35 or ps.ewma > p50 * 1.25 + 30) then
+        if n >= 2 and (p > p50 * 1.25 + 25 or ps.ewma > p50 * 1.20 + 25) then
             ps.spikePeak = math.max(ps.spikePeak, p, ps.ewma)
             ps.spikeUntil = now + 2.5
         end
@@ -501,7 +518,7 @@ local function root()
     if area and area:IsA("BasePart") then
         local p = area.CFrame:PointToObjectSpace(r.Position)
         local half = area.Size / 2
-        if math.abs(p.X) <= half.X and math.abs(p.Y) <= half.Y and math.abs(p.Z) <= half.Z then
+        if math.abs(p.X) <= half.X + 2 and math.abs(p.Y) <= half.Y + 10 and math.abs(p.Z) <= half.Z + 2 then
             return r, h, balls, true
         end
     end
@@ -607,82 +624,21 @@ local function isRbxFocused()
     return type(isrbxactive) ~= "function" or isrbxactive() == true
 end
 
-local vimService = nil
-local function getVim()
-    if vimService == nil then
-        local ok, s = pcall(game.GetService, game, "VirtualInputManager")
-        vimService = ok and s or false
-    end
-    return vimService or nil
-end
-
 function ST.parryInputMode()
     local mode = C.parryInput
     if mode == "Auto" then
-        local ok, touch, kb = pcall(function()
-            return UIS.TouchEnabled, UIS.KeyboardEnabled
-        end)
-        if ok and touch and not kb then
-            return "Mobile (Block Button)"
-        end
         if hasOsKeyInput() then
             return "Keypress"
         end
         if hasOsMouseInput() then
             return "Mouse"
         end
+        if ST.extConnected then
+            return "External Keypress"
+        end
         return "Keypress"
     end
     return mode
-end
-
-function ST.mobileBlockPress(hold)
-    local vim = getVim()
-    if not vim then
-        return false
-    end
-    local btn = ST.blockButton
-    if not (btn and btn.Parent) then
-        btn = nil
-        local ok, cs = pcall(game.GetService, game, "CollectionService")
-        if ok and cs then
-            for _, o in ipairs(cs:GetTagged("BlockButton")) do
-                if o:IsA("GuiButton") and o.Name == "Block" and o:IsDescendantOf(lp) then
-                    btn = o
-                    break
-                end
-            end
-        end
-        if not btn then
-            local pg = lp:FindFirstChildOfClass("PlayerGui")
-            local hb = pg and pg:FindFirstChild("Hotbar")
-            local blk = hb and hb:FindFirstChild("Block")
-            if blk and blk:IsA("GuiButton") then
-                btn = blk
-            end
-        end
-        ST.blockButton = btn
-    end
-    if not btn then
-        return false
-    end
-    local pos, size = btn.AbsolutePosition, btn.AbsoluteSize
-    local x, y = pos.X + size.X * 0.5, pos.Y + size.Y * 0.5
-    local okDown = pcall(vim.SendMouseButtonEvent, vim, x, y, 0, true, 1, game)
-    if okDown then
-        ST.inputMode = "Mobile (Block Button)"
-        ST.inputPress = (ST.inputPress or 0) + 1
-        ST.inputLastPressAt = os.clock()
-        task.delay(hold, function()
-            local okUp = pcall(vim.SendMouseButtonEvent, vim, x, y, 0, false, 1, game)
-            if okUp then
-                ST.inputRelease = (ST.inputRelease or 0) + 1
-                ST.inputLastReleaseAt = os.clock()
-            end
-        end)
-        return true
-    end
-    return false
 end
 
 local flickState = nil
@@ -761,6 +717,7 @@ local extWs, extWsConnecting, extWsNextTry = nil, false, 0
 local function closeExtWs()
     local ws = extWs
     extWs = nil
+    ST.extConnected = false
     if ws then
         local wsApi = WebSocket or websocket
         if type(wsApi) == "table" and type(wsApi.Close) == "function" then
@@ -794,11 +751,13 @@ local function ensureExtWs()
         extWsConnecting = false
         if ok and sock then
             extWs = sock
+            ST.extConnected = true
             pcall(function()
                 if sock.OnClose then
                     sock.OnClose:Connect(function()
                         if extWs == sock then
                             extWs = nil
+                            ST.extConnected = false
                         end
                     end)
                 end
@@ -846,7 +805,7 @@ local function findNativeGuard()
     if gs.fn or now < gs.nextTry then
         return gs.fn
     end
-    gs.nextTry = now + 1
+    gs.nextTry = now + 15
     if
         type(filtergc) ~= "function"
         or type(debug) ~= "table"
@@ -894,23 +853,6 @@ local function triggerBlockInput(hold, warnUnavailable, allowCurve, unlockGuard)
         openNativeGuard()
     end
 
-    if mode == "Mobile (Block Button)" then
-        if allowCurve then
-            applyCurveFlick(hold)
-        end
-        if ST.mobileBlockPress(hold) then
-            task.delay(hold, function()
-                pressing = false
-            end)
-            return true
-        end
-        restoreCurveFlick()
-        if warnUnavailable then
-            warnOsInput("MOBILE Block button unavailable")
-        end
-        return false
-    end
-
     if mode == "External Keypress" or mode == "External Mouse" then
         if focused then
             local holdMs = math.max(1, math.round(hold * 1000))
@@ -954,7 +896,12 @@ local function triggerBlockInput(hold, warnUnavailable, allowCurve, unlockGuard)
     ST.inputMode = mode
     ST.inputPress = (ST.inputPress or 0) + 1
     ST.inputLastPressAt = os.clock()
+    pressSeq = (pressSeq or 0) + 1
+    local mySeq = pressSeq
     task.delay(hold, function()
+        if pressSeq ~= mySeq then
+            return
+        end
         if isExt then
             ST.inputRelease = (ST.inputRelease or 0) + 1
             ST.inputLastReleaseAt = os.clock()
@@ -967,13 +914,18 @@ local function triggerBlockInput(hold, warnUnavailable, allowCurve, unlockGuard)
 end
 ST.triggerBlockInput = triggerBlockInput
 
-press = function(fastClash)
+press = function(fastClash, fastHold)
     if pressing then
-        return false
+        if not (fastClash and os.clock() - pressAt >= 0.014) then
+            return false
+        end
+        pressSeq = (pressSeq or 0) + 1
+        releaseBlockKey()
+        pressing = false
     end
     pressing = true
-    local hold = fastClash and 0.012 or math.max(0.025, C.holdMs / 1000)
-    if triggerBlockInput(hold, true, not fastClash, fastClash == true) then
+    local hold = (fastClash or fastHold) and 0.015 or math.max(0.025, C.holdMs / 1000)
+    if triggerBlockInput(hold, true, not fastClash, fastClash == true or ST.training == true) then
         return true
     end
     pressing = false
@@ -981,9 +933,6 @@ press = function(fastClash)
 end
 
 releaseBlockKey = function()
-    if ST.inputMode == "Mobile (Block Button)" then
-        return false
-    end
     local okUp = false
     if ST.inputMode == "External Mouse" then
         okUp = sendExtCmd("m1u")
@@ -1544,6 +1493,28 @@ local function pressCap(speed, fastOk, leadSec)
     return baseCap
 end
 
+local function computeTimingWindow(est, curving, missConf, isTraining)
+    local extraLat = math.max(0, latency - baseLat)
+    local lagK = math.clamp((est - 120) / 130, 0, 1)
+    local fPad = frameState.pad
+    local shift = extraLat + C.renderLag * lagK + fPad * 0.65
+    local lo = math.max(0.015, C.ttrLo + shift + tuneState.lo)
+    local capBoost = math.max(0, tuneState.hi)
+    local hiCap = math.min(0.55, 0.22 + extraLat * 0.90 + fPad + capBoost)
+    local hi = math.min(hiCap, C.ttrHi + shift + tuneState.hi)
+    local hiEff = hi
+    if est > 260 and (missConf > 0.50 or curving) then
+        local conf = curving and 0.72 or missConf
+        local lead = (conf - 0.50) * 0.12 * math.clamp((est - 260) / 180, 0, 1)
+        hiEff = math.min(math.min(0.56, 0.26 + extraLat * 1.10 + fPad + capBoost), hi + lead)
+    end
+    if isTraining then
+        local trainHiExtra = math.clamp((est - 160) / 420, 0, 0.08) + (curving and 0.03 or 0)
+        hiEff = math.min(0.58, hiEff + trainHiExtra)
+    end
+    return lo, hiEff
+end
+
 local function onDeflectConfirmed(now, b, tag)
     ST.deflect = ST.deflect + 1
     if pending then
@@ -1553,15 +1524,16 @@ local function onDeflectConfirmed(now, b, tag)
         recentDeflects[b] = now
     end
     hist[b] = nil
-    -- Only re-arm for an instant same-tick re-tap when the ball actually met us point-blank;
-    -- a long-range deflect (even with an enemy nearby) needs the ball to travel back first.
+    -- Only re-arm for an instant same-tick re-tap when the ball actually met us point-blank
+    -- in PvP (never in Training Lobby, where the replicated ball still travels toward us for
+    -- ~1 RTT after ParrySuccess with from=lp.Name).
     local closeContact = (not pending) or pending.minD <= 18
     local dst = bstate[b]
     local ownDribbleHit = dst ~= nil
         and dst.dribbleMine == true
         and not dst.dribbleReturnDone
         and b:GetAttribute("DribbleActive") == true
-    local kissRearm = now <= kissProximityUntil and closeContact and not ownDribbleHit
+    local kissRearm = (not ST.training) and now <= kissProximityUntil and closeContact and not ownDribbleHit
     if dst then
         dst.dir = nil
         dst.tgtSince = now
@@ -1600,6 +1572,15 @@ local function onDeflectConfirmed(now, b, tag)
     lastDeflectAt = now
     if pending then
         samplePressRtt(now, b)
+        if pending.strict then
+            local pMin = pending.minD or 99
+            local pRange = pending.range or C.parryDistance
+            if pMin <= 7 then
+                nudgeTuneHi(0.015)
+            elseif pMin >= pRange + 26 and (pending.v0 or 0) < 180 then
+                nudgeTuneHi(-0.006)
+            end
+        end
         L(
             string.format(
                 "RESULT DEFLECT d0=%.0f min=%.0f dt=%.0fms%s",
@@ -1680,9 +1661,13 @@ local function resolve(now, r, h)
         -- apply the same slot lockout as the game and allow one emergency retry later
         -- only if the ball is still incoming after the lock.
         local minD = pending.minD or pending.d0 or 0
-        lockUntil = math.max(lockUntil, pending.t + C.whiffLock)
+        local whiffPenalty = ST.training and 0.08 or C.whiffLock
+        lockUntil = math.max(lockUntil, pending.t + whiffPenalty)
         if (pending.range or C.parryDistance) + C.contactMargin + 4 < minD then
             earlyMissBall = b
+            nudgeTuneHi(-0.015)
+        else
+            nudgeTuneHi(0.020)
         end
         L(
             string.format(
@@ -1866,7 +1851,11 @@ local function settlePending(now, nextBall, reason)
         local fromClone = type(fromAttr) == "string" and fromAttr:sub(1, 15) == "ENCRYPTED CLONE"
         local fastBounce = isClashMode and (now <= kissBypassUntil or (fromClone and ST.cloneOwner == lp.Name))
         -- Wait for sig-retarget (which clears pending at 0ms on deflect); never double-tap an in-flight parry
-        local minGap = fastBounce and 0.025 or (isClashMode and math.max(0.05, latency * 1.2 + 0.02) or C.shield)
+        local minGap = fastBounce and 0.025
+            or (
+                (isClashMode or ST.training) and math.max(0.05, latency * 1.2 + 0.02)
+                or C.shield
+            )
         if now - pending.t <= minGap then
             return false
         end
@@ -1965,7 +1954,16 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     -- Clash/panic used to bypass this guard, which killed rapid rallies (Encrypted Clone).
     -- Exception: right after a confirmed point-blank deflect the gradient has not repainted
     -- yet, so honor the server success we just received for one immediate re-tap.
-    local kissBypass = isFastReason and (now <= kissBypassUntil or ownDribbleReturn)
+    local trainSubRttBypass = ST.training
+        and not (now <= lockUntil)
+        and b ~= nil
+        and b:GetAttribute("from") ~= lp.Name
+        and pending ~= nil
+        and pending.ball == b
+        and (now - pending.t) >= math.max(0.10, latency * 0.85)
+        and b:GetAttribute("target") == lp.Name
+        and (ttr or 99) <= (latency + 0.08)
+    local kissBypass = (isFastReason and (now <= kissBypassUntil or ownDribbleReturn)) or trainSubRttBypass
     local slotReady, slotKnown = parrySlotReady()
     if C.cooldownGuard and reason ~= "autospam" and slotKnown and not slotReady and not kissBypass then
         ST.blocked = (ST.blocked or 0) + 1
@@ -1999,7 +1997,10 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     if kissBypass or isCloseSpam then
         localBlocked = false
     end
-    if pressing or localBlocked or (now - pressAt < minTap) then
+    local ballSpeed = b and b.AssemblyLinearVelocity.Magnitude or 0
+    local urgentPass = ballSpeed >= 200 and ttr ~= nil and ttr <= (latency + frameState.pad + 0.04)
+    local canPreempt = (isFastReason or urgentPass) and (now - pressAt >= 0.014)
+    if (pressing and not canPreempt) or localBlocked or (now - pressAt < minTap) then
         if localBlocked and now - lastRejectCountAt >= 0.2 then
             lastRejectCountAt = now
             ST.rejected = (ST.rejected or 0) + 1
@@ -2011,14 +2012,16 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
         return false
     end
     local fastCd = closeIv or 0.12
-    if not press(isFastReason or isSpamReason) then
+    local fastHold = urgentPass or (ST.training and ballSpeed >= 180)
+    if not press(isFastReason or isSpamReason or urgentPass, fastHold) then
         return false
     end
     earlyMissBall = nil
     pressAt = now
-    readyAt = now + (isFastReason and fastCd or (isSpamReason and spamSec or C.shield))
+    local trainBaseCd = ST.training and math.min(C.shield, 0.18) or C.shield
+    readyAt = now + (isFastReason and fastCd or (isSpamReason and spamSec or trainBaseCd))
     local cd = isFastReason and fastCd
-        or (isSpamReason and spamSec or math.max(0.12, C.shield, interval or (C.cooldownMs / 1000)))
+        or (isSpamReason and spamSec or math.max(0.12, trainBaseCd, ST.training and trainBaseCd or (interval or (C.cooldownMs / 1000))))
     if isFastReason and not kissBypass and (d0 or 999) > 12 then
         cd = cd * (1 + math.random() * 0.10)
     elseif not isFastReason and not isSpamReason and C.cooldownJitterPct > 0 then
@@ -2238,15 +2241,19 @@ local function hookBallTarget(b)
         if not C.enabled or not b.Parent or b:GetAttribute("realBall") ~= true then
             return
         end
-        local r, h, balls = root()
+        local r, h, balls, training = root()
         if not r or b.Parent ~= balls then
             return
         end
         local now = os.clock()
         local isTgt = b:GetAttribute("target") == lp.Name
         local fromAttr = b:GetAttribute("from")
+        local fromMe = fromAttr == lp.Name
         local fromClone = type(fromAttr) == "string" and fromAttr:sub(1, 15) == "ENCRYPTED CLONE"
         local cloneReturn = fromClone and ST.cloneOwner == lp.Name
+        if training and fromMe then
+            return
+        end
         if fromSignal and not (cloneReturn or isTgt) then
             return
         end
@@ -2391,6 +2398,19 @@ local function hookBallTarget(b)
                 if tryPress(now, b, r, h, "clash", d, st, 0.018, tc) then
                     ST.clash = ST.clash + 1
                 end
+            end
+        elseif
+            not st.handled
+            and isTgt
+            and not fromMe
+            and not singularityActive(now)
+            and approachV > C.minClosing
+            and (training or (approachV >= 160 and (C.minReactionMs or 0) <= 0 and (C.skipChance or 0) <= 0))
+        then
+            local tSig = ballContactTime(pos, v, me, myVel, range + ballRad) or ((d - range) / approachV)
+            local _, hiEff = computeTimingWindow(approachV, false, 0.6, training)
+            if tSig >= 0 and tSig <= hiEff and d <= pressCap(approachV, true, hiEff) then
+                tryPress(now, b, r, h, "Predictive", d, st, C.cooldownMs / 1000, tSig)
             end
         end
     end
@@ -2731,10 +2751,11 @@ local function scanSingularity(now)
     singularityWatch.seeded = true
 end
 
-G.BBAP_CONN = RunService.RenderStepped:Connect(function()
+G.BBAP_CONN = RunService.RenderStepped:Connect(function(dt)
     local now = os.clock()
+    updateFramePad(dt, now)
     dribbleState.tick(now)
-    if now - lastPing > 0.5 then
+    if now - lastPing > 0.15 then
         lastPing = now
         refreshPing()
     end
@@ -2785,6 +2806,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
 
     if deathHits > 0 then
         ST.death = ST.death + 1
+        nudgeTuneHi(0.025)
         L(string.format("DEATH pending=%s press=%s", pending and "yes" or "no", tostring(lastPressInfo)))
         for i = 1, math.min(#prevNear, 3) do
             local e = prevNear[i]
@@ -3015,8 +3037,8 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                     and not fromMe
                     -- Replicated post-deflect ghost lingers ~RTT + interpolation (~0.14-0.17s);
                     -- never mistake it for the real return (a ghost press is a server whiff + 1.3s lock).
-                    and now - st.handledAt >= 0.24
-                    and d <= range + C.contactMargin
+                    and now - st.handledAt >= (training and 0.12 or 0.24)
+                    and d <= (training and math.max(range + C.contactMargin + 8, approachV * (latency + 0.08)) or (range + C.contactMargin))
                     and v.Magnitude >= 10
                     and approachV > math.max(6, C.minClosing * 0.35)
                     and not (pending and pending.ball == b)
@@ -3079,7 +3101,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                 straightFor(st, relV, now, isTgt and (now - st.tgtSince) <= 0.18)
                 local extraLat = math.max(0, latency - baseLat)
                 local clashDistEff = C.clashDist + extraLat * 100
-                local fromOk = (not fromMe) or approachV > 0 or d <= 14
+                local fromOk = training and (not fromMe) or ((not fromMe) or approachV > 0 or d <= 14)
                 local freshPassNow = st.freshUntil ~= nil and now <= st.freshUntil
                 local freshOk = freshPassNow and isTgt
                 local dribbleFast = isTgt and st.dribblePassUntil ~= nil and now <= st.dribblePassUntil
@@ -3117,7 +3139,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                 -- it is a bait, and pressing it burns our parry right before the real shot.
                 local kissContext = isTgt
                     or cloneReturn
-                    or ((st.kissRearmUntil ~= nil or justDeflected) and not tgtDribbler and not dribbleOn)
+                    or ((not training) and (st.kissRearmUntil ~= nil or justDeflected) and not tgtDribbler and not dribbleOn)
                 local kissReach = (freshClose and (kissBallCap + 6) or kissBallCap)
                 local kissClosing = approachV > -C.minClosing * 0.5 or d <= range + C.contactMargin or freshClose
                 if
@@ -3133,7 +3155,8 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                     kissBall, kissSt, kissD = b, st, d
                 end
                 if
-                    C.clashSpam
+                    not training
+                    and C.clashSpam
                     and ballMoving
                     and not dribbleOn
                     and not tgtDribbler
@@ -3145,12 +3168,13 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                     kissMacroActive = true
                 end
 
-                local panicRange = range + C.contactMargin + extraLat * math.min(math.max(0, approachV), 320)
+                local panicRange = range + C.contactMargin + ((training and latency or extraLat) + frameState.pad) * math.min(math.max(0, approachV), 340)
                 if freshClose and d <= kissBallCap + 6 then
                     panicRange = math.max(panicRange, kissBallCap + 6)
                 end
                 if
                     isTgt
+                    and (not training or not fromMe)
                     and not st.handled
                     and ballMoving
                     and (approachV > 0 or (d <= range * 0.85 and approachV > -C.minClosing * 0.5) or freshClose)
@@ -3235,9 +3259,12 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
 
                         local estQuick = math.max(closing or 0, inst)
                         local tQuick = tContact or (estQuick > 1 and ((d - range) / estQuick) or math.huge)
-                        local stableReq = (d <= range + C.contactMargin + 6 or tQuick <= 0.14) and 0
-                            or math.min(C.targetStable, math.max(0, (tQuick - 0.14) * 0.35))
-                        local stable = isTgt and (dribbleFast or (now - st.tgtSince >= stableReq))
+                        local stableReq = training and 0
+                            or (
+                                (d <= range + C.contactMargin + 6 or tQuick <= 0.14) and 0
+                                or math.min(C.targetStable, math.max(0, (tQuick - 0.14) * 0.35))
+                            )
+                        local stable = isTgt and (not training or not fromMe) and (dribbleFast or (now - st.tgtSince >= stableReq))
                         if stable then
                             if st.handled then
                                 nBlocked = nBlocked + 1
@@ -3257,8 +3284,10 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                                 end
                             else
                                 local approaching = decreasing ~= false
-                                -- Do not let old curve history veto a ball currently closing in
-                                if net and inst < 80 then
+                                -- In training, never let stale pre-bounce net/decreasing veto an actively closing ball.
+                                if training and inst > C.minClosing then
+                                    approaching = true
+                                elseif net and inst < 80 then
                                     local netFloor = math.min(C.minNet, math.max(4, inst * 0.30))
                                     if net < netFloor then
                                         approaching = false
@@ -3279,8 +3308,8 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                                     -- turning inward (>= 35% radial), never while flying sideways at d=180+
                                     local lateral = inst > 0 and (relV + toUs * inst).Magnitude or 0
                                     local curving = lateral > v.Magnitude * 0.30 or (curvature or 1) > 1.08
-                                    if curving and inst >= math.max(C.minClosing, v.Magnitude * 0.35) then
-                                        est = math.max(est, v.Magnitude * 0.72)
+                                    if curving and inst >= (training and C.minClosing or math.max(C.minClosing, v.Magnitude * 0.35)) then
+                                        est = math.max(est, v.Magnitude * (training and 0.80 or 0.72))
                                     end
                                     -- Track smoothed closing acceleration (clamp spike after bot hit)
                                     if st.prevInst and st.prevInstT then
@@ -3301,7 +3330,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                                         if
                                             acc > 35
                                             and rem > 0
-                                            and (d <= 100 or (now - st.tgtSince >= 0.06 and decreasing))
+                                            and (d <= 100 or training or (now - st.tgtSince >= 0.06 and decreasing))
                                         then
                                             local disc = est * est + 2 * acc * rem
                                             if disc > 0 then
@@ -3309,31 +3338,22 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                                             end
                                         end
                                         if trajT and trajT >= 0 then
-                                            local wTraj = tContact and 0.72 or 0.65
-                                            t = math.clamp(t * (1 - wTraj) + trajT * wTraj, 0, 1.5)
+                                            if curving and (curvature or 1) > 1.08 and trajT < t then
+                                                t = math.clamp(trajT, 0, 1.5)
+                                            else
+                                                local wTraj = tContact and 0.72 or 0.65
+                                                t = math.clamp(t * (1 - wTraj) + trajT * wTraj, 0, 1.5)
+                                            end
                                         end
 
                                         -- Universal ping + renderLag compensation (auto-resolves 15ms..500ms ping)
-                                        local lagK = math.clamp((est - 120) / 130, 0, 1)
-                                        local shift = (latency - baseLat) + C.renderLag * lagK
-                                        local lo = math.max(0.015, C.ttrLo + shift + tuneState.lo)
-                                        local capBoost = math.max(0, tuneState.hi)
-                                        local hiCap = math.min(0.50, 0.22 + extraLat * 0.90 + capBoost)
-                                        local hi = math.min(hiCap, C.ttrHi + shift + tuneState.hi)
+                                        local lo, hiEff = computeTimingWindow(est, curving, missConf, training)
 
                                         local straightFast = willHit
                                             and est > 240
                                             and v.Magnitude > 240
                                             and not curving
                                             and (not net or net > est * 0.45)
-
-                                        local hiEff = hi
-                                        if est > 260 and (missConf > 0.50 or curving) then
-                                            local conf = curving and 0.72 or missConf
-                                            local lead = (conf - 0.50) * 0.12 * math.clamp((est - 260) / 180, 0, 1)
-                                            hiEff =
-                                                math.min(math.min(0.52, 0.26 + extraLat * 1.10 + capBoost), hi + lead)
-                                        end
 
                                         local slowOk = est > 80 or d <= range * 2.2
                                         if C.minReactionMs > 0 then
@@ -3344,7 +3364,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                                         end
 
                                         local fastOk = (straightFast or (curving and est > 200) or dribbleFast)
-                                            and (dribbleFast or (now - st.tgtSince) >= 0.12)
+                                            and (training or dribbleFast or (now - st.tgtSince) >= 0.12)
                                         local dCap = pressCap(est, fastOk, hiEff)
                                         if not blocked and slowOk and d <= dCap and t >= 0.0 then
                                             local take = false
@@ -3353,7 +3373,8 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
                                             elseif
                                                 t < lo
                                                 and (
-                                                    straightFast
+                                                    training
+                                                    or straightFast
                                                     or curving
                                                     or dribbleFast
                                                     or d <= range + C.contactMargin + 8
@@ -3468,7 +3489,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function()
         tryPress(now, spamBall, r, h, "manual", spamD, spamSt, C.spamIntervalMs / 1000)
     end
 
-    if C.autoSpam and not fired and spamBall and not blocked then
+    if not training and C.autoSpam and not fired and spamBall and not blocked then
         local spv = (spamBall.AssemblyLinearVelocity - r.AssemblyLinearVelocity).Magnitude
         local spTc = spv > 1 and ((spamD - range) / spv) or math.huge
         if spTc <= (0.22 + math.max(0, latency - baseLat)) or spamD <= range + 4 or enemyNear <= C.clashEnemyDist then
@@ -5387,23 +5408,33 @@ if remotesFolder then
                     and lastSt.dribbleMine == true
                     and not lastSt.dribbleReturnDone
                     and lastTgtBall:GetAttribute("DribbleActive") == true
-                if lastTgtBall and now <= kissProximityUntil and not lastOwnDribble then
+                if lastTgtBall and not lastOwnDribble then
                     local b = lastTgtBall
                     local r, h = root()
                     local d = r and ballDist(b.Position, r.Position) or math.huge
-                    if r and h and b.Parent and d <= 18 then
-                        local st = bstate[b]
-                        if st then
+                    local st = bstate[b]
+                    if r and h and b.Parent then
+                        local bVec = b.Position - r.Position
+                        local bRelV = b.AssemblyLinearVelocity - r.AssemblyLinearVelocity
+                        local app = bVec.Magnitude > 0.5 and -(bVec.Unit):Dot(bRelV) or 0
+                        if now <= kissProximityUntil and d <= 18 then
+                            if st then
+                                st.handled = false
+                                st.handledAt = now
+                                st.receded = false
+                                st.kissRearmUntil = now + 0.12
+                            end
+                            kissBypassUntil = now + 0.14
+                            if st and not st.handled then
+                                if tryPress(now, b, r, h, "clash", d, st, 0.018, 0) then
+                                    ST.clash = ST.clash + 1
+                                end
+                            end
+                        elseif ST.training and st and b:GetAttribute("target") == lp.Name and b:GetAttribute("from") ~= lp.Name and app > C.minClosing then
                             st.handled = false
                             st.handledAt = now
                             st.receded = false
-                            st.kissRearmUntil = now + 0.12
-                        end
-                        kissBypassUntil = now + 0.14
-                        if st and not st.handled then
-                            if tryPress(now, b, r, h, "clash", d, st, 0.018, 0) then
-                                ST.clash = ST.clash + 1
-                            end
+                            st.tgtSince = now
                         end
                     end
                 end
@@ -5836,14 +5867,16 @@ local function buildParryClashTabs()
     R.ping = function()
         pingLbl:set_text(
             string.format(
-                "measured %.0f ms  jitter +%.0fms  spike +%.0fms  eff %.0fms\ntune %+.0fms  window %.3f - %.3f s",
+                "ping %.0fms  jit +%.0fms  spike +%.0fms  fps %.0f (+%.0fms)\neff %.0fms  tune %+.0fms  win %.3f - %.3f s",
                 ST.ping,
                 pingJitterSec * 1000,
                 pingState.spikeSec * 1000,
+                1 / math.max(0.001, frameState.ewma),
+                frameState.pad * 1000,
                 latency * 1000,
                 (tuneState.lo + tuneState.hi) * 500,
                 math.max(0.015, C.ttrLo + (latency - baseLat) + C.latPad + tuneState.lo),
-                math.min(0.52, C.ttrHi + (latency - baseLat) + C.latPad + tuneState.hi)
+                math.min(0.56, C.ttrHi + (latency - baseLat) + frameState.pad + C.latPad + tuneState.hi)
             )
         )
     end
