@@ -31,6 +31,7 @@ end
 local cfgFile = "nsmw_violencedistrict.json"
 local defaults = {
     -- ESP
+    espStyle = "3D Aura",
     espKiller = true,
     espKillerAura = true,
     espAuraOpacity = 0.35,
@@ -40,11 +41,15 @@ local defaults = {
     espVault = false,
     espExit = true,
     espHook = false,
+    espTraps = false,
     espItems = false,
     espTracer = false,
     espMaxDist = 500,
     radarOn = false,
     radarRange = 150,
+    radarZoom = 100,
+    radarOpacity = 95,
+    radarLock = false,
     -- Survivor
     autoSkill = false,
     autoParry = false,
@@ -56,12 +61,17 @@ local defaults = {
     autoUnhook = false,
     unhookRange = 10,
     selfUnhook = false,
-    autoWiggle = false,
     autoExit = false,
     exitRange = 14,
     -- Killer
     killerSurvEsp = false,
     genTracker = false,
+    hudMode = "Detailed",
+    hudShowDist = true,
+    hudZoom = 100,
+    hudOpacity = 95,
+    hudAccent = "Theme",
+    hudLock = false,
     attackAssist = false,
     attackRange = 9,
     attackCooldown = 0.75,
@@ -118,12 +128,14 @@ local S = {
     cache = { ready = false },
     espEntries = {},
     highlights = {},
+    boxAdornments = {},
     hlFolder = nil,
-    radarGui = nil,
-    radarFrame = nil,
+    radarHud = nil,
+    radarLayoutKey = nil,
     radarDots = {},
-    trackerGui = nil,
-    trackerRows = {},
+    genHud = nil,
+    hudLayoutKey = nil,
+    renderBind = "NSMW_VD_Render_" .. tostring(((G.NSMW_VD and G.NSMW_VD.gen) or 0) + 1),
     lblLive = nil,
     lblAuto = nil,
     guiOrig = {},
@@ -137,7 +149,7 @@ local S = {
     walkOrig = nil,
     walkHum = nil,
     collideOrig = {},
-    collideGroup = "NSMW_VD_NoCollide",
+    collideGroup = "PlayerNo",
     collideRegistered = false,
     skill = nil,
     healTarget = nil,
@@ -156,10 +168,12 @@ local S = {
     lastAttack = 0,
     lastVault = 0,
     lastScan = 0,
-    lastChestScan = 0,
     lastSlow = 0,
-    chests = {},
+    traps = {},
     skillCount = 0,
+    skillLastGoal = nil,
+    skillLastFiredAt = 0,
+    scourge = nil,
     parryCount = 0,
     emoteTrack = nil,
     emoteAnim = nil,
@@ -253,6 +267,14 @@ local function loadConfig()
     if loaded.espAuraOpacity then
         S.cfg.espAuraOpacity = math.clamp(S.cfg.espAuraOpacity, 0.05, 0.9)
     end
+    if
+        S.cfg.espStyle ~= "3D Aura"
+        and S.cfg.espStyle ~= "2D Box"
+        and S.cfg.espStyle ~= "Both"
+        and S.cfg.espStyle ~= "Label Only"
+    then
+        S.cfg.espStyle = "3D Aura"
+    end
     if loaded.fovVal then
         S.cfg.fovVal = math.clamp(S.cfg.fovVal, 60, 120)
     end
@@ -265,11 +287,17 @@ local function loadConfig()
     if loaded.radarRange then
         S.cfg.radarRange = math.clamp(S.cfg.radarRange, 40, 400)
     end
+    if loaded.radarZoom then
+        S.cfg.radarZoom = math.clamp(S.cfg.radarZoom, 65, 150)
+    end
+    if loaded.radarOpacity then
+        S.cfg.radarOpacity = math.clamp(S.cfg.radarOpacity, 20, 100)
+    end
     if loaded.parryRange then
         S.cfg.parryRange = math.clamp(S.cfg.parryRange, 4, 40)
     end
     if loaded.healThreshold then
-        S.cfg.healThreshold = math.clamp(S.cfg.healThreshold, 10, 100)
+        S.cfg.healThreshold = math.clamp(S.cfg.healThreshold, 10, 50)
     end
     if loaded.unhookRange then
         S.cfg.unhookRange = math.clamp(S.cfg.unhookRange, 4, 30)
@@ -300,6 +328,18 @@ local function loadConfig()
     end
     if loaded.medalInterval then
         S.cfg.medalInterval = math.clamp(S.cfg.medalInterval, 3, 120)
+    end
+    if loaded.hudZoom then
+        S.cfg.hudZoom = math.clamp(S.cfg.hudZoom, 65, 150)
+    end
+    if loaded.hudOpacity then
+        S.cfg.hudOpacity = math.clamp(S.cfg.hudOpacity, 20, 100)
+    end
+    if S.cfg.hudMode ~= "Minimal" and S.cfg.hudMode ~= "Compact" and S.cfg.hudMode ~= "Detailed" then
+        S.cfg.hudMode = "Detailed"
+    end
+    if type(S.cfg.hudAccent) ~= "string" or S.cfg.hudAccent == "" then
+        S.cfg.hudAccent = "Theme"
     end
     if S.cfg.parryMode ~= "Auto" and S.cfg.parryMode ~= "Dagger" and S.cfg.parryMode ~= "Riot Shield" then
         S.cfg.parryMode = "Auto"
@@ -397,7 +437,11 @@ end
 
 local function myPos()
     local r = myRoot()
-    return r and r.Position or Vector3.new()
+    if r then
+        return r.Position
+    end
+    local cam = workspace.CurrentCamera
+    return cam and cam.CFrame.Position or Vector3.new()
 end
 
 local vkCodes = {
@@ -571,6 +615,58 @@ local function equippedItemName()
     return nil
 end
 
+local function isActionBusy(ch, allowKnocked)
+    if not ch then
+        return true
+    end
+    if
+        ch:GetAttribute("IsHooked") == true
+        or ch:GetAttribute("IsCarried") == true
+        or (not allowKnocked and ch:GetAttribute("Knocked") == true)
+        or ch:GetAttribute("Trapped") == true
+        or ch:GetAttribute("Rooted") == true
+        or ch:GetAttribute("Immobile") == true
+        or ch:GetAttribute("Chained") == true
+        or ch:GetAttribute("Locked") == true
+    then
+        return true
+    end
+    if (ch:GetAttribute("ActionState") or "") ~= "" then
+        return true
+    end
+    local root = ch:FindFirstChild("HumanoidRootPart")
+    if root and CollectionService:HasTag(root, "doing action") then
+        return true
+    end
+    local ci = ch:FindFirstChild("CheckInterractable")
+    if ci then
+        for _, attr in ipairs({
+            "isVaulting",
+            "isSliding",
+            "isDroppingPallet",
+            "isRepairing",
+            "isHealing",
+            "isUnhooking",
+            "isExiting",
+        }) do
+            if ci:GetAttribute(attr) == true then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function setCheckAttr(attr, val)
+    local ch = LP.Character
+    local ci = ch and ch:FindFirstChild("CheckInterractable")
+    if ci then
+        pcall(function()
+            ci:SetAttribute(attr, val)
+        end)
+    end
+end
+
 local function isLocalKiller()
     local ch = LP.Character
     if not ch then
@@ -609,47 +705,19 @@ local function genProgress(model)
     return pct(model and model:GetAttribute("RepairProgress")) or 0
 end
 
-local function modelMetrics(model, root)
-    local yOff, height = 0, 5.4
-    if model and model:IsA("Model") and root then
-        local ok, cf, size = pcall(function()
-            return model:GetBoundingBox()
-        end)
-        if ok and cf and size then
-            yOff = cf.Position.Y - root.Position.Y
-            height = math.clamp(size.Y, 3, 12)
-        end
-    end
-    return yOff, height
-end
-
 -- ── Entity cache ──────────────────────────────────────────────────────────────
 
-local function scanChests(now)
-    if not S.cfg.espItems then
-        S.chests = {}
-        return
+local function isWorldEntity(inst, ch)
+    if not inst or not inst:IsDescendantOf(workspace) or inst == ch then
+        return false
     end
-    if now - S.lastChestScan < 2.5 then
-        return
-    end
-    S.lastChestScan = now
-    local list = {}
-    local root = workspace:FindFirstChild("Map") or workspace
-    pcall(function()
-        for _, d in ipairs(root:GetDescendants()) do
-            if d:IsA("Model") or d:IsA("BasePart") then
-                local n = string.lower(d.Name)
-                if string.find(n, "chest", 1, true) then
-                    list[#list + 1] = d
-                    if #list >= 24 then
-                        break
-                    end
-                end
-            end
+    for _, ignoreName in ipairs({ "FakeCharacters", "KillerPreviewModels", "Clones", "Lobby" }) do
+        local f = workspace:FindFirstChild(ignoreName)
+        if f and inst:IsDescendantOf(f) then
+            return false
         end
-    end)
-    S.chests = list
+    end
+    return true
 end
 
 local function scanCache(now)
@@ -662,28 +730,36 @@ local function scanCache(now)
     local ch = LP.Character
 
     local killers, seenK = {}, {}
-    for _, m in ipairs(CollectionService:GetTagged("Killer")) do
-        if (m:IsA("Model") or m:IsA("BasePart")) and m ~= ch and not seenK[m] and m.Parent then
+    local function addKiller(m)
+        if (m:IsA("Model") or m:IsA("BasePart")) and isWorldEntity(m, ch) and not seenK[m] then
+            local p = Players:GetPlayerFromCharacter(m)
+            if p and ((p.Team and p.Team.Name == "Spectator") or p:GetAttribute("IsDead") == true) then
+                return
+            end
             local hum = humanoidOf(m)
             local root = partOf(m)
             if root and (not hum or hum.Health > 0) then
                 seenK[m] = true
-                local yOff, height = modelMetrics(m, root)
-                killers[#killers + 1] = { model = m, root = root, hum = hum, yOff = yOff, height = height }
+                killers[#killers + 1] = { model = m, root = root, hum = hum }
             end
         end
     end
-    cache.killers = killers
+    for _, m in ipairs(CollectionService:GetTagged("Killer")) do
+        addKiller(m)
+    end
 
     local survivors, seenS = {}, {}
     local function addSurvivor(m)
-        if (m:IsA("Model") or m:IsA("BasePart")) and m ~= ch and not seenS[m] and not seenK[m] and m.Parent then
+        if (m:IsA("Model") or m:IsA("BasePart")) and isWorldEntity(m, ch) and not seenS[m] and not seenK[m] then
+            local p = Players:GetPlayerFromCharacter(m)
+            if p and ((p.Team and p.Team.Name == "Spectator") or p:GetAttribute("IsDead") == true) then
+                return
+            end
             local hum = humanoidOf(m)
             local root = partOf(m)
             if root and (not hum or hum.Health > 0) then
                 seenS[m] = true
-                local yOff, height = modelMetrics(m, root)
-                survivors[#survivors + 1] = { model = m, root = root, hum = hum, yOff = yOff, height = height }
+                survivors[#survivors + 1] = { model = m, root = root, hum = hum }
             end
         end
     end
@@ -698,46 +774,96 @@ local function scanCache(now)
             addSurvivor(m)
         end
     end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LP and p.Character and p:GetAttribute("IsDead") ~= true then
+            local tname = p.Team and p.Team.Name
+            if tname == "Killer" then
+                addKiller(p.Character)
+            elseif tname == "Survivors" then
+                addSurvivor(p.Character)
+            end
+        end
+    end
+    cache.killers = killers
     cache.survivors = survivors
 
-    local generators = {}
-    for _, m in ipairs(CollectionService:GetTagged("Generator")) do
-        if (m:IsA("Model") or m:IsA("BasePart")) and m.Parent then
-            local root = m:IsA("BasePart") and m or (m:FindFirstChild("GeneratorBody") or partOf(m))
+    local generators, seenG = {}, {}
+    local function addGen(m)
+        if (m:IsA("Model") or m:IsA("BasePart")) and isWorldEntity(m, ch) and not seenG[m] then
+            local root = m:IsA("BasePart") and m or (m:FindFirstChild("GeneratorBody") or m:FindFirstChild("RootPart") or partOf(m))
             if root then
+                seenG[m] = true
                 generators[#generators + 1] = { model = m, root = root }
+            end
+        end
+    end
+    for _, m in ipairs(CollectionService:GetTagged("Generator")) do
+        addGen(m)
+    end
+    local mapFolder = workspace:FindFirstChild("Map")
+    if mapFolder then
+        for _, d in ipairs(mapFolder:GetDescendants()) do
+            if d:IsA("Model") and d.Name == "Generator" and (d:GetAttribute("RepairProgress") ~= nil or d:FindFirstChild("GeneratorBody")) then
+                addGen(d)
             end
         end
     end
     cache.generators = generators
 
-    local pallets = {}
-    for _, m in ipairs(CollectionService:GetTagged("pallet")) do
-        if (m:IsA("Model") or m:IsA("BasePart")) and m.Parent then
-            local root = m:IsA("BasePart") and m or (m:FindFirstChild("RootPart") or partOf(m))
+    local pallets, seenP = {}, {}
+    local function addPallet(m)
+        if (m:IsA("Model") or m:IsA("BasePart")) and isWorldEntity(m, ch) and not seenP[m] then
+            local intact = m:FindFirstChild("Intact")
+            local pMesh = intact and intact:FindFirstChild("Pallet", true)
+            local brokenM = m:FindFirstChild("Broken")
+            local bMesh = brokenM and brokenM:FindFirstChild("Pallet_Broken", true)
+            local root = m:IsA("BasePart") and m
+                or (bMesh and bMesh.Transparency < 0.75 and bMesh)
+                or pMesh
+                or m:FindFirstChild("hitbox")
+                or m:FindFirstChild("RootPart")
+                or partOf(m)
             if root then
+                seenP[m] = true
                 pallets[#pallets + 1] = { model = m, root = root }
             end
         end
     end
-    cache.pallets = pallets
-
-    local vaults = {}
-    for _, p in ipairs(CollectionService:GetTagged("VaultPoint")) do
-        if p:IsA("BasePart") and p.Parent then
-            vaults[#vaults + 1] = { part = p, label = "VAULT" }
+    for _, m in ipairs(CollectionService:GetTagged("pallet")) do
+        addPallet(m)
+    end
+    local palFolder = mapFolder and mapFolder:FindFirstChild("Pallets")
+    if palFolder then
+        for _, m in ipairs(palFolder:GetChildren()) do
+            addPallet(m)
         end
     end
+    cache.pallets = pallets
+
+    local rawVaults, vaults, winSeen = {}, {}, {}
     for _, p in ipairs(CollectionService:GetTagged("window")) do
-        if p:IsA("BasePart") and p.Parent then
+        if p:IsA("BasePart") and isWorldEntity(p, ch) then
+            local owner = p.Parent or p
+            winSeen[owner] = true
             vaults[#vaults + 1] = { part = p, label = "WINDOW" }
         end
     end
+    for _, p in ipairs(CollectionService:GetTagged("VaultPoint")) do
+        if p:IsA("BasePart") and isWorldEntity(p, ch) then
+            rawVaults[#rawVaults + 1] = { part = p, label = "VAULT" }
+            local owner = p.Parent or p
+            if not winSeen[owner] then
+                winSeen[owner] = true
+                vaults[#vaults + 1] = { part = p, label = "VAULT" }
+            end
+        end
+    end
+    cache.rawVaults = rawVaults
     cache.vaults = vaults
 
     local exits, seenE = {}, {}
     local function addExit(p)
-        if p:IsA("BasePart") and p.Parent and not seenE[p] then
+        if p:IsA("BasePart") and p:IsDescendantOf(workspace) and not seenE[p] then
             seenE[p] = true
             exits[#exits + 1] = { part = p, label = "EXIT" }
         end
@@ -752,15 +878,27 @@ local function scanCache(now)
 
     local hooks = {}
     for _, p in ipairs(CollectionService:GetTagged("HookPoint")) do
-        if p:IsA("BasePart") and p.Parent then
+        if p:IsA("BasePart") and p:IsDescendantOf(workspace) then
             hooks[#hooks + 1] = { part = p }
         end
     end
     cache.hooks = hooks
 
+    local traps, seenT = {}, {}
+    for _, m in ipairs(CollectionService:GetTagged("BearTrap")) do
+        if (m:IsA("Model") or m:IsA("BasePart")) and m:IsDescendantOf(workspace) and not seenT[m] then
+            local root = m:IsA("BasePart") and m or (m:FindFirstChild("hitbox") or partOf(m))
+            if root then
+                seenT[m] = true
+                traps[#traps + 1] = { model = m, root = root }
+            end
+        end
+    end
+    cache.traps = traps
+
     local items, seenI = {}, {}
     for _, inst in ipairs(CollectionService:GetTagged("Item")) do
-        if inst.Parent and not seenI[inst] and not isEquippedItem(inst) then
+        if inst:IsDescendantOf(workspace) and not seenI[inst] and not isEquippedItem(inst) then
             local root = partOf(inst)
             if root then
                 seenI[inst] = true
@@ -768,9 +906,16 @@ local function scanCache(now)
             end
         end
     end
+    for _, inst in ipairs(CollectionService:GetTagged("pumpkin")) do
+        if inst:IsDescendantOf(workspace) and not seenI[inst] then
+            local root = partOf(inst)
+            if root then
+                seenI[inst] = true
+                items[#items + 1] = { inst = inst, root = root, label = "PUMPKIN" }
+            end
+        end
+    end
     cache.items = items
-    scanChests(now)
-    cache.chests = S.chests
 end
 
 -- ── Visual restoration helpers ────────────────────────────────────────────────
@@ -915,10 +1060,14 @@ local function applyGuiHide()
         if survivor then
             for _, d in ipairs(survivor:GetDescendants()) do
                 local n = string.lower(d.Name)
-                if n == "vignette" or n == "defaultvignette" then
+                if n == "vignette" or n == "defaultvignette" or n == "blood" then
                     active[d] = true
                 end
             end
+        end
+        local kb = pg:FindFirstChild("Killerblood")
+        if kb then
+            active[kb] = true
         end
     end
     for inst, info in pairs(S.guiOrig) do
@@ -941,7 +1090,7 @@ local function applyComfortOptions()
     if not changeoption then
         return
     end
-    local function sync(key, wantOff, attrName, fallback)
+    local function sync(key, wantOn, attrName, activeVal, fallback)
         if S.optOrig[key] == nil then
             local v = LP:GetAttribute(attrName)
             if type(v) ~= "boolean" then
@@ -949,11 +1098,11 @@ local function applyComfortOptions()
             end
             S.optOrig[key] = v
         end
-        if wantOff then
+        if wantOn then
             if not S.optApplied[key] then
                 S.optApplied[key] = true
                 pcall(function()
-                    changeoption:FireServer(attrName, false)
+                    changeoption:FireServer(attrName, activeVal)
                 end)
             end
         elseif S.optApplied[key] then
@@ -963,8 +1112,8 @@ local function applyComfortOptions()
             end)
         end
     end
-    sync("heartbeat", S.cfg.noHeartbeat, "heartbeat", true)
-    sync("epilepsy", S.cfg.noEpilepsy, "epilepsymode", true)
+    sync("heartbeat", S.cfg.noHeartbeat, "heartbeat", false, true)
+    sync("epilepsy", S.cfg.noEpilepsy, "epilepsymode", true, false)
 end
 
 local function applyFov()
@@ -1027,7 +1176,12 @@ local function applySpeed()
         end
         S.walkHum, S.walkOrig = nil, nil
     end
-    if S.cfg.speedOn and hum then
+    local ch = LP.Character
+    local root = myRoot()
+    local blocked = not (ch and root and hum)
+        or (root and root.Anchored == true)
+        or isActionBusy(ch)
+    if S.cfg.speedOn and hum and not blocked and hum.Health > 0 then
         if S.walkOrig == nil then
             S.walkOrig = hum.WalkSpeed
             S.walkHum = hum
@@ -1037,7 +1191,7 @@ local function applySpeed()
                 hum.WalkSpeed = S.cfg.speedVal
             end)
         end
-    elseif S.walkOrig ~= nil then
+    elseif S.walkOrig ~= nil and not S.cfg.speedOn then
         if S.walkHum and S.walkHum.Parent then
             pcall(function()
                 S.walkHum.WalkSpeed = S.walkOrig
@@ -1049,24 +1203,26 @@ end
 
 local function ensureCollisionGroup()
     if S.collideRegistered then
-        return
+        return true
     end
-    pcall(function()
-        PhysicsService:RegisterCollisionGroup(S.collideGroup)
+    local ok, groups = pcall(function()
+        return PhysicsService:GetRegisteredCollisionGroups()
     end)
-    pcall(function()
-        PhysicsService:CollisionGroupSetCollidable(S.collideGroup, "Default", false)
-    end)
-    pcall(function()
-        PhysicsService:CollisionGroupSetCollidable(S.collideGroup, S.collideGroup, false)
-    end)
-    S.collideRegistered = true
+    if ok and type(groups) == "table" then
+        for _, g in ipairs(groups) do
+            if g.name == "PlayerNo" then
+                S.collideGroup = "PlayerNo"
+                S.collideRegistered = true
+                return true
+            end
+        end
+    end
+    return false
 end
 
 local function stepNoCollide()
     local ch = LP.Character
-    if S.cfg.noCollide and ch then
-        ensureCollisionGroup()
+    if S.cfg.noCollide and ch and ensureCollisionGroup() then
         for part in pairs(S.collideOrig) do
             if not part.Parent then
                 S.collideOrig[part] = nil
@@ -1102,6 +1258,7 @@ local colors = {
     vault = Color3.fromRGB(134, 230, 198),
     exit = Color3.fromRGB(138, 245, 171),
     hook = Color3.fromRGB(255, 156, 94),
+    trap = Color3.fromRGB(255, 92, 138),
     item = Color3.fromRGB(242, 226, 150),
 }
 
@@ -1133,6 +1290,7 @@ local function createEspEntry(key)
     if e.text then
         pcall(function()
             e.text.Size = 13
+            e.text.Center = true
             e.text.Outline = true
             e.text.OutlineColor = Color3.fromRGB(10, 10, 12)
             e.text.Transparency = 1
@@ -1179,6 +1337,12 @@ local function clearHighlights()
             h:Destroy()
         end)
         S.highlights[key] = nil
+    end
+    for key, b in pairs(S.boxAdornments) do
+        pcall(function()
+            b:Destroy()
+        end)
+        S.boxAdornments[key] = nil
     end
     if S.hlFolder then
         pcall(function()
@@ -1234,6 +1398,62 @@ local function syncHighlight(key, adornee, color)
     end)
 end
 
+local function syncBoxAdornment(part, color)
+    if not part or not part.Parent or not part:IsA("BasePart") then
+        return
+    end
+    local b = S.boxAdornments[part]
+    if not b or not b.Parent then
+        local folder = ensureHlFolder()
+        if not folder then
+            return
+        end
+        local ok, obj = pcall(function()
+            local box = Instance.new("BoxHandleAdornment")
+            box.Name = "NSMW_VD_Box3D"
+            box.AlwaysOnTop = true
+            box.ZIndex = 4
+            box.Parent = folder
+            return box
+        end)
+        if not ok then
+            return
+        end
+        b = obj
+        S.boxAdornments[part] = b
+    end
+    pcall(function()
+        b.Adornee = part
+        b.Size = part.Size
+        b.Color3 = color
+        b.Transparency = math.clamp(1 - (S.cfg.espAuraOpacity or 0.35) * 0.85, 0.35, 0.88)
+        b.Visible = true
+    end)
+end
+
+local function espAdorneeOf(inst)
+    if not inst or not inst.Parent then
+        return nil
+    end
+    if inst:IsA("Model") then
+        return inst
+    end
+    if inst:IsA("BasePart") then
+        if inst.Transparency < 0.95 then
+            return inst
+        end
+        local p = inst.Parent
+        if p and p:IsA("Model") then
+            for _, d in ipairs(p:GetDescendants()) do
+                if d:IsA("BasePart") and d.Transparency < 0.95 then
+                    return p
+                end
+            end
+        end
+    end
+    return nil
+end
+
 local function clearEspDrawings()
     for key in pairs(S.espEntries) do
         removeEspEntry(key)
@@ -1242,13 +1462,82 @@ local function clearEspDrawings()
     clearHighlights()
 end
 
-local function drawEntry(key, pos, kind, label, color, adornee, aura, worldH)
+local limbNames = {
+    "Head",
+    "Torso",
+    "UpperTorso",
+    "LowerTorso",
+    "Left Arm",
+    "Right Arm",
+    "Left Leg",
+    "Right Leg",
+    "HumanoidRootPart",
+}
+
+local function charScreenBounds(model, root, cam)
+    local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+    local anyInFront = false
+    local function addPoint(worldPos)
+        local sp, on = cam:WorldToViewportPoint(worldPos)
+        if sp.Z > 0.1 then
+            anyInFront = anyInFront or on or (sp.Z > 0)
+            if sp.X < minX then
+                minX = sp.X
+            end
+            if sp.X > maxX then
+                maxX = sp.X
+            end
+            if sp.Y < minY then
+                minY = sp.Y
+            end
+            if sp.Y > maxY then
+                maxY = sp.Y
+            end
+        end
+    end
+    local usedLimb = false
+    if model and model:IsA("Model") then
+        for _, lname in ipairs(limbNames) do
+            local p = model:FindFirstChild(lname)
+            if p and p:IsA("BasePart") then
+                usedLimb = true
+                local hy = lname == "Head" and p.Size.Y * 0.65 or p.Size.Y * 0.5
+                local hx = p.Size.X * 0.5
+                addPoint(p.Position + Vector3.new(0, hy, 0))
+                addPoint(p.Position - Vector3.new(0, hy, 0))
+                addPoint(p.Position + cam.CFrame.RightVector * hx)
+                addPoint(p.Position - cam.CFrame.RightVector * hx)
+            end
+        end
+    end
+    if not usedLimb and root then
+        addPoint(root.Position + Vector3.new(0, 2.7, 0))
+        addPoint(root.Position - Vector3.new(0, 3.0, 0))
+    end
+    if not anyInFront or minX == math.huge then
+        return nil
+    end
+    local pad = 4
+    minX -= pad
+    maxX += pad
+    minY -= pad
+    maxY += pad
+    local w, h = math.max(maxX - minX, 14), math.max(maxY - minY, 20)
+    local cx = (minX + maxX) * 0.5
+    return cx - w * 0.5, minY, w, h, cx
+end
+
+local function drawEntry(key, pos, kind, label, color, adornee, auraPrio, model, tag, boxPart)
+    if not key then
+        return
+    end
     S.espUsed[key] = true
     local e = S.espEntries[key]
     if not e then
         e = createEspEntry(key)
         S.espEntries[key] = e
     end
+    e.tag = tag or kind
     local cam = workspace.CurrentCamera
     if not cam then
         return
@@ -1257,15 +1546,37 @@ local function drawEntry(key, pos, kind, label, color, adornee, aura, worldH)
     local my = myPos()
     local dist = (pos - my).Magnitude
     local camDist = (pos - cam.CFrame.Position).Magnitude
-    local sp, onScreen = cam:WorldToViewportPoint(pos)
     local maxDist = S.cfg.espMaxDist or 500
-    local visible = onScreen and sp.Z > 0 and dist <= maxDist
-    if adornee and aura and adornee.Parent and dist <= maxDist then
-        local hkey = "hl:" .. tostring(adornee)
-        S.hlUsed[hkey] = true
-        syncHighlight(hkey, adornee, color)
+    local style = S.cfg.espStyle or "3D Aura"
+    local want2D = style == "2D Box" or style == "Both"
+    local want3D = style == "3D Aura" or style == "Both"
+    if dist <= maxDist then
+        if adornee and adornee.Parent and auraPrio and (want3D or (tag == "killer" and S.cfg.espKillerAura)) then
+            S.hlQueue[#S.hlQueue + 1] = { adornee = adornee, color = color, prio = auraPrio, dist = dist }
+        elseif want3D and boxPart and boxPart.Parent then
+            S.boxUsed[boxPart] = true
+            syncBoxAdornment(boxPart, color)
+        end
     end
-    if not visible then
+    local x, y, w, h, cx
+    if kind == "char" and dist <= maxDist then
+        x, y, w, h, cx = charScreenBounds(model, adornee or model, cam)
+    else
+        local sp, onScreen = cam:WorldToViewportPoint(pos)
+        if onScreen and sp.Z > 0 and dist <= maxDist then
+            local px = vp.Y / (2 * math.max(camDist, 1) * math.tan(math.rad(cam.FieldOfView) * 0.5))
+            if kind == "gen" then
+                h = math.clamp(px * 4.4, 14, 88)
+                w = h * 0.85
+            else
+                h = math.clamp(px * 2.2, 8, 40)
+                w = h
+            end
+            cx = sp.X
+            x, y = sp.X - w * 0.5, sp.Y - h * 0.5
+        end
+    end
+    if not x or cx < -120 or cx > vp.X + 120 or y < -120 or y > vp.Y + 120 then
         if e.box then
             e.box.Visible = false
         end
@@ -1277,40 +1588,31 @@ local function drawEntry(key, pos, kind, label, color, adornee, aura, worldH)
         end
         return
     end
-    local px = vp.Y / (2 * math.max(camDist, 1) * math.tan(math.rad(cam.FieldOfView) * 0.5))
-    local h, w
-    if kind == "char" then
-        h = math.clamp(px * (worldH or 5.4), 22, 280)
-        w = h * 0.52
-    elseif kind == "gen" then
-        h = math.clamp(px * 4.6, 14, 90)
-        w = h * 0.8
-    else
-        h = math.clamp(px * 2.2, 8, 40)
-        w = h
-    end
-    local x, y = sp.X - w * 0.5, sp.Y - h * 0.5
     pcall(function()
         if e.box then
-            e.box.Position = Vector2.new(x, y)
-            e.box.Size = Vector2.new(w, h)
-            e.box.Color = color
-            e.box.Transparency = 0
-            e.box.Visible = true
+            if want2D then
+                e.box.Position = Vector2.new(x, y)
+                e.box.Size = Vector2.new(w, h)
+                e.box.Color = color
+                e.box.Transparency = 1
+                e.box.Visible = true
+            else
+                e.box.Visible = false
+            end
         end
         if e.text then
-            e.text.Position = Vector2.new(x, y - 15)
+            e.text.Position = Vector2.new(cx, want2D and (y - 16) or (y - 10))
             e.text.Text = label
             e.text.Color = color
-            e.text.Transparency = 0
+            e.text.Transparency = 1
             e.text.Visible = true
         end
         if e.line then
             if S.cfg.espTracer then
                 e.line.From = Vector2.new(vp.X * 0.5, vp.Y - 8)
-                e.line.To = Vector2.new(sp.X, sp.Y + h * 0.5)
+                e.line.To = Vector2.new(cx, y + h)
                 e.line.Color = color
-                e.line.Transparency = 0.35
+                e.line.Transparency = 0.6
                 e.line.Visible = true
             else
                 e.line.Visible = false
@@ -1347,6 +1649,7 @@ local function stepEsp()
         or cfg.espVault
         or cfg.espExit
         or cfg.espHook
+        or cfg.espTraps
         or cfg.espItems
         or cfg.espTracer
     if not any then
@@ -1355,76 +1658,113 @@ local function stepEsp()
     end
     S.espUsed = {}
     S.hlUsed = {}
+    S.boxUsed = {}
+    S.hlQueue = {}
     local cache = S.cache
     if cfg.espKiller then
         for _, k in ipairs(cache.killers or {}) do
             local model = k.model
-            local pname = model.Name
-            local typeName = tostring(model:GetAttribute("MorphedKiller") or "Killer")
-            local hum = k.hum
-            local hp = hum and math.floor(hum.Health + 0.5) or 0
-            local pos = k.root.Position + Vector3.new(0, k.yOff or 0, 0)
-            local d = math.floor((pos - myPos()).Magnitude + 0.5)
-            local chase = model:GetAttribute("IsChasing") == true and " · CHASING" or ""
-            drawEntry(
-                "killer:" .. tostring(model),
-                pos,
-                "char",
-                string.format("KILLER · %s · %s · %d HP · %dm%s", pname, typeName, hp, d, chase),
-                colors.killer,
-                model,
-                cfg.espKillerAura,
-                k.height
-            )
+            if k.root and k.root.Parent then
+                local pname = model.Name
+                local typeName = tostring(model:GetAttribute("MorphedKiller") or "Killer")
+                local hum = k.hum
+                local hp = hum and math.floor(hum.Health + 0.5) or 0
+                local pos = k.root.Position
+                local d = math.floor((pos - myPos()).Magnitude + 0.5)
+                local chase = model:GetAttribute("IsChasing") == true and " · CHASING" or ""
+                drawEntry(
+                    model,
+                    pos,
+                    "char",
+                    string.format("KILLER · %s · %s · %d HP · %dm%s", pname, typeName, hp, d, chase),
+                    colors.killer,
+                    model,
+                    1,
+                    model,
+                    "killer"
+                )
+            end
         end
     end
     if survivorEsp then
         for _, s in ipairs(cache.survivors or {}) do
-            local model, hum = s.model, s.hum
-            local hp = hum and math.floor(hum.Health + 0.5) or 0
-            local maxHp = hum and math.floor(hum.MaxHealth + 0.5) or 100
-            local pos = s.root.Position + Vector3.new(0, s.yOff or 0, 0)
-            local d = math.floor((pos - myPos()).Magnitude + 0.5)
-            local status = survivorStatus(model, hum)
-            local label =
-                string.format("%s · %d/%d HP%s · %dm", model.Name, hp, maxHp, status and (" · " .. status) or "", d)
-            drawEntry("survivor:" .. tostring(model), pos, "char", label, colors.survivor, model, false, s.height)
+            if s.root and s.root.Parent then
+                local model, hum = s.model, s.hum
+                local hp = hum and math.floor(hum.Health + 0.5) or 0
+                local maxHp = hum and math.floor(hum.MaxHealth + 0.5) or 100
+                local pos = s.root.Position
+                local d = math.floor((pos - myPos()).Magnitude + 0.5)
+                local status = survivorStatus(model, hum)
+                local label =
+                    string.format("%s · %d/%d HP%s · %dm", model.Name, hp, maxHp, status and (" · " .. status) or "", d)
+                drawEntry(model, pos, "char", label, colors.survivor, model, 2, model, "survivor")
+            end
         end
     end
     if cfg.espGenerator then
         for i, g in ipairs(cache.generators or {}) do
             local model = g.model
-            local progress = genProgress(model)
-            local repairing = tonumber(model:GetAttribute("PlayersRepairingCount")) or 0
-            local regress = model:GetAttribute("Regressing") == true and " · REGRESS" or ""
-            local extra = repairing > 0 and string.format(" · x%d", repairing) or ""
-            local d = math.floor((g.root.Position - myPos()).Magnitude + 0.5)
-            drawEntry(
-                "generator:" .. tostring(model),
-                g.root.Position,
-                "gen",
-                string.format("GEN %d · %d%%%s%s · %dm", i, math.floor(progress + 0.5), extra, regress, d),
-                colors.generator,
-                nil,
-                false
-            )
+            if g.root and g.root.Parent then
+                local progress = genProgress(model)
+                if not CollectionService:HasTag(model, "Generator") and progress < 100 then
+                    progress = 100
+                end
+                local done = progress >= 100
+                local repairing = tonumber(model:GetAttribute("PlayersRepairingCount")) or 0
+                local regress = model:GetAttribute("Regressing") == true and " · REGRESS" or ""
+                local extra = repairing > 0 and string.format(" · x%d", repairing) or ""
+                local d = math.floor((g.root.Position - myPos()).Magnitude + 0.5)
+                local text = done
+                    and string.format("GEN %d · DONE · %dm", i, d)
+                    or string.format("GEN %d · %d%%%s%s · %dm", i, math.floor(progress + 0.5), extra, regress, d)
+                drawEntry(
+                    model,
+                    g.root.Position,
+                    "gen",
+                    text,
+                    done and colors.exit or colors.generator,
+                    espAdorneeOf(model),
+                    3,
+                    nil,
+                    "generator"
+                )
+            end
         end
     end
     if cfg.espPallet then
         for _, g in ipairs(cache.pallets or {}) do
             local model = g.model
-            local p = model:FindFirstChild("Pallet", true)
-            local broken = p and p:IsA("BasePart") and p.Transparency > 0.75
-            local d = math.floor((g.root.Position - myPos()).Magnitude + 0.5)
-            drawEntry(
-                "pallet:" .. tostring(model),
-                g.root.Position,
-                "small",
-                string.format(broken and "PALLET · BROKEN · %dm" or "PALLET · %dm", d),
-                colors.pallet,
-                nil,
-                false
-            )
+            if g.root and g.root.Parent then
+                local intact = model:FindFirstChild("Intact")
+                local pIntact = (intact and intact:FindFirstChild("Pallet", true)) or model:FindFirstChild("Pallet", true)
+                local brokenModel = model:FindFirstChild("Broken")
+                local pBroken = brokenModel and brokenModel:FindFirstChild("Pallet_Broken", true)
+                local broken = (pBroken and pBroken:IsA("BasePart") and pBroken.Transparency < 0.75)
+                    or (pIntact and pIntact:IsA("BasePart") and pIntact.Transparency > 0.75)
+                    or CollectionService:HasTag(model, "Blocked")
+                local dropped = not broken and model:FindFirstChild("PalletPointSlide", true) ~= nil
+                if not broken and not dropped then
+                    for _, d in ipairs(model:GetDescendants()) do
+                        if CollectionService:HasTag(d, "PalletPointSlide") then
+                            dropped = true
+                            break
+                        end
+                    end
+                end
+                local tagText = broken and "PALLET · BROKEN" or (dropped and "PALLET · DROPPED" or "PALLET")
+                local d = math.floor((g.root.Position - myPos()).Magnitude + 0.5)
+                drawEntry(
+                    model,
+                    g.root.Position,
+                    "small",
+                    string.format("%s · %dm", tagText, d),
+                    colors.pallet,
+                    not broken and espAdorneeOf(model) or nil,
+                    5,
+                    nil,
+                    "pallet"
+                )
+            end
         end
     end
     if cfg.espVault then
@@ -1432,13 +1772,16 @@ local function stepEsp()
             if v.part and v.part.Parent then
                 local d = math.floor((v.part.Position - myPos()).Magnitude + 0.5)
                 drawEntry(
-                    "vault:" .. tostring(v.part),
+                    v.part,
                     v.part.Position,
                     "small",
                     string.format("%s · %dm", v.label, d),
                     colors.vault,
                     nil,
-                    false
+                    nil,
+                    nil,
+                    "vault",
+                    v.part
                 )
             end
         end
@@ -1447,14 +1790,18 @@ local function stepEsp()
         for _, e in ipairs(cache.exits or {}) do
             if e.part and e.part.Parent then
                 local d = math.floor((e.part.Position - myPos()).Magnitude + 0.5)
+                local ready = CollectionService:HasTag(e.part, "ExitPoint")
+                local exitAdornee = (e.part.Parent and e.part.Parent:IsA("Model") and e.part.Parent) or espAdorneeOf(e.part)
                 drawEntry(
-                    "exit:" .. tostring(e.part),
+                    e.part,
                     e.part.Position,
                     "small",
-                    string.format("EXIT · %dm", d),
+                    string.format(ready and "EXIT · READY · %dm" or "EXIT · %dm", d),
                     colors.exit,
+                    exitAdornee,
+                    3,
                     nil,
-                    false
+                    "exit"
                 )
             end
         end
@@ -1463,14 +1810,43 @@ local function stepEsp()
         for _, h in ipairs(cache.hooks or {}) do
             if h.part and h.part.Parent then
                 local d = math.floor((h.part.Position - myPos()).Magnitude + 0.5)
+                local scourge = false
+                if h.part.Parent then
+                    for k, v in pairs(h.part.Parent:GetAttributes()) do
+                        if v == true and string.sub(k, 1, 11) == "ScourgeHook" then
+                            scourge = true
+                            break
+                        end
+                    end
+                end
                 drawEntry(
-                    "hook:" .. tostring(h.part),
+                    h.part,
                     h.part.Position,
                     "small",
-                    string.format("HOOK · %dm", d),
+                    string.format(scourge and "HOOK · SCOURGE · %dm" or "HOOK · %dm", d),
                     colors.hook,
+                    espAdorneeOf(h.part),
+                    5,
                     nil,
-                    false
+                    "hook"
+                )
+            end
+        end
+    end
+    if cfg.espTraps then
+        for _, t in ipairs(cache.traps or {}) do
+            if t.root and t.root.Parent then
+                local d = math.floor((t.root.Position - myPos()).Magnitude + 0.5)
+                drawEntry(
+                    t.model,
+                    t.root.Position,
+                    "small",
+                    string.format("TRAP · %dm", d),
+                    colors.trap,
+                    espAdorneeOf(t.model),
+                    4,
+                    nil,
+                    "trap"
                 )
             end
         end
@@ -1480,30 +1856,33 @@ local function stepEsp()
             if it.root and it.root.Parent then
                 local d = math.floor((it.root.Position - myPos()).Magnitude + 0.5)
                 drawEntry(
-                    "item:" .. tostring(it.inst),
+                    it.inst,
                     it.root.Position,
                     "small",
                     string.format("%s · %dm", it.label, d),
                     colors.item,
+                    espAdorneeOf(it.inst),
+                    4,
                     nil,
-                    false
+                    "item"
                 )
             end
         end
-        for i, inst in ipairs(cache.chests or {}) do
-            local root = partOf(inst)
-            if root and root.Parent then
-                local d = math.floor((root.Position - myPos()).Magnitude + 0.5)
-                drawEntry(
-                    "chest:" .. tostring(inst),
-                    root.Position,
-                    "small",
-                    string.format("CHEST · %s · %dm", tostring(inst.Name), d),
-                    colors.item,
-                    nil,
-                    false
-                )
+    end
+    if #S.hlQueue > 1 then
+        table.sort(S.hlQueue, function(a, b)
+            if a.prio ~= b.prio then
+                return a.prio < b.prio
             end
+            return a.dist < b.dist
+        end)
+    end
+    local maxHl = 30
+    for i = 1, math.min(#S.hlQueue, maxHl) do
+        local q = S.hlQueue[i]
+        if q.adornee and q.adornee.Parent and not S.hlUsed[q.adornee] then
+            S.hlUsed[q.adornee] = true
+            syncHighlight(q.adornee, q.adornee, q.color)
         end
     end
     for key in pairs(S.espEntries) do
@@ -1519,7 +1898,15 @@ local function stepEsp()
             S.highlights[key] = nil
         end
     end
-    if S.hlFolder and next(S.highlights) == nil then
+    for key, b in pairs(S.boxAdornments) do
+        if not S.boxUsed[key] then
+            pcall(function()
+                b:Destroy()
+            end)
+            S.boxAdornments[key] = nil
+        end
+    end
+    if S.hlFolder and next(S.highlights) == nil and next(S.boxAdornments) == nil then
         pcall(function()
             S.hlFolder:Destroy()
         end)
@@ -1528,112 +1915,196 @@ local function stepEsp()
 end
 
 local function clearRadar()
-    for _, dot in ipairs(S.radarDots) do
-        if dot and dot.Parent then
-            pcall(function()
-                dot:Destroy()
-            end)
-        end
-    end
-    S.radarDots = {}
-    if S.radarGui then
-        pcall(function()
-            S.radarGui:Destroy()
-        end)
-        S.radarGui, S.radarFrame = nil, nil
+    S.radarLayoutKey = nil
+    if S.radarHud then
+        S.radarHud:set_visible(false)
     end
 end
 
-local function ensureRadar()
-    if S.radarGui and S.radarGui.Parent then
-        return S.radarFrame
-    end
-    local parent = guiParent()
-    if not parent then
+local function makeRadarLine(parent, pos, size, rot, trans)
+    local f = Instance.new("Frame")
+    f.AnchorPoint = Vector2.new(0.5, 0.5)
+    f.Position = pos
+    f.Size = size
+    f.Rotation = rot
+    f.BackgroundColor3 = Color3.new(1, 1, 1)
+    f.BackgroundTransparency = trans
+    f.BorderSizePixel = 0
+    f.ZIndex = 1
+    f.Parent = parent
+    return f
+end
+
+local function buildRadarHud(uiInst)
+    if not uiInst then
         return nil
     end
-    local gui = Instance.new("ScreenGui")
-    gui.Name = "NSMW_VD_Radar"
-    gui.ResetOnSpawn = false
-    gui.IgnoreGuiInset = true
-    gui.DisplayOrder = 45
-    gui.Parent = parent
-    local frame = Instance.new("Frame")
-    frame.Name = "Radar"
-    frame.AnchorPoint = Vector2.new(1, 1)
-    frame.Position = UDim2.new(1, -16, 1, -16)
-    frame.Size = UDim2.fromOffset(170, 170)
-    frame.BackgroundColor3 = Color3.fromRGB(14, 14, 17)
-    frame.BackgroundTransparency = 0.18
-    frame.BorderSizePixel = 0
-    frame.ClipsDescendants = true
-    frame.Parent = gui
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 8)
-    corner.Parent = frame
-    local stroke = Instance.new("UIStroke")
-    stroke.Color = Color3.fromRGB(52, 52, 60)
-    stroke.Thickness = 1
-    stroke.Transparency = 0.3
-    stroke.Parent = frame
-    local title = Instance.new("TextLabel")
-    title.Position = UDim2.fromOffset(10, 7)
-    title.Size = UDim2.new(1, -20, 0, 14)
-    title.BackgroundTransparency = 1
-    title.Font = Enum.Font.GothamBold
-    title.TextSize = 10
-    title.TextColor3 = Color3.fromRGB(170, 170, 182)
-    title.TextXAlignment = Enum.TextXAlignment.Left
-    title.Text = "RADAR"
-    title.Parent = frame
+    local right = Enum.TextXAlignment.Right
+    local hud = uiInst:create_hud({
+        name = "VDRadarHUD",
+        dock = "right",
+        width = 216,
+        height = 40,
+        detail_height = 226,
+        position_key = "VDRadarHudV2",
+    })
+    local head, detail = hud.head, hud.detail
+    uiInst:inline_icon(head, "crosshair", 16).Position = UDim2.new(0, 10, 0.5, 0)
+    hud.title = hud:label(head, "Radar", 32, 10, 52, 14, nil, true)
+    hud.threat = hud:label(head, "Clear", 86, 10, 94, 13, right, true)
+
+    local scope = Instance.new("Frame")
+    scope.Name = "Scope"
+    scope.Position = UDim2.fromOffset(14, 8)
+    scope.Size = UDim2.fromOffset(188, 188)
+    scope.BackgroundColor3 = Color3.new(0, 0, 0)
+    scope.BackgroundTransparency = 0.76
+    scope.BorderSizePixel = 0
+    scope.ClipsDescendants = true
+    scope.Parent = detail
+    local sc = Instance.new("UICorner")
+    sc.CornerRadius = UDim.new(1, 0)
+    sc.Parent = scope
+    local ss = Instance.new("UIStroke")
+    ss.Color = Color3.new(1, 1, 1)
+    ss.Thickness = 1
+    ss.Transparency = 0.86
+    ss.Parent = scope
+
+    local midRing = Instance.new("Frame")
+    midRing.AnchorPoint = Vector2.new(0.5, 0.5)
+    midRing.Position = UDim2.fromScale(0.5, 0.5)
+    midRing.Size = UDim2.fromScale(0.5, 0.5)
+    midRing.BackgroundTransparency = 1
+    midRing.ZIndex = 1
+    midRing.Parent = scope
+    local mc = Instance.new("UICorner")
+    mc.CornerRadius = UDim.new(1, 0)
+    mc.Parent = midRing
+    local ms = Instance.new("UIStroke")
+    ms.Color = Color3.new(1, 1, 1)
+    ms.Thickness = 1
+    ms.Transparency = 0.91
+    ms.Parent = midRing
+
+    makeRadarLine(scope, UDim2.fromScale(0.5, 0.5), UDim2.new(1, 0, 0, 1), 0, 0.93)
+    makeRadarLine(scope, UDim2.fromScale(0.5, 0.5), UDim2.new(0, 1, 1, 0), 0, 0.93)
+    makeRadarLine(scope, UDim2.fromOffset(69, 57), UDim2.fromOffset(1, 90), -34, 0.86)
+    makeRadarLine(scope, UDim2.fromOffset(119, 57), UDim2.fromOffset(1, 90), 34, 0.86)
+
     local center = Instance.new("Frame")
     center.AnchorPoint = Vector2.new(0.5, 0.5)
-    center.Position = UDim2.new(0.5, 0, 0.55, 0)
-    center.Size = UDim2.fromOffset(5, 5)
-    center.BackgroundColor3 = Color3.fromRGB(240, 240, 245)
+    center.Position = UDim2.fromScale(0.5, 0.5)
+    center.Size = UDim2.fromOffset(7, 7)
+    center.BackgroundColor3 = Color3.fromRGB(245, 245, 250)
     center.BorderSizePixel = 0
-    center.Parent = frame
+    center.ZIndex = 7
+    center.Parent = scope
     local cc = Instance.new("UICorner")
     cc.CornerRadius = UDim.new(1, 0)
     cc.Parent = center
-    S.radarGui = gui
-    S.radarFrame = frame
-    return frame
+    local cs = Instance.new("UIStroke")
+    cs.Color = Color3.new(0, 0, 0)
+    cs.Thickness = 1
+    cs.Transparency = 0.35
+    cs.Parent = center
+
+    local kHalo = Instance.new("Frame")
+    kHalo.AnchorPoint = Vector2.new(0.5, 0.5)
+    kHalo.Size = UDim2.fromOffset(16, 16)
+    kHalo.BackgroundColor3 = colors.killer
+    kHalo.BackgroundTransparency = 0.82
+    kHalo.BorderSizePixel = 0
+    kHalo.ZIndex = 4
+    kHalo.Visible = false
+    kHalo.Parent = scope
+    local khc = Instance.new("UICorner")
+    khc.CornerRadius = UDim.new(1, 0)
+    khc.Parent = kHalo
+    local khs = Instance.new("UIStroke")
+    khs.Color = colors.killer
+    khs.Thickness = 1
+    khs.Transparency = 0.35
+    khs.Parent = kHalo
+
+    local north = hud:label(scope, "N", 0, 0, 14, 10, Enum.TextXAlignment.Center, true)
+    north.AnchorPoint = Vector2.new(0.5, 0.5)
+    north.Size = UDim2.fromOffset(14, 14)
+    north.TextColor3 = Color3.fromRGB(210, 210, 222)
+    north.ZIndex = 6
+
+    hud.scope = scope
+    hud.north = north
+    hud.killerHalo = kHalo
+    hud.footLeft = hud:label(detail, "Tracked 0", 14, 200, 104, 11)
+    hud.rangeLbl = hud:label(detail, "150m", 122, 200, 80, 11, right)
+    hud:set_visible(S.cfg.radarOn == true)
+    return hud
+end
+
+local function applyRadarLayout()
+    local hud = S.radarHud
+    if not hud or not ui then
+        return
+    end
+    local cfg = S.cfg
+    local zoom = math.clamp(tonumber(cfg.radarZoom) or 100, 65, 150)
+    local opacity = math.clamp(tonumber(cfg.radarOpacity) or 95, 20, 100)
+    local lock = cfg.radarLock == true
+    local key = string.format("%d|%d|%s", zoom, opacity, tostring(lock))
+    if S.radarLayoutKey == key then
+        return
+    end
+    S.radarLayoutKey = key
+    hud:configure({
+        width = 216,
+        height = 40,
+        detail_height = 226,
+        zoom = zoom / 100,
+        opacity = opacity / 100,
+        locked = lock,
+    })
 end
 
 local function radarDot(index)
-    local d = S.radarDots[index]
-    if d and d.Parent then
-        return d
+    local entry = S.radarDots[index]
+    if entry and entry.dot and entry.dot.Parent then
+        return entry
     end
-    local frame = ensureRadar()
-    if not frame then
+    local scope = S.radarHud and S.radarHud.scope
+    if not scope then
         return nil
     end
-    d = Instance.new("Frame")
+    local d = Instance.new("Frame")
     d.AnchorPoint = Vector2.new(0.5, 0.5)
-    d.Size = UDim2.fromOffset(5, 5)
+    d.Size = UDim2.fromOffset(6, 6)
     d.BorderSizePixel = 0
     d.BackgroundColor3 = Color3.new(1, 1, 1)
-    d.Parent = frame
+    d.Parent = scope
     local c = Instance.new("UICorner")
     c.CornerRadius = UDim.new(1, 0)
     c.Parent = d
-    S.radarDots[index] = d
-    return d
+    local st = Instance.new("UIStroke")
+    st.Color = Color3.new(0, 0, 0)
+    st.Thickness = 1
+    st.Transparency = 0.45
+    st.Parent = d
+    entry = { dot = d, corner = c }
+    S.radarDots[index] = entry
+    return entry
 end
 
 local function stepRadar()
-    if not S.cfg.radarOn then
-        if S.radarGui then
-            clearRadar()
-        end
+    local hud = S.radarHud
+    if not hud then
         return
     end
-    local frame = ensureRadar()
-    if not frame then
+    local on = S.cfg.radarOn == true
+    hud:set_visible(on)
+    if not on then
         return
     end
+    applyRadarLayout()
     local origin = myPos()
     local cam = workspace.CurrentCamera
     local fwd = cam and cam.CFrame.LookVector or Vector3.new(0, 0, -1)
@@ -1644,203 +2115,330 @@ local function stepRadar()
     fwd = fwd.Unit
     local right = Vector3.new(-fwd.Z, 0, fwd.X)
     local maxR = math.max(30, S.cfg.radarRange or 150)
-    local cx, cy, radius = 85, 95, 67
-    local points = {}
-    local function add(pos, color)
+    hud.rangeLbl.Text = string.format("Range %dm", math.floor(maxR + 0.5))
+
+    local nx, nz = Vector3.new(0, 0, -1):Dot(right), Vector3.new(0, 0, -1):Dot(fwd)
+    hud.north.Position = UDim2.fromOffset(94 + nx * 82, 94 - nz * 82)
+
+    local points, minKillerD, killerPx, killerPy = {}, math.huge, nil, nil
+    local function add(pos, color, size, z, clampRim, square)
         local rel = pos - origin
+        local dist = math.sqrt(rel.X * rel.X + rel.Z * rel.Z)
         local dx, dz = rel:Dot(right), rel:Dot(fwd)
-        if (dx * dx + dz * dz) <= maxR * maxR then
-            points[#points + 1] = {
-                x = cx + (dx / maxR) * radius,
-                y = cy - (dz / maxR) * radius,
-                color = color,
-            }
+        local frac = dist / maxR
+        if frac > 1 then
+            if not clampRim then
+                return nil
+            end
+            local s = 0.94 / frac
+            dx, dz = dx * s, dz * s
         end
+        local px, py = 94 + (dx / maxR) * 86, 94 - (dz / maxR) * 86
+        points[#points + 1] = {
+            x = px,
+            y = py,
+            color = color,
+            size = size,
+            z = z,
+            square = square == true,
+        }
+        return px, py
     end
     for _, k in ipairs(S.cache.killers or {}) do
         if k.root then
-            add(k.root.Position, colors.killer)
+            local d = (k.root.Position - origin).Magnitude
+            local px, py = add(k.root.Position, colors.killer, 9, 6, true, false)
+            if d < minKillerD then
+                minKillerD = d
+                killerPx, killerPy = px, py
+            end
         end
     end
-    for _, s in ipairs(S.cache.survivors or {}) do
+    if killerPx and killerPy then
+        hud.killerHalo.Position = UDim2.fromOffset(killerPx, killerPy)
+        hud.killerHalo.Visible = true
+    else
+        hud.killerHalo.Visible = false
+    end
+    if minKillerD < 9000 then
+        local kd = math.floor(minKillerD + 0.5)
+        hud:status(hud.threat, string.format("Killer %dm", kd), kd < 22 and "error" or (kd < 45 and "warning" or nil))
+    else
+        hud:status(hud.threat, "Clear", "success")
+    end
+    local survs = S.cache.survivors or {}
+    for _, s in ipairs(survs) do
         if s.root then
-            add(s.root.Position, colors.survivor)
+            add(s.root.Position, colors.survivor, 6, 4, false, false)
         end
     end
     if S.cfg.espGenerator then
         for _, g in ipairs(S.cache.generators or {}) do
             if g.root then
-                add(g.root.Position, colors.generator)
+                local done = genProgress(g.model) >= 100
+                add(g.root.Position, done and colors.exit or colors.generator, 6, 3, false, true)
             end
         end
     end
     if S.cfg.espExit then
         for _, e in ipairs(S.cache.exits or {}) do
             if e.part then
-                add(e.part.Position, colors.exit)
+                local ready = CollectionService:HasTag(e.part, "ExitPoint")
+                add(e.part.Position, colors.exit, ready and 7 or 5, 3, ready, true)
             end
         end
     end
     if S.cfg.espHook then
         for _, h in ipairs(S.cache.hooks or {}) do
             if h.part then
-                add(h.part.Position, colors.hook)
+                add(h.part.Position, colors.hook, 4, 2, false, true)
             end
         end
     end
     if S.cfg.espPallet then
         for _, p in ipairs(S.cache.pallets or {}) do
             if p.root then
-                add(p.root.Position, colors.pallet)
+                add(p.root.Position, colors.pallet, 4, 2, false, true)
             end
         end
     end
     if S.cfg.espVault then
         for _, v in ipairs(S.cache.vaults or {}) do
             if v.part then
-                add(v.part.Position, colors.vault)
+                add(v.part.Position, colors.vault, 4, 2, false, true)
             end
         end
     end
+    if S.cfg.espTraps then
+        for _, t in ipairs(S.cache.traps or {}) do
+            if t.root then
+                add(t.root.Position, colors.trap, 5, 3, false, true)
+            end
+        end
+    end
+    hud.footLeft.Text = string.format("Survs %d · Blips %d", #survs, #points)
     for i, p in ipairs(points) do
-        local dot = radarDot(i)
-        if dot then
-            dot.Position = UDim2.fromOffset(p.x, p.y)
-            dot.BackgroundColor3 = p.color
-            dot.Visible = true
+        local entry = radarDot(i)
+        if entry then
+            local d = entry.dot
+            d.Position = UDim2.fromOffset(p.x, p.y)
+            d.Size = UDim2.fromOffset(p.size, p.size)
+            d.BackgroundColor3 = p.color
+            d.ZIndex = p.z
+            entry.corner.CornerRadius = p.square and UDim.new(0, 2) or UDim.new(1, 0)
+            d.Visible = true
         end
     end
     for i = #points + 1, #S.radarDots do
-        local dot = S.radarDots[i]
-        if dot then
-            dot.Visible = false
+        local entry = S.radarDots[i]
+        if entry and entry.dot then
+            entry.dot.Visible = false
         end
     end
+end
+
+local function buildGenHud(uiInst)
+    if not uiInst then
+        return nil
+    end
+    local right = Enum.TextXAlignment.Right
+    local hud = uiInst:create_hud({
+        name = "VDGeneratorHUD",
+        dock = "left",
+        width = 250,
+        height = 42,
+        detail_height = 190,
+        position_key = "VDGenHudV2",
+    })
+    local head, detail = hud.head, hud.detail
+    uiInst:inline_icon(head, "bolt", 16).Position = UDim2.new(0, 11, 0.5, 0)
+    hud.title = hud:label(head, "Generators", 33, 11, 92, 14, nil, true)
+    hud.summary = hud:label(head, "0 / 0 Done", 126, 11, 86, 13, right, true)
+
+    hud.totalLbl = hud:label(detail, "Total 0%", 14, 8, 108, 12)
+    hud.activeLbl = hud:label(detail, "Idle", 124, 8, 112, 12, right, true)
+    hud.totalMeter = hud:meter(detail, 14, 28, 222)
+    hud.emptyLbl = hud:label(detail, "Waiting for match...", 14, 10, 222, 13)
+
+    hud.rows = {}
+    for i = 1, 12 do
+        local nameLbl = hud:label(detail, "GEN " .. i, 14, 0, 116, 12, nil, true)
+        local statusLbl = hud:label(detail, "0%", 132, 0, 104, 12, right, true)
+        local mFn = hud:meter(detail, 14, 0, 222)
+        nameLbl.Visible = false
+        statusLbl.Visible = false
+        mFn(0, nil, false)
+        hud.rows[i] = { name = nameLbl, status = statusLbl, meter = mFn, val = 0 }
+    end
+    hud:set_visible(S.cfg.genTracker == true)
+    return hud
+end
+
+local function applyHudLayout(forceCount)
+    local hud = S.genHud
+    if not hud or not ui then
+        return
+    end
+    local cfg = S.cfg
+    local count = math.clamp(forceCount or #(S.cache.generators or {}), 0, 12)
+    local mode = cfg.hudMode or "Detailed"
+    local zoom = math.clamp(tonumber(cfg.hudZoom) or 100, 65, 150)
+    local opacity = math.clamp(tonumber(cfg.hudOpacity) or 95, 20, 100)
+    local accentName = tostring(cfg.hudAccent or "Theme")
+    local lock = cfg.hudLock == true
+    local key = string.format("%s|%d|%d|%d|%s|%s", mode, count, zoom, opacity, accentName, tostring(lock))
+    if S.hudLayoutKey == key then
+        return
+    end
+    S.hudLayoutKey = key
+
+    local minimal = mode == "Minimal"
+    local detailed = mode == "Detailed"
+    local showTop = not minimal and detailed and count > 0
+    hud.totalLbl.Visible = showTop
+    hud.activeLbl.Visible = showTop
+    hud.totalMeter(hud.totalVal or 0, 28, showTop)
+    local showEmpty = not minimal and count == 0
+    hud.emptyLbl.Visible = showEmpty
+
+    local y = 10
+    if showTop then
+        y = 40
+    elseif showEmpty then
+        y = 34
+    end
+    for i, row in ipairs(hud.rows) do
+        local on = not minimal and i <= count
+        row.name.Visible = on
+        row.status.Visible = on
+        if on then
+            row.name.Position = UDim2.fromOffset(14, y)
+            row.status.Position = UDim2.fromOffset(132, y)
+            row.meter(row.val or 0, y + 18, true)
+            y += 28
+        else
+            row.meter(row.val or 0, nil, false)
+        end
+    end
+
+    hud:configure({
+        width = 250,
+        height = 42,
+        detail_height = minimal and 0 or (y + 4),
+        zoom = zoom / 100,
+        opacity = opacity / 100,
+        locked = lock,
+        accent = ui:accent_color(accentName),
+    })
 end
 
 local function clearTracker()
-    if S.trackerGui then
-        pcall(function()
-            S.trackerGui:Destroy()
-        end)
-        S.trackerGui = nil
+    S.hudLayoutKey = nil
+    if S.genHud then
+        S.genHud:set_visible(false)
     end
-    S.trackerRows = {}
-end
-
-local function ensureTracker()
-    if S.trackerGui and S.trackerGui.Parent then
-        return S.trackerGui
-    end
-    local parent = guiParent()
-    if not parent then
-        return nil
-    end
-    local gui = Instance.new("ScreenGui")
-    gui.Name = "NSMW_VD_GeneratorTracker"
-    gui.ResetOnSpawn = false
-    gui.IgnoreGuiInset = true
-    gui.DisplayOrder = 46
-    gui.Parent = parent
-    local frame = Instance.new("Frame")
-    frame.Name = "Trackers"
-    frame.Position = UDim2.fromOffset(16, 82)
-    frame.Size = UDim2.fromOffset(220, 30 + 8 * 21)
-    frame.BackgroundColor3 = Color3.fromRGB(14, 14, 17)
-    frame.BackgroundTransparency = 0.2
-    frame.BorderSizePixel = 0
-    frame.Parent = gui
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 8)
-    corner.Parent = frame
-    local stroke = Instance.new("UIStroke")
-    stroke.Color = Color3.fromRGB(52, 52, 60)
-    stroke.Thickness = 1
-    stroke.Transparency = 0.3
-    stroke.Parent = frame
-    local title = Instance.new("TextLabel")
-    title.Position = UDim2.fromOffset(10, 6)
-    title.Size = UDim2.new(1, -20, 0, 16)
-    title.BackgroundTransparency = 1
-    title.Font = Enum.Font.GothamBold
-    title.TextSize = 10
-    title.TextColor3 = Color3.fromRGB(170, 170, 182)
-    title.TextXAlignment = Enum.TextXAlignment.Left
-    title.Text = "GENERATORS"
-    title.Parent = frame
-    local rows = {}
-    for i = 1, 8 do
-        local row = Instance.new("Frame")
-        row.Position = UDim2.fromOffset(10, 24 + (i - 1) * 21)
-        row.Size = UDim2.new(1, -20, 0, 17)
-        row.BackgroundTransparency = 1
-        row.Visible = false
-        row.Parent = frame
-        local label = Instance.new("TextLabel")
-        label.Position = UDim2.fromOffset(0, 0)
-        label.Size = UDim2.new(1, -84, 1, 0)
-        label.BackgroundTransparency = 1
-        label.Font = Enum.Font.Gotham
-        label.TextSize = 11
-        label.TextColor3 = Color3.fromRGB(215, 215, 225)
-        label.TextXAlignment = Enum.TextXAlignment.Left
-        label.Text = "GEN"
-        label.Parent = row
-        local bg = Instance.new("Frame")
-        bg.AnchorPoint = Vector2.new(1, 0.5)
-        bg.Position = UDim2.new(1, 0, 0.5, 0)
-        bg.Size = UDim2.fromOffset(76, 4)
-        bg.BackgroundColor3 = Color3.fromRGB(42, 42, 50)
-        bg.BorderSizePixel = 0
-        bg.Parent = row
-        local bgc = Instance.new("UICorner")
-        bgc.CornerRadius = UDim.new(1, 0)
-        bgc.Parent = bg
-        local fill = Instance.new("Frame")
-        fill.Size = UDim2.fromScale(0, 1)
-        fill.BackgroundColor3 = Color3.fromRGB(255, 205, 112)
-        fill.BorderSizePixel = 0
-        fill.Parent = bg
-        local fc = Instance.new("UICorner")
-        fc.CornerRadius = UDim.new(1, 0)
-        fc.Parent = fill
-        rows[i] = { row = row, label = label, fill = fill }
-    end
-    S.trackerGui = gui
-    S.trackerRows = rows
-    return gui
 end
 
 local function stepTracker()
-    if not S.cfg.genTracker then
-        if S.trackerGui then
-            clearTracker()
-        end
+    local hud = S.genHud
+    if not hud then
         return
     end
-    local gui = ensureTracker()
-    if not gui then
+    local on = S.cfg.genTracker == true
+    hud:set_visible(on)
+    if not on then
         return
     end
     local gens = S.cache.generators or {}
-    for i, row in ipairs(S.trackerRows) do
+    local count = math.min(#gens, 12)
+    applyHudLayout(count)
+
+    local myP = myPos()
+    local doneCount, activeCount, regCount, totalPct = 0, 0, 0, 0
+    for i = 1, count do
         local g = gens[i]
+        local row = hud.rows[i]
         if g and g.root and g.root.Parent then
             local progress = genProgress(g.model)
+            if not CollectionService:HasTag(g.model, "Generator") and progress < 100 then
+                progress = 100
+            end
             local repairing = tonumber(g.model:GetAttribute("PlayersRepairingCount")) or 0
-            row.row.Visible = true
-            row.label.Text = string.format(
-                "GEN %d  %d%%%s",
-                i,
-                math.floor(progress + 0.5),
-                repairing > 0 and ("  x" .. tostring(repairing)) or ""
-            )
-            row.fill.Size = UDim2.fromScale(math.clamp(progress / 100, 0, 1), 1)
-            row.fill.BackgroundColor3 = progress >= 100 and Color3.fromRGB(138, 245, 171)
-                or Color3.fromRGB(255, 205, 112)
-        else
-            row.row.Visible = false
+            local regressing = g.model:GetAttribute("Regressing") == true
+            local paused = g.model:GetAttribute("ProgressPaused") == true
+            local pInt = math.floor(progress + 0.5)
+            local dist = (g.root.Position - myP).Magnitude
+            totalPct += math.clamp(progress, 0, 100)
+            if pInt >= 100 then
+                doneCount += 1
+            elseif repairing > 0 then
+                activeCount += repairing
+            elseif regressing then
+                regCount += 1
+            end
+
+            row.name.Text = S.cfg.hudShowDist
+                and string.format("GEN %d · %dm", i, math.floor(dist + 0.5))
+                or ("GEN " .. i)
+            local stText, stKind
+            if pInt >= 100 then
+                stText, stKind = "DONE", "success"
+            elseif repairing > 0 then
+                stText, stKind = string.format("x%d · %d%%", repairing, pInt), "warning"
+            elseif regressing then
+                stText, stKind = string.format("REG · %d%%", pInt), "error"
+            elseif paused then
+                stText, stKind = string.format("HOLD · %d%%", pInt), nil
+            else
+                stText, stKind = string.format("%d%%", pInt), nil
+            end
+            hud:status(row.status, stText, stKind)
+            row.val = progress / 100
+            row.meter(row.val)
         end
+    end
+
+    local exits = S.cache.exits or {}
+    local readyExits, nearestExitD = 0, math.huge
+    for _, e in ipairs(exits) do
+        if e.part and e.part.Parent and CollectionService:HasTag(e.part, "ExitPoint") then
+            readyExits += 1
+            local d = (e.part.Position - myP).Magnitude
+            if d < nearestExitD then
+                nearestExitD = d
+            end
+        end
+    end
+
+    local goalGens = math.min(count, 5)
+    local pg = LP:FindFirstChildOfClass("PlayerGui")
+    local survGui = pg and pg:FindFirstChild("Survivor")
+    local gencountLbl = survGui and survGui:FindFirstChild("Gencount", true)
+    local remGens = gencountLbl and gencountLbl:IsA("TextLabel") and tonumber(gencountLbl.Text) or nil
+    local avgPct = count > 0 and (totalPct / count) or 0
+    local allDone = (remGens ~= nil and remGens <= 0) or (count > 0 and doneCount >= goalGens)
+    local sumKind = allDone and "success"
+        or (activeCount > 0 and "warning")
+        or (regCount > 0 and "error")
+        or nil
+    local sumText = remGens ~= nil and string.format("%d Left · %d/%d", math.max(0, remGens), doneCount, count)
+        or string.format("%d / %d Done", doneCount, count)
+    hud:status(hud.summary, sumText, sumKind)
+    hud.totalLbl.Text = string.format("Total %d%%", math.floor(avgPct + 0.5))
+    local noteText = count == 0 and "Lobby"
+        or readyExits > 0 and string.format("Exit %dm", math.floor(nearestExitD + 0.5))
+        or (doneCount >= goalGens and goalGens > 0) and "Gates Open"
+        or activeCount > 0 and string.format("Repair x%d", activeCount)
+        or regCount > 0 and string.format("Regress %d", regCount)
+        or "Idle"
+    local noteKind = (readyExits > 0 or (doneCount >= goalGens and goalGens > 0)) and "success"
+        or activeCount > 0 and "warning"
+        or regCount > 0 and "error"
+        or nil
+    hud:status(hud.activeLbl, noteText, noteKind)
+    hud.totalVal = avgPct / 100
+    if hud.totalLbl.Visible then
+        hud.totalMeter(hud.totalVal)
     end
 end
 
@@ -1887,8 +2485,18 @@ end
 local function tryParry(force)
     local ch = LP.Character
     local root = myRoot()
-    if not ch or not root then
+    local hum = myHumanoid()
+    if not ch or not root or not hum then
         return false, "no character"
+    end
+    if hum.Health < hum.MaxHealth * 0.5 then
+        return false, "health too low (<50%)"
+    end
+    if CollectionService:HasTag(ch, "Silenced") then
+        return false, "silenced"
+    end
+    if isActionBusy(ch) then
+        return false, "busy"
     end
     local now = os.clock()
     if not force and now - S.lastParry < 0.85 then
@@ -1921,9 +2529,6 @@ local function tryParry(force)
     end
     if ch:GetAttribute("ItemStowed") == true then
         return false, "shield is stowed"
-    end
-    if (ch:GetAttribute("ActionState") or "") ~= "" then
-        return false, "busy"
     end
     local folder = items:FindFirstChild("Riot Shield")
     local action = (S.cfg.shieldAction == "Rush") and "Rush" or "Charge"
@@ -1964,6 +2569,7 @@ local function stopHeal()
     end
     local target, guid = S.healTarget, S.healGuid
     S.healTarget, S.healGuid = nil, nil
+    setCheckAttr("isHealing", false)
     local healing = remoteAt("Healing")
     local ev = healing and healing:FindFirstChild("HealEvent")
     local ch = LP.Character
@@ -1980,18 +2586,22 @@ local function stepAutoHeal(now)
     local blocked = not (ch and root and hum)
         or ch:GetAttribute("IsHooked") == true
         or ch:GetAttribute("IsCarried") == true
-        or ch:GetAttribute("Knocked") == true
         or ch:GetAttribute("Trapped") == true
-    if not S.cfg.autoHeal or blocked or hum.Health <= 0 or hum.Health > (S.cfg.healThreshold or 50) then
+        or ch:GetAttribute("lock_heal") == true
+    local threshold = math.clamp(tonumber(S.cfg.healThreshold) or 50, 10, 50)
+    if not S.cfg.autoHeal or blocked or hum.Health <= 0 or hum.Health > threshold then
         if S.healTarget then
             stopHeal()
         end
         return
     end
     if S.healTarget then
-        if S.healTarget ~= root or (now - S.healStarted) > 12 then
+        if S.healTarget ~= root or (now - S.healStarted) > 12 or hum.MoveDirection.Magnitude > 0.1 then
             stopHeal()
         end
+        return
+    end
+    if isActionBusy(ch, true) or hum.MoveDirection.Magnitude > 0.1 then
         return
     end
     if now - S.lastHealTry < 1.5 then
@@ -2004,6 +2614,8 @@ local function stepAutoHeal(now)
     S.lastHealTry = now
     local guid = makeGuid()
     S.healTarget, S.healGuid, S.healStarted = root, guid, now
+    setCheckAttr("HealRequestId", guid)
+    setCheckAttr("isHealing", true)
     pcall(function()
         ev:FireServer(root, true, guid, ch)
     end)
@@ -2011,36 +2623,44 @@ end
 
 local function tryUnhook(force)
     local ch = LP.Character
-    local root = myRoot()
-    if not ch or not root then
+    local root, hum = myRoot(), myHumanoid()
+    if not ch or not root or not hum then
         return false, "no character"
     end
-    if
-        ch:GetAttribute("IsHooked") == true
-        or ch:GetAttribute("IsCarried") == true
-        or ch:GetAttribute("Knocked") == true
-    then
+    if hum.Health <= 50 or isActionBusy(ch) or ch:GetAttribute("lock_unhook") == true then
         return false, "cannot unhook right now"
     end
     local now = os.clock()
     if not force and now - S.lastUnhook < 2.5 then
         return false
     end
-    local best, bestHook, bestD = nil, nil, math.huge
-    for _, s in ipairs(S.cache.survivors or {}) do
-        if s.model:GetAttribute("IsHooked") == true and s.root and s.root.Parent then
-            for _, h in ipairs(S.cache.hooks or {}) do
-                if h.part and h.part.Parent then
-                    local d = (h.part.Position - s.root.Position).Magnitude
-                    local myD = (h.part.Position - root.Position).Magnitude
-                    if d <= 10 and myD <= (S.cfg.unhookRange or 10) and myD < bestD then
-                        best, bestHook, bestD = s, h.part, myD
+    local range = S.cfg.unhookRange or 10
+    local best, bestPoint, bestD = nil, nil, math.huge
+    for _, pt in ipairs(CollectionService:GetTagged("UnhookPoint")) do
+        if pt:IsA("BasePart") and pt:IsDescendantOf(workspace) then
+            local myD = (pt.Position - root.Position).Magnitude
+            if myD <= range and myD < bestD then
+                bestPoint, bestD = pt, myD
+                best = { model = pt.Parent }
+            end
+        end
+    end
+    if not bestPoint then
+        for _, s in ipairs(S.cache.survivors or {}) do
+            if s.model:GetAttribute("IsHooked") == true and s.root and s.root.Parent then
+                for _, h in ipairs(S.cache.hooks or {}) do
+                    if h.part and h.part.Parent then
+                        local d = (h.part.Position - s.root.Position).Magnitude
+                        local myD = (h.part.Position - root.Position).Magnitude
+                        if d <= 10 and myD <= range and myD < bestD then
+                            best, bestPoint, bestD = s, h.part, myD
+                        end
                     end
                 end
             end
         end
     end
-    if not best or not bestHook then
+    if not bestPoint then
         return false, "no hooked survivor nearby"
     end
     local ev = remoteAt("Carry", "UnHookEvent")
@@ -2048,10 +2668,16 @@ local function tryUnhook(force)
         return false, "unhook remote missing"
     end
     S.lastUnhook = now
+    setCheckAttr("isUnhooking", true)
     local ok = pcall(function()
-        ev:FireServer(bestHook, ch)
+        ev:FireServer(bestPoint, ch)
     end)
-    return ok, ok and ("unhooking " .. tostring(best.model.Name)) or "unhook failed"
+    task.delay(1.6, function()
+        if alive() then
+            setCheckAttr("isUnhooking", false)
+        end
+    end)
+    return ok, ok and ("unhooking " .. tostring(best and best.model and best.model.Name or "survivor")) or "unhook failed"
 end
 
 local function stepAutoUnhook(now)
@@ -2065,14 +2691,14 @@ local function stepAutoUnhook(now)
     tryUnhook(false)
 end
 
-local function findNearestExit(range)
+local function findNearestExit(range, requireExitPoint)
     local root = myRoot()
     if not root then
         return nil
     end
     local best, bestD = nil, range
     for _, e in ipairs(S.cache.exits or {}) do
-        if e.part and e.part.Parent then
+        if e.part and e.part.Parent and (not requireExitPoint or CollectionService:HasTag(e.part, "ExitPoint")) then
             local d = (e.part.Position - root.Position).Magnitude
             if d <= bestD then
                 best, bestD = e.part, d
@@ -2088,6 +2714,7 @@ local function stopExit()
     end
     local active = S.exitActive
     S.exitActive = nil
+    setCheckAttr("isExiting", false)
     local ev = remoteAt("Exit", "LeverEvent")
     local ch = LP.Character
     if ev and active.part and active.part.Parent then
@@ -2099,26 +2726,28 @@ end
 
 local function stepAutoExit(now)
     local ch = LP.Character
-    local root = myRoot()
-    local blocked = not (ch and root)
+    local root, hum = myRoot(), myHumanoid()
+    local blocked = not (ch and root and hum)
+        or hum.Health <= 50
         or ch:GetAttribute("IsHooked") == true
         or ch:GetAttribute("IsCarried") == true
         or ch:GetAttribute("Knocked") == true
         or ch:GetAttribute("Trapped") == true
+        or ch:GetAttribute("lock_exit") == true
     if not S.cfg.autoExit or blocked then
         if S.exitActive then
             stopExit()
         end
         return
     end
-    local part = findNearestExit(S.cfg.exitRange or 14)
+    local part = findNearestExit(S.cfg.exitRange or 14, true)
     if S.exitActive then
         if part and S.exitActive.part == part then
             return
         end
         stopExit()
     end
-    if not part then
+    if not part or isActionBusy(ch) then
         return
     end
     if now - S.lastExitTry < 1.0 then
@@ -2131,6 +2760,8 @@ local function stepAutoExit(now)
     S.lastExitTry = now
     local guid = makeGuid()
     S.exitActive = { part = part, guid = guid }
+    setCheckAttr("ExitRequestId", guid)
+    setCheckAttr("isExiting", true)
     pcall(function()
         ev:FireServer(part, true, guid, ch)
     end)
@@ -2144,16 +2775,17 @@ local function stepHolds()
     end
     local hooked = ch:GetAttribute("IsHooked") == true
     local carried = ch:GetAttribute("IsCarried") == true
-    if carried and S.cfg.autoWiggle then
-        local key = (math.floor(os.clock() / 0.11) % 2 == 0) and "A" or "D"
-        setHold("wiggle", key)
+    local hookCount = tonumber(ch:GetAttribute("HookCount")) or 0
+    if hooked and not carried and hookCount < 3 and S.cfg.selfUnhook then
+        local phase = os.clock() % 1.0
+        if phase < 0.65 then
+            setHold("selfUnhook", tostring(LP:GetAttribute("kb_action") or "Space"))
+        elseif S.holdOwner == "selfUnhook" then
+            releaseHold()
+        end
         return
     end
-    if hooked and not carried and S.cfg.selfUnhook then
-        setHold("selfUnhook", tostring(LP:GetAttribute("kb_action") or "Space"))
-        return
-    end
-    if S.holdOwner == "wiggle" or S.holdOwner == "selfUnhook" then
+    if S.holdOwner == "selfUnhook" then
         releaseHold()
     end
 end
@@ -2161,6 +2793,17 @@ end
 local function fireSkillResult(sk)
     local ch = LP.Character
     if not ch then
+        return false
+    end
+    if S.scourge then
+        local ks = remoteAt("KillerPerks", "kingscourge", "KingScourgeHit")
+        if ks then
+            return pcall(function()
+                ks:FireServer(S.scourge.a2, "success", S.scourge.a4, ch)
+            end)
+        end
+    end
+    if not sk then
         return false
     end
     local res
@@ -2182,41 +2825,54 @@ local function fireSkillResult(sk)
     end)
 end
 
+local function activeSkillCheckFrame()
+    local pg = LP:FindFirstChildOfClass("PlayerGui")
+    if not pg then
+        return nil
+    end
+    for _, guiName in ipairs({ "SkillCheckPromptGui", "SkillCheckPromptGui-con" }) do
+        local gui = pg:FindFirstChild(guiName)
+        local check = gui and gui:FindFirstChild("Check")
+        if check and check.Visible == true then
+            return check
+        end
+    end
+    return nil
+end
+
 local function stepSkill(now)
     if not S.cfg.autoSkill then
         S.skill = nil
+        S.skillLastGoal = nil
         return
     end
-    local sk = S.skill
-    if not sk then
-        return
-    end
-    local pg = LP:FindFirstChildOfClass("PlayerGui")
-    local gui = pg and pg:FindFirstChild("SkillCheckPromptGui")
-    local check = gui and gui:FindFirstChild("Check")
-    if not check or check.Visible ~= true then
-        if now - sk.started > 1.2 then
+    local check = activeSkillCheckFrame()
+    if not check then
+        if S.skill and now - S.skill.started > 1.2 then
             S.skill = nil
         end
-        return
-    end
-    if sk.fired then
-        if now - sk.firedAt > 3 then
-            S.skill = nil
-        end
+        S.skillLastGoal = nil
         return
     end
     local line, goal = check:FindFirstChild("Line"), check:FindFirstChild("Goal")
     if not line or not goal then
         return
     end
-    local diff = line.Rotation - goal.Rotation
-    if diff >= 103 and diff <= 115 then
-        sk.fired, sk.firedAt = true, now
+    local goalRot = goal.Rotation
+    if S.skillLastGoal ~= nil and math.abs(goalRot - S.skillLastGoal) < 0.05 and (now - (S.skillLastFiredAt or 0)) < 0.65 then
+        return
+    end
+    local diff = line.Rotation - goalRot
+    if diff >= 102 and diff <= 115 then
+        S.skillLastGoal = goalRot
+        S.skillLastFiredAt = now
+        if S.skill then
+            S.skill.fired, S.skill.firedAt = true, now
+        end
         local keyName = tostring(LP:GetAttribute("kb_skillcheck") or "Space")
         local ok = tapKey(keyName)
         if not ok then
-            fireSkillResult(sk)
+            fireSkillResult(S.skill)
         end
         S.skillCount = (S.skillCount or 0) + 1
     end
@@ -2717,7 +3373,7 @@ local function findNearestVault(range)
         return nil
     end
     local best, bestD = nil, range
-    for _, v in ipairs(S.cache.vaults or {}) do
+    for _, v in ipairs(S.cache.rawVaults or S.cache.vaults or {}) do
         if v.part and v.part.Parent then
             local d = (v.part.Position - root.Position).Magnitude
             if d <= bestD then
@@ -2730,11 +3386,17 @@ end
 
 local function tryVault(force)
     local ch = LP.Character
-    local root = myRoot()
-    if not ch or not root then
+    local root, hum = myRoot(), myHumanoid()
+    if not ch or not root or not hum then
         return false, "no character"
     end
-    if ch:GetAttribute("Trapped") == true or ch:GetAttribute("Rooted") == true then
+    if
+        hum.Health <= 50
+        or isActionBusy(ch)
+        or ch:GetAttribute("Trapped") == true
+        or ch:GetAttribute("Rooted") == true
+        or ch:GetAttribute("lock_vault") == true
+    then
         return false, "cannot vault"
     end
     local now = os.clock()
@@ -2750,26 +3412,28 @@ local function tryVault(force)
         return false, "vault remote missing"
     end
     S.lastVault = now
+    local guid = makeGuid()
+    setCheckAttr("isVaulting", true)
+    setCheckAttr("VaultRequestId", guid)
     local sprinting = ch:GetAttribute("Sprinting") == true
     local ok = pcall(function()
-        vb:Fire(point, sprinting, makeGuid())
+        vb:Fire(point, sprinting, guid)
+    end)
+    task.delay(1.5, function()
+        if alive() then
+            local ci = ch and ch.Parent and ch:FindFirstChild("CheckInterractable")
+            if ci and ci:GetAttribute("VaultRequestId") == guid and ci:GetAttribute("isVaulting") == true then
+                pcall(function()
+                    ci:SetAttribute("isVaulting", false)
+                end)
+            end
+        end
     end)
     return ok, ok and "vaulting" or "vault failed"
 end
 
 local function stepAutoVault(now)
     if not S.cfg.autoVault then
-        return
-    end
-    local ch = LP.Character
-    local root = myRoot()
-    if not ch or not root then
-        return
-    end
-    if ch:GetAttribute("IsHooked") or ch:GetAttribute("IsCarried") or ch:GetAttribute("Knocked") then
-        return
-    end
-    if (ch:GetAttribute("ActionState") or "") ~= "" then
         return
     end
     if now - S.lastVault < 0.8 then
@@ -3012,14 +3676,14 @@ local function weldEmoteProp(model, char)
     if not body or not primary then
         return nil
     end
-    for _, d in ipairs(model:GetDescendants()) do
+    local clone = model:Clone()
+    for _, d in ipairs(clone:GetDescendants()) do
         if d:IsA("BasePart") then
             d.Anchored = false
             d.CanCollide = false
             d.Massless = true
         end
     end
-    local clone = model:Clone()
     clone.Parent = char
     local p1 = clone.PrimaryPart or clone:FindFirstChild(primary.Name, true)
     if not p1 then
@@ -3039,6 +3703,16 @@ local function weldEmoteProp(model, char)
     return clone
 end
 
+local function normalizeAssetId(v)
+    if type(v) ~= "string" then
+        return nil
+    end
+    if string.match(v, "^%d+$") then
+        return "rbxassetid://" .. v
+    end
+    return v
+end
+
 local function playEmoteLocal(name)
     if S.dead then
         return false, "unloaded"
@@ -3048,8 +3722,8 @@ local function playEmoteLocal(name)
     if not folder then
         return false, "emote not found"
     end
-    local animId = folder:GetAttribute("animationid")
-    if type(animId) ~= "string" or animId == "" then
+    local animId = normalizeAssetId(folder:GetAttribute("animationid"))
+    if not animId or animId == "" then
         return false, "emote has no animation"
     end
     local ch = LP.Character
@@ -3059,7 +3733,7 @@ local function playEmoteLocal(name)
         return false, "no character"
     end
 
-    stopEmoteLocal(true)
+    stopEmoteLocal(false)
     local anim = Instance.new("Animation")
     anim.AnimationId = animId
     local ok, track = pcall(function()
@@ -3076,12 +3750,12 @@ local function playEmoteLocal(name)
     S.emoteAnim = anim
     S.emoteChar = ch
     S.emoteName = folder.Name
-    local song = folder:GetAttribute("Song")
-    if type(song) == "string" and song ~= "" and song ~= "0" and song ~= "rbxassetid://0" then
+    local song = normalizeAssetId(folder:GetAttribute("Song"))
+    if song and song ~= "" and song ~= "rbxassetid://0" then
         local snd = Instance.new("Sound")
         snd.Name = "NSMW_EmoteSound"
         snd.SoundId = song
-        snd.Volume = 0.5
+        snd.Volume = math.clamp((tonumber(LP:GetAttribute("emotevolume")) or 50) / 100, 0.05, 1)
         snd.Looped = track.Looped
         local songStart = folder:GetAttribute("SongStart")
         if type(songStart) == "number" and songStart > 0 then
@@ -3181,6 +3855,35 @@ local function setupSkillEvents()
                     end
                 end
                 S.skill = { kind = "heal", a1 = a1, a2 = a2, started = os.clock(), fired = false }
+            end))
+        end
+        local ksFolder = remoteAt("KillerPerks", "kingscourge")
+        local ksStart = ksFolder and ksFolder:FindFirstChild("KingScourgeStart")
+        if ksStart then
+            conn(ksStart.OnClientEvent:Connect(function(a1, a2, _a3, a4, a5, a6)
+                if not alive() or not S.cfg.autoSkill then
+                    return
+                end
+                local ch = LP.Character
+                if not ch or a5 ~= ch then
+                    return
+                end
+                if a6 ~= nil then
+                    local ci = ch:FindFirstChild("CheckInterractable")
+                    if not ci or ci:GetAttribute("RepairRequestId") ~= a6 then
+                        return
+                    end
+                end
+                S.scourge = { a1 = a1, a2 = a2, a4 = a4 }
+                S.skillLastGoal = nil
+            end))
+        end
+        local ksEnd = ksFolder and ksFolder:FindFirstChild("KingScourgeEnd")
+        if ksEnd then
+            conn(ksEnd.OnClientEvent:Connect(function(_a1, a2, a3)
+                if S.scourge and a3 == LP.Character and S.scourge.a4 == a2 then
+                    S.scourge = nil
+                end
             end))
         end
     end)
@@ -3320,20 +4023,28 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
     -- ESP & Radar
     do
         local gEntities = espTab:create_group("Entity ESP", "left")
+        dropdown(
+            gEntities,
+            "espStyle",
+            "ESP Style",
+            { "3D Aura", "2D Box", "Both", "Label Only" },
+            function()
+                clearHighlights()
+            end,
+            "3D Aura uses Highlight chams (top 30 priority slots) + 3D vault frames without 2D boxes"
+        )
         toggle(gEntities, "espKiller", "Killer ESP", function(v)
             if not v then
-                for key in pairs(S.espEntries) do
-                    if string.sub(key, 1, 7) == "killer:" then
+                for key, e in pairs(S.espEntries) do
+                    if e.tag == "killer" then
                         removeEspEntry(key)
                     end
                 end
                 for key, h in pairs(S.highlights) do
-                    if string.sub(key, 1, 3) == "hl:" then
-                        pcall(function()
-                            h:Destroy()
-                        end)
-                        S.highlights[key] = nil
-                    end
+                    pcall(function()
+                        h:Destroy()
+                    end)
+                    S.highlights[key] = nil
                 end
             end
         end, "Name, killer type, HP, distance and aura")
@@ -3343,15 +4054,72 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
         toggle(gEntities, "espGenerator", "Generator ESP", nil, "Repair progress and repairing count")
         toggle(gEntities, "espPallet", "Pallet ESP", nil, "Show pallet locations and broken state")
         toggle(gEntities, "espVault", "Window / Vault ESP", nil, "VaultPoint and window tags")
-        toggle(gEntities, "espExit", "Exit Lever / Gate ESP", nil, "Exit lever and gate tags")
-        toggle(gEntities, "espHook", "Hook ESP", nil, "HookPoint locations")
-        toggle(gEntities, "espItems", "Item / Chest ESP", nil, "Item tags and nearby chest models")
+        toggle(gEntities, "espExit", "Exit Lever / Gate ESP", nil, "Exit and ExitPoint lever tags")
+        toggle(gEntities, "espHook", "Hook ESP", nil, "HookPoint and Scourge Hook status")
+        toggle(gEntities, "espTraps", "BearTrap ESP", nil, "Active Butcher BearTrap models")
+        toggle(gEntities, "espItems", "Item / Pumpkin ESP", nil, "World Item and pumpkin tags")
         toggle(gEntities, "espTracer", "Tracer Lines", nil, "Line from screen bottom to each entity")
         slider(gEntities, "espMaxDist", "Max ESP Distance", 40, 1500, 10, true, " st", nil)
 
         local gRadar = espTab:create_group("Radar", "right")
-        toggle(gRadar, "radarOn", "Radar", nil, "Top-down radar using camera heading")
-        slider(gRadar, "radarRange", "Radar Range", 40, 400, 10, true, " st", nil)
+        S.radarHud = buildRadarHud(ui)
+        toggle(gRadar, "radarOn", "Show Radar", function()
+            stepRadar()
+        end, "Circular tactical radar using camera heading")
+        slider(gRadar, "radarRange", "Range", 40, 400, 10, true, " st", nil)
+        slider(gRadar, "radarZoom", "Scale", 65, 150, 5, true, "%", function()
+            applyRadarLayout()
+        end)
+        slider(gRadar, "radarOpacity", "Opacity", 20, 100, 5, true, "%", function()
+            applyRadarLayout()
+        end)
+        toggle(gRadar, "radarLock", "Lock Position", function()
+            applyRadarLayout()
+        end, "Drag the radar header to reposition")
+        button(gRadar, "Radar Position", "Reset", function()
+            if S.radarHud then
+                S.radarHud:reset()
+                S.radarLayoutKey = nil
+                applyRadarLayout()
+            end
+            return true, "radar position reset"
+        end)
+
+        local gGenHud = espTab:create_group("Generator HUD", "right")
+        S.genHud = buildGenHud(ui)
+        local hudAccents = ui:accent_names()
+        table.insert(hudAccents, 1, "Theme")
+        if table.find(hudAccents, S.cfg.hudAccent) == nil then
+            S.cfg.hudAccent = "Theme"
+        end
+        toggle(gGenHud, "genTracker", "Show Generator HUD", function()
+            stepTracker()
+        end, "Draggable tactical HUD reading RepairProgress, PlayersRepairingCount and Regressing")
+        dropdown(gGenHud, "hudMode", "Layout", { "Minimal", "Compact", "Detailed" }, function()
+            applyHudLayout()
+        end, "Header only, compact bars, or full tactical readout")
+        toggle(gGenHud, "hudShowDist", "Show Distances", nil, "Display distance next to each generator")
+        slider(gGenHud, "hudZoom", "Scale", 65, 150, 5, true, "%", function()
+            applyHudLayout()
+        end)
+        slider(gGenHud, "hudOpacity", "Opacity", 20, 100, 5, true, "%", function()
+            applyHudLayout()
+        end)
+        dropdown(gGenHud, "hudAccent", "Accent", hudAccents, function()
+            applyHudLayout()
+        end)
+        toggle(gGenHud, "hudLock", "Lock Position", function()
+            applyHudLayout()
+        end, "Drag the HUD header to reposition")
+        button(gGenHud, "HUD Position", "Reset", function()
+            if S.genHud then
+                S.genHud:reset()
+                S.hudLayoutKey = nil
+                applyHudLayout()
+            end
+            return true, "HUD position reset"
+        end)
+
         local gLive = espTab:create_group("Live Session", "right")
         S.lblLive = gLive:create_label(nil, { title = "Detected", text = "scanning..." })
         gLive:create_label(nil, {
@@ -3370,7 +4138,7 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
         end, "Generator + healing checks; uses native input first")
         gSkill:create_label(nil, {
             title = "How it works",
-            text = "Captures SkillCheckEvent, watches Line.Rotation against Goal.Rotation and taps your kb_skillcheck key inside the 103–115° success window. Falls back to SkillCheckResultEvent only when native input is unavailable.",
+            text = "Watches SkillCheckPromptGui (Gen, Heal, and King Scourge multi-checks) and taps your kb_skillcheck key inside the 102–116° success window. Falls back to remote only when native input is unavailable.",
         })
 
         local gParry = survivorTab:create_group("Parry / Block", "left")
@@ -3398,12 +4166,11 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
             if not v then
                 stopHeal()
             end
-        end, "Starts self-heal when HP is at or below threshold")
-        slider(gHeal, "healThreshold", "Heal Below HP", 10, 100, 5, true, " HP", nil)
+        end, "Starts self-recover when downed at or below HP threshold")
+        slider(gHeal, "healThreshold", "Heal Below HP", 10, 50, 5, true, " HP", nil)
         toggle(gHeal, "autoUnhook", "Auto Unhook Teammate", nil, "Finds a hooked survivor and nearby HookPoint")
         slider(gHeal, "unhookRange", "Unhook Range", 4, 30, 1, true, " st", nil)
-        toggle(gHeal, "selfUnhook", "Auto Self Unhook", nil, "Holds your action key while hooked")
-        toggle(gHeal, "autoWiggle", "Auto Wiggle", nil, "Alternates A/D while carried")
+        toggle(gHeal, "selfUnhook", "Auto Self Unhook", nil, "Pulse-holds your action key during Hook Phase 1")
         toggle(gHeal, "autoExit", "Auto Open Exit Lever", function(v)
             if not v then
                 stopExit()
@@ -3425,10 +4192,9 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
     do
         local gEsp = killerTab:create_group("Killer Helper ESP", "left")
         toggle(gEsp, "killerSurvEsp", "Survivor ESP (Killer)", nil, "Survivors with HP and hooked/downed state")
-        toggle(gEsp, "genTracker", "Generator Progress Tracker", nil, "Compact HUD with progress bars")
         gEsp:create_label(nil, {
             title = "Tip",
-            text = "Survivor ESP also works from the ESP tab. Tracker reads RepairProgress, PlayersRepairingCount and Regressing.",
+            text = "Generator HUD and ESP toggles live under ESP & Radar > Generator HUD.",
         })
 
         local gAssist = killerTab:create_group("Attack Assist", "left")
@@ -3506,9 +4272,9 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
         toggle(gLight, "noDarkness", "No Darkness", function()
             applyGuiHide()
         end, "Disables PlayerGui.Darkness")
-        toggle(gLight, "noVignette", "No Vignette", function()
+        toggle(gLight, "noVignette", "No Vignette / Blood", function()
             applyGuiHide()
-        end, "Disables effects.vignette and Survivor vignette frames")
+        end, "Disables effects.vignette, Killerblood, and Survivor vignette/blood frames")
 
         local gComfort = visualsTab:create_group("Camera & Comfort", "right")
         toggle(gComfort, "fovOn", "Custom FOV", function()
@@ -3530,9 +4296,9 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
         toggle(gComfort, "noHeartbeat", "Disable Heartbeat Visuals", function()
             applyComfortOptions()
         end, "Remotes.Options.changeoption heartbeat=false")
-        toggle(gComfort, "noEpilepsy", "Disable Epilepsy Visuals", function()
+        toggle(gComfort, "noEpilepsy", "Enable Epilepsy Protection", function()
             applyComfortOptions()
-        end, "Remotes.Options.changeoption epilepsymode=false")
+        end, "Remotes.Options.changeoption epilepsymode=true")
     end
 
     -- Utility
@@ -3543,19 +4309,12 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
                 applySpeed()
             end
         end, "Overrides Humanoid.WalkSpeed")
-        slider(gMove, "speedVal", "WalkSpeed", 8, 80, 1, true, "", function(v)
-            if S.cfg.speedOn then
-                local hum = myHumanoid()
-                if hum then
-                    pcall(function()
-                        hum.WalkSpeed = v
-                    end)
-                end
-            end
+        slider(gMove, "speedVal", "WalkSpeed", 8, 80, 1, true, "", function()
+            applySpeed()
         end)
         toggle(gMove, "noCollide", "No Collision", function()
             stepNoCollide()
-        end, "Local collision group for your character")
+        end, "Passes through players & killer without falling through map floors")
         toggle(gMove, "autoVault", "Auto Vault Helper", nil, "Fires Window.Vaultbindable when near a vault point")
         slider(gMove, "vaultRange", "Vault Range", 3, 20, 1, true, " st", nil)
 
@@ -3596,6 +4355,8 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
             local ok, msg = loadConfig()
             if ok then
                 syncUiFromCfg()
+                applyHudLayout()
+                applyRadarLayout()
                 applyLighting()
                 applyFog()
                 applyGuiHide()
@@ -3621,6 +4382,8 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
                 pcall(delfile, cfgFile)
             end
             syncUiFromCfg()
+            applyHudLayout()
+            applyRadarLayout()
             applyLighting()
             applyFog()
             applyGuiHide()
@@ -3651,9 +4414,9 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
             "Emote",
             options,
             nil,
-            "Semua emote dari ReplicatedStorage.Emotes (termasuk yang belum dimiliki)"
+            "All emotes from ReplicatedStorage.Emotes (including unowned)"
         )
-        toggle(gEmote, "emoteLoop", "Loop Emote", nil, "Ulangi animasi sampai dihentikan atau aksi lain dimulai")
+        toggle(gEmote, "emoteLoop", "Loop Emote", nil, "Repeat animation until stopped or another action starts")
         button(gEmote, "Play Emote", "Play", function()
             return playEmoteLocal(S.cfg.emotePick)
         end)
@@ -3664,11 +4427,11 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
         local gNote = emoteTab:create_group("Info", "right")
         gNote:create_label(nil, {
             title = "How it works",
-            text = "Animasi diputar langsung di Animator karaktermu memakai attribute animationid, jadi animasi ikut terlihat pemain lain. Suara emote (attribute Song) dan props emote ikut diputar/ditempel secara lokal. Pemilik server tetap memvalidasi EmoteHandler, jadi tombol Play tidak mengirim emote ke server.",
+            text = "Plays animations directly on your character's Animator using animationid (visible to nearby players). Song audio and props attach locally; EmoteHandler is server-validated so Play does not fire the server remote.",
         })
         gNote:create_label(nil, {
             title = "Note",
-            text = "Jika karakter bergerak, hooked, carried, knocked, atau masuk aksi lain, emote lokal otomatis berhenti.",
+            text = "Local emotes automatically stop when hooked, carried, knocked, ragdolled, or starting an action.",
         })
     end
 
@@ -3687,6 +4450,8 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
         applyZoom()
         applySpeed()
         stepNoCollide()
+        applyHudLayout()
+        applyRadarLayout()
     end)
     pcall(syncUiFromCfg)
 end
@@ -3699,8 +4464,6 @@ local function step()
     end
     local now = os.clock()
     pcall(scanCache, now)
-    pcall(stepEsp)
-    pcall(stepRadar)
     pcall(stepTracker)
     pcall(stepSkill, now)
     pcall(stepHolds)
@@ -3734,6 +4497,9 @@ S.unload = function()
         return
     end
     S.dead = true
+    pcall(function()
+        RunService:UnbindFromRenderStep(S.renderBind)
+    end)
     pcall(stopSpearAim)
     pcall(releaseHold)
     pcall(stopHeal)
@@ -3752,6 +4518,8 @@ S.unload = function()
     S.cfg.noEpilepsy = false
     S.cfg.speedOn = false
     S.cfg.noCollide = false
+    S.cfg.genTracker = false
+    S.cfg.radarOn = false
     pcall(applyLighting)
     pcall(applyFog)
     pcall(applyGuiHide)
@@ -3792,6 +4560,13 @@ conn(LP.Idled:Connect(function()
 end))
 
 setupSkillEvents()
+RunService:BindToRenderStep(S.renderBind, Enum.RenderPriority.Camera.Value + 2, function()
+    if not alive() then
+        return
+    end
+    pcall(stepEsp)
+    pcall(stepRadar)
+end)
 conn(RunService.Heartbeat:Connect(function()
     step()
 end))
