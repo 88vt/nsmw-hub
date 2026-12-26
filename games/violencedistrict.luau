@@ -87,6 +87,16 @@ local defaults = {
     spearWallCheck = false,
     spearFovShow = true,
     spearSnapline = true,
+    -- Hidden mark aim
+    hiddenAim = false,
+    hiddenMode = "Windup",
+    hiddenFov = 65,
+    hiddenRange = 45,
+    hiddenLead = 1.0,
+    hiddenSmooth = 18,
+    hiddenWallCheck = true,
+    hiddenFovShow = true,
+    hiddenSnapline = true,
     -- Visuals
     fullbright = false,
     noFog = false,
@@ -208,10 +218,32 @@ local S = {
     spearDot = nil,
     spearTarget = nil,
     spearVel = setmetatable({}, { __mode = "k" }),
+    aimVelUpdatedAt = 0,
     spearLastStep = 0,
-    spearHookInstalled = false,
     spearStateRemote = nil,
     spearThrowRemote = nil,
+    lblHidden = nil,
+    hiddenStatus = "idle",
+    hiddenPhase = "idle",
+    hiddenPhaseUntil = 0,
+    hiddenLast = nil,
+    hiddenCircle = nil,
+    hiddenLine = nil,
+    hiddenDot = nil,
+    hiddenTarget = nil,
+    hiddenAim = nil,
+    hiddenLastStep = 0,
+    hiddenLastRender = 0,
+    hiddenBindConn = nil,
+    hiddenHitConn = nil,
+    hiddenRemotesBound = nil,
+    hiddenPrepRemote = nil,
+    hiddenStartAcRemote = nil,
+    hiddenM2Remote = nil,
+    hiddenHitRemote = nil,
+    namecallHookInstalled = false,
+    namecallOldHook = nil,
+    namecallHookRetry = 0,
 }
 G.NSMW_VD = S
 local myGen = S.gen
@@ -348,6 +380,21 @@ local function loadConfig()
     end
     if S.cfg.spearPart ~= "Head" and S.cfg.spearPart ~= "Body" then
         S.cfg.spearPart = "Head"
+    end
+    if loaded.hiddenFov then
+        S.cfg.hiddenFov = math.clamp(S.cfg.hiddenFov, 5, 180)
+    end
+    if loaded.hiddenRange then
+        S.cfg.hiddenRange = math.clamp(S.cfg.hiddenRange, 15, 80)
+    end
+    if loaded.hiddenLead then
+        S.cfg.hiddenLead = math.clamp(S.cfg.hiddenLead, 0, 2)
+    end
+    if loaded.hiddenSmooth then
+        S.cfg.hiddenSmooth = math.clamp(S.cfg.hiddenSmooth, 2, 30)
+    end
+    if S.cfg.hiddenMode ~= "Windup" and S.cfg.hiddenMode ~= "Snap" then
+        S.cfg.hiddenMode = "Windup"
     end
     if loaded.vaultRange then
         S.cfg.vaultRange = math.clamp(S.cfg.vaultRange, 3, 20)
@@ -700,6 +747,17 @@ local function isLocalKiller()
         return LP.Team and LP.Team.Name
     end)
     return okT and team == "Killer"
+end
+
+local function isLocalHidden()
+    local ch = LP.Character
+    if not ch or not isLocalKiller() then
+        return false
+    end
+    local ok, isH = pcall(function()
+        return ch:GetAttribute("MorphedKiller") == "Hidden" or ch:GetAttribute("Hidden") == true
+    end)
+    return ok and isH == true
 end
 
 local function pct(v)
@@ -1742,7 +1800,6 @@ local function stepEsp()
     local cfg = S.cfg
     local survivorEsp = cfg.espSurvivor or (isLocalKiller() and cfg.killerSurvEsp)
     local any = cfg.espKiller
-        or cfg.espSurvivor
         or survivorEsp
         or cfg.espGenerator
         or cfg.espPallet
@@ -1757,6 +1814,7 @@ local function stepEsp()
         clearEspDrawings()
         return
     end
+    local originPos = myPos()
     S.espUsed = {}
     S.hlUsed = {}
     S.boxUsed = {}
@@ -1771,7 +1829,7 @@ local function stepEsp()
                 local hum = k.hum
                 local hp = hum and math.floor(hum.Health + 0.5) or 0
                 local pos = k.root.Position
-                local d = math.floor((pos - myPos()).Magnitude + 0.5)
+                local d = math.floor((pos - originPos).Magnitude + 0.5)
                 local chase = model:GetAttribute("IsChasing") == true and " · CHASING" or ""
                 local stealth = (CollectionService:HasTag(model, "KillerInvis") or CollectionService:HasTag(model, "TrueInvis") or CollectionService:HasTag(model, "hidden"))
                     and " · INVIS"
@@ -1797,7 +1855,7 @@ local function stepEsp()
                 local hp = hum and math.floor(hum.Health + 0.5) or 0
                 local maxHp = hum and math.floor(hum.MaxHealth + 0.5) or 100
                 local pos = s.root.Position
-                local d = math.floor((pos - myPos()).Magnitude + 0.5)
+                local d = math.floor((pos - originPos).Magnitude + 0.5)
                 local status = survivorStatus(model, hum)
                 local label =
                     string.format("%s · %d/%d HP%s · %dm", model.Name, hp, maxHp, status and (" · " .. status) or "", d)
@@ -1807,7 +1865,7 @@ local function stepEsp()
         for _, c in ipairs(cache.clones or {}) do
             if c.root and c.root.Parent then
                 local pos = c.root.Position
-                local d = math.floor((pos - myPos()).Magnitude + 0.5)
+                local d = math.floor((pos - originPos).Magnitude + 0.5)
                 drawEntry(
                     c.model,
                     pos,
@@ -1834,7 +1892,7 @@ local function stepEsp()
                 local repairing = tonumber(model:GetAttribute("PlayersRepairingCount")) or 0
                 local regress = model:GetAttribute("Regressing") == true and " · REGRESS" or ""
                 local extra = repairing > 0 and string.format(" · x%d", repairing) or ""
-                local d = math.floor((g.root.Position - myPos()).Magnitude + 0.5)
+                local d = math.floor((g.root.Position - originPos).Magnitude + 0.5)
                 local text = done
                     and string.format("GEN %d · DONE · %dm", i, d)
                     or string.format("GEN %d · %d%%%s%s · %dm", i, math.floor(progress + 0.5), extra, regress, d)
@@ -1857,7 +1915,7 @@ local function stepEsp()
             local model = g.model
             if g.root and g.root.Parent then
                 local tagText = g.broken and "PALLET · BROKEN" or (g.dropped and "PALLET · DROPPED" or "PALLET")
-                local d = math.floor((g.root.Position - myPos()).Magnitude + 0.5)
+                local d = math.floor((g.root.Position - originPos).Magnitude + 0.5)
                 drawEntry(
                     model,
                     g.root.Position,
@@ -1875,7 +1933,7 @@ local function stepEsp()
     if cfg.espVault then
         for _, v in ipairs(cache.vaults or {}) do
             if v.part and v.part.Parent then
-                local d = math.floor((v.part.Position - myPos()).Magnitude + 0.5)
+                local d = math.floor((v.part.Position - originPos).Magnitude + 0.5)
                 drawEntry(
                     v.part,
                     v.part.Position,
@@ -1894,7 +1952,7 @@ local function stepEsp()
     if cfg.espExit then
         for _, e in ipairs(cache.exits or {}) do
             if e.part and e.part.Parent then
-                local d = math.floor((e.part.Position - myPos()).Magnitude + 0.5)
+                local d = math.floor((e.part.Position - originPos).Magnitude + 0.5)
                 local ready = CollectionService:HasTag(e.part, "ExitPoint")
                 drawEntry(
                     e.part,
@@ -1913,7 +1971,7 @@ local function stepEsp()
     if cfg.espHook then
         for _, h in ipairs(cache.hooks or {}) do
             if h.part and h.part.Parent then
-                local d = math.floor((h.part.Position - myPos()).Magnitude + 0.5)
+                local d = math.floor((h.part.Position - originPos).Magnitude + 0.5)
                 drawEntry(
                     h.part,
                     h.part.Position,
@@ -1931,7 +1989,7 @@ local function stepEsp()
     if cfg.espTraps then
         for _, t in ipairs(cache.traps or {}) do
             if t.root and t.root.Parent then
-                local d = math.floor((t.root.Position - myPos()).Magnitude + 0.5)
+                local d = math.floor((t.root.Position - originPos).Magnitude + 0.5)
                 drawEntry(
                     t.model,
                     t.root.Position,
@@ -1949,7 +2007,7 @@ local function stepEsp()
     if cfg.espItems then
         for _, it in ipairs(cache.items or {}) do
             if it.root and it.root.Parent then
-                local d = math.floor((it.root.Position - myPos()).Magnitude + 0.5)
+                local d = math.floor((it.root.Position - originPos).Magnitude + 0.5)
                 drawEntry(
                     it.inst,
                     it.root.Position,
@@ -1967,7 +2025,7 @@ local function stepEsp()
     if cfg.espGifts then
         for _, g in ipairs(cache.gifts or {}) do
             if g.root and g.root.Parent then
-                local d = math.floor((g.root.Position - myPos()).Magnitude + 0.5)
+                local d = math.floor((g.root.Position - originPos).Magnitude + 0.5)
                 drawEntry(
                     g.inst,
                     g.root.Position,
@@ -3259,22 +3317,35 @@ local function rootVelocity(root)
     return Vector3.new(0, 0, 0)
 end
 
+local wallRayParams = RaycastParams.new()
+wallRayParams.FilterType = Enum.RaycastFilterType.Exclude
+wallRayParams.IgnoreWater = true
+local wallRayFilter = {}
+
 local function spearWallBlocked(origin, targetPos, ch, targetModel)
-    local ok, hit = pcall(function()
-        local params = RaycastParams.new()
-        params.FilterType = Enum.RaycastFilterType.Exclude
-        local filter = {}
-        if ch then
-            filter[#filter + 1] = ch
-        end
-        if targetModel then
-            filter[#filter + 1] = targetModel
-        end
-        params.FilterDescendantsInstances = filter
-        params.IgnoreWater = true
-        return workspace:Raycast(origin, targetPos - origin, params)
-    end)
+    table.clear(wallRayFilter)
+    if ch then
+        wallRayFilter[1] = ch
+    end
+    if targetModel then
+        wallRayFilter[#wallRayFilter + 1] = targetModel
+    end
+    wallRayParams.FilterDescendantsInstances = wallRayFilter
+    local ok, hit = pcall(workspace.Raycast, workspace, origin, targetPos - origin, wallRayParams)
     return ok and hit ~= nil
+end
+
+local function isValidAimSurvivor(s, ch)
+    local model, root, hum = s.model, s.root, s.hum
+    return root
+        and root.Parent
+        and model
+        and model.Parent
+        and model ~= ch
+        and (not hum or hum.Health > 0)
+        and model:GetAttribute("IsHooked") ~= true
+        and model:GetAttribute("IsCarried") ~= true
+        and model:GetAttribute("Knocked") ~= true
 end
 
 local function isAirborne(hum)
@@ -3305,18 +3376,8 @@ local function computeSpearAim(origin, lookDir, chargeDur, now)
     local wallCheck = S.cfg.spearWallCheck == true and not piercing
     local best, bestScore, bestDir, bestTime, bestAimPos = nil, math.huge, nil, nil, nil
     for _, s in ipairs(S.cache.survivors or {}) do
-        local model, root, hum = s.model, s.root, s.hum
-        if
-            root
-            and root.Parent
-            and model
-            and model.Parent
-            and model ~= ch
-            and (not hum or hum.Health > 0)
-            and model:GetAttribute("IsHooked") ~= true
-            and model:GetAttribute("IsCarried") ~= true
-            and model:GetAttribute("Knocked") ~= true
-        then
+        if isValidAimSurvivor(s, ch) then
+            local model, root, hum = s.model, s.root, s.hum
             local head = model:FindFirstChild("Head")
             local headPos = (head and head:IsA("BasePart")) and head.Position or (root.Position + Vector3.new(0, 1.5, 0))
             local bodyPos = root.Position + Vector3.new(0, 0.35, 0)
@@ -3367,28 +3428,174 @@ local function computeSpearAim(origin, lookDir, chargeDur, now)
     }
 end
 
-local function removeSpearHook()
-    if S.spearHookInstalled and type(hookmetamethod) == "function" and type(S.spearOldHook) == "function" then
-        pcall(function()
-            hookmetamethod(game, "__namecall", S.spearOldHook)
-        end)
+local function getHiddenRemotes()
+    local p, ac, m2, hit = S.hiddenPrepRemote, S.hiddenStartAcRemote, S.hiddenM2Remote, S.hiddenHitRemote
+    if p and p.Parent and ac and ac.Parent and m2 and m2.Parent and hit and hit.Parent then
+        return p, ac, m2, hit
     end
-    S.spearHookInstalled = false
-    S.spearOldHook = nil
+    local hidden = remoteAt("Killers", "Hidden")
+    if not hidden then
+        return nil, nil, nil, nil
+    end
+    p = hidden:FindFirstChild("preparem2")
+    ac = hidden:FindFirstChild("M2StartAC")
+    m2 = hidden:FindFirstChild("M2")
+    hit = hidden:FindFirstChild("m2HitVM")
+    if p then
+        S.hiddenPrepRemote = p
+    end
+    if ac then
+        S.hiddenStartAcRemote = ac
+    end
+    if m2 then
+        S.hiddenM2Remote = m2
+    end
+    if hit then
+        S.hiddenHitRemote = hit
+    end
+    return S.hiddenPrepRemote, S.hiddenStartAcRemote, S.hiddenM2Remote, S.hiddenHitRemote
 end
 
-local function installSpearHook()
-    if S.spearHookInstalled then
+local hiddenCfg = {
+    dashDist = 41,
+    dashDuration = 0.4,
+}
+
+local function hiddenDashTime(dist)
+    local u = 1 - math.sqrt(math.max(0, 1 - math.clamp(dist / hiddenCfg.dashDist, 0, 1)))
+    return hiddenCfg.dashDuration * u
+end
+
+local function computeHiddenAim(origin, lookDir, preferredModel)
+    local ch = LP.Character
+    local root = myRoot()
+    if not ch or not root or not origin or not lookDir or not isLocalHidden() then
+        return nil
+    end
+    local range = math.clamp(tonumber(S.cfg.hiddenRange) or 45, 15, 80)
+    local fov = math.clamp(tonumber(S.cfg.hiddenFov) or 65, 5, 180)
+    local cosHalf = math.cos(math.rad(fov * 0.5))
+    local prefCos = math.cos(math.rad(math.min(180, math.max(fov, 120)) * 0.5))
+    local lead = math.clamp(tonumber(S.cfg.hiddenLead) or 1.0, 0, 2)
+    local ping = spearPingHalf()
+    local wallCheck = S.cfg.hiddenWallCheck ~= false
+    local myPosXZ = Vector3.new(root.Position.X, 0, root.Position.Z)
+    local rayOrigin = root.Position + Vector3.new(0, 0.5, 0)
+    local best, bestScore, bestAimPos, bestFlatDir, bestDist, bestTime = nil, math.huge, nil, nil, nil, nil
+    for _, s in ipairs(S.cache.survivors or {}) do
+        if isValidAimSurvivor(s, ch) then
+            local model, sRoot = s.model, s.root
+            local isPref = preferredModel ~= nil and model == preferredModel
+            local maxDist = isPref and (range * 1.15) or range
+            local targetPos = sRoot.Position + Vector3.new(0, 0.5, 0)
+            local flat0 = Vector3.new(targetPos.X - myPosXZ.X, 0, targetPos.Z - myPosXZ.Z)
+            local dist0 = flat0.Magnitude
+            if dist0 >= 1 and dist0 <= maxDist then
+                local toCam = targetPos - origin
+                local camDist = toCam.Magnitude
+                local dot = camDist > 0.01 and lookDir:Dot(toCam * (1 / camDist)) or 1
+                local minCos = isPref and prefCos or cosHalf
+                if dot >= minCos then
+                    local vel = S.spearVel[model] or rootVelocity(sRoot)
+                    local flatVel = Vector3.new(vel.X, 0, vel.Z)
+                    local predPos = targetPos
+                    local predFlat = flat0
+                    local dashT = hiddenDashTime(dist0)
+                    for _ = 1, 3 do
+                        local tLead = (dashT + ping) * lead
+                        predPos = targetPos + flatVel * tLead
+                        predFlat = Vector3.new(predPos.X - myPosXZ.X, 0, predPos.Z - myPosXZ.Z)
+                        dashT = hiddenDashTime(predFlat.Magnitude)
+                    end
+                    local predDist = predFlat.Magnitude
+                    if predDist <= maxDist * 1.15 then
+                        local flatDir = predDist > 0.25 and (predFlat * (1 / predDist)) or (flat0 * (1 / dist0))
+                        if not wallCheck or not spearWallBlocked(rayOrigin, predPos, ch, model) then
+                            local score = (1 - dot) * 1000 + dist0 * 0.01 - (isPref and 250 or 0)
+                            if score < bestScore then
+                                best, bestScore, bestAimPos, bestFlatDir, bestDist, bestTime =
+                                    s, score, predPos, flatDir, predDist, dashT
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if not best then
+        return nil
+    end
+    return {
+        target = best,
+        model = best.model,
+        root = best.root,
+        aimPos = bestAimPos,
+        flatDir = bestFlatDir,
+        dist = bestDist,
+        dashTime = bestTime,
+    }
+end
+
+local function snapHiddenMarkAim(forceSnap)
+    if not S.cfg.hiddenAim or not isLocalHidden() then
+        return nil
+    end
+    local cam = workspace.CurrentCamera
+    local root = myRoot()
+    if not cam or not root then
+        return nil
+    end
+    local origin = cam.CFrame.Position
+    local look = cam.CFrame.LookVector
+    local aim = computeHiddenAim(origin, look, S.hiddenTarget)
+    if not aim then
+        S.hiddenStatus = "no target"
+        return nil
+    end
+    S.hiddenTarget = aim.model
+    S.hiddenAim = aim
+    S.hiddenStatus = "dashed"
+    S.hiddenLast = {
+        at = os.clock(),
+        target = aim.model and aim.model.Name or "?",
+        dist = aim.dist,
+        dashTime = aim.dashTime,
+    }
+    if forceSnap or S.cfg.hiddenMode == "Snap" or S.cfg.hiddenMode == "Windup" then
+        pcall(function()
+            cam.CFrame = CFrame.lookAt(origin, aim.aimPos)
+        end)
+        local rPos = root.CFrame.Position
+        pcall(function()
+            root.CFrame = CFrame.lookAt(rPos, rPos + aim.flatDir)
+        end)
+    end
+    return aim
+end
+
+local function removeNamecallHook()
+    if S.namecallHookInstalled and type(hookmetamethod) == "function" and type(S.namecallOldHook) == "function" then
+        pcall(function()
+            hookmetamethod(game, "__namecall", S.namecallOldHook)
+        end)
+    end
+    S.namecallHookInstalled = false
+    S.namecallOldHook = nil
+end
+
+local function installNamecallHook()
+    if S.namecallHookInstalled then
         return true
     end
     if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
         S.spearStatus = "hook unavailable"
+        S.hiddenStatus = "hook unavailable"
         return false
     end
     local old
     local hasSetMethod = type(setnamecallmethod) == "function"
     local hookFn = function(self, ...)
-        if not alive() or S.dead or not S.cfg.spearAim or type(old) ~= "function" then
+        if not alive() or S.dead or (not S.cfg.spearAim and not S.cfg.hiddenAim) or type(old) ~= "function" then
             if type(old) == "function" then
                 return old(self, ...)
             end
@@ -3402,81 +3609,105 @@ local function installSpearHook()
         end
         local method = getnamecallmethod()
         if method == "FireServer" then
-            local st, th = getSpearRemotes()
-            if st and self == st then
-                local a1, a2, a3 = ...
-                if a1 == "charge" then
-                    S.spearChargeSeq = a2
-                    S.spearChargeAt = type(a3) == "number" and a3 or spearServerNow()
-                    S.spearStatus = "charging"
-                elseif a1 == "cancel" then
-                    if S.spearChargeSeq == nil or S.spearChargeSeq == a2 then
-                        S.spearChargeSeq, S.spearChargeAt = nil, nil
-                        S.spearStatus = "idle"
-                    end
-                end
-                if hasSetMethod then
-                    setnamecallmethod(method)
-                end
-                return old(self, ...)
-            elseif th and self == th then
-                local args = { ... }
-                local packet = args[1]
-                if type(packet) == "table" then
-                    local now = spearServerNow()
-                    local seq = packet.Sequence
-                    local relAt = type(packet.ReleasedAt) == "number" and packet.ReleasedAt or now
-                    local chargeDur = spearChargeDuration(relAt)
-                    if S.spearChargeSeq ~= nil and seq ~= nil and S.spearChargeSeq ~= seq then
-                        chargeDur = 1.0
-                    end
-                    local origin, look = packet.Origin, packet.Direction
-                    if typeof(origin) == "Vector3" and typeof(look) == "Vector3" then
-                        local okAim, aim = pcall(computeSpearAim, origin, look.Unit, chargeDur, now)
-                        if okAim and aim then
-                            local newPacket = {}
-                            for k, v in pairs(packet) do
-                                newPacket[k] = v
-                            end
-                            newPacket.Direction = aim.direction
-                            S.spearLast = {
-                                seq = seq,
-                                at = now,
-                                target = aim.model and aim.model.Name or "?",
-                                direction = aim.direction,
-                                chargeDur = chargeDur,
-                                speed = aim.speed,
-                                piercing = aim.piercing,
-                            }
-                            S.spearStatus = "aimed"
-                            if S.cfg.spearMode == "Camera" then
-                                local cam = workspace.CurrentCamera
-                                if cam then
-                                    local camPos = cam.CFrame.Position
-                                    pcall(function()
-                                        cam.CFrame = CFrame.lookAt(camPos, camPos + aim.direction)
-                                    end)
-                                end
-                            end
-                            args[1] = newPacket
+            if S.cfg.spearAim then
+                local st, th = getSpearRemotes()
+                if st and self == st then
+                    local a1, a2, a3 = ...
+                    if a1 == "charge" then
+                        S.spearChargeSeq = a2
+                        S.spearChargeAt = type(a3) == "number" and a3 or spearServerNow()
+                        S.spearStatus = "charging"
+                    elseif a1 == "cancel" then
+                        if S.spearChargeSeq == nil or S.spearChargeSeq == a2 then
                             S.spearChargeSeq, S.spearChargeAt = nil, nil
-                            if hasSetMethod then
-                                setnamecallmethod(method)
+                            S.spearStatus = "idle"
+                        end
+                    end
+                    if hasSetMethod then
+                        setnamecallmethod(method)
+                    end
+                    return old(self, ...)
+                elseif th and self == th then
+                    local args = { ... }
+                    local packet = args[1]
+                    if type(packet) == "table" then
+                        local now = spearServerNow()
+                        local seq = packet.Sequence
+                        local relAt = type(packet.ReleasedAt) == "number" and packet.ReleasedAt or now
+                        local chargeDur = spearChargeDuration(relAt)
+                        if S.spearChargeSeq ~= nil and seq ~= nil and S.spearChargeSeq ~= seq then
+                            chargeDur = 1.0
+                        end
+                        local origin, look = packet.Origin, packet.Direction
+                        if typeof(origin) == "Vector3" and typeof(look) == "Vector3" then
+                            local okAim, aim = pcall(computeSpearAim, origin, look.Unit, chargeDur, now)
+                            if okAim and aim then
+                                local newPacket = {}
+                                for k, v in pairs(packet) do
+                                    newPacket[k] = v
+                                end
+                                newPacket.Direction = aim.direction
+                                S.spearLast = {
+                                    seq = seq,
+                                    at = now,
+                                    target = aim.model and aim.model.Name or "?",
+                                    direction = aim.direction,
+                                    chargeDur = chargeDur,
+                                    speed = aim.speed,
+                                    piercing = aim.piercing,
+                                }
+                                S.spearStatus = "aimed"
+                                if S.cfg.spearMode == "Camera" then
+                                    local cam = workspace.CurrentCamera
+                                    if cam then
+                                        local camPos = cam.CFrame.Position
+                                        pcall(function()
+                                            cam.CFrame = CFrame.lookAt(camPos, camPos + aim.direction)
+                                        end)
+                                    end
+                                end
+                                args[1] = newPacket
+                                S.spearChargeSeq, S.spearChargeAt = nil, nil
+                                if hasSetMethod then
+                                    setnamecallmethod(method)
+                                end
+                                if args[2] == nil then
+                                    return old(self, newPacket)
+                                end
+                                return old(self, unpack(args))
+                            else
+                                S.spearStatus = okAim and "no target" or "aim error"
                             end
-                            if args[2] == nil then
-                                return old(self, newPacket)
-                            end
-                            return old(self, unpack(args))
+                        end
+                    end
+                    S.spearChargeSeq, S.spearChargeAt = nil, nil
+                    if hasSetMethod then
+                        setnamecallmethod(method)
+                    end
+                    return old(self, ...)
+                end
+            end
+            if S.cfg.hiddenAim then
+                local _, ac, m2 = getHiddenRemotes()
+                if ac and self == ac then
+                    if isLocalHidden() then
+                        S.hiddenPhase = "windup"
+                        S.hiddenPhaseUntil = os.clock() + 0.35
+                        S.hiddenStatus = "launching"
+                    end
+                elseif m2 and self == m2 then
+                    if isLocalHidden() then
+                        pcall(snapHiddenMarkAim, true)
+                        if S.cfg.hiddenMode == "Windup" then
+                            S.hiddenPhase = "dashing"
+                            S.hiddenPhaseUntil = os.clock() + 0.42
                         else
-                            S.spearStatus = okAim and "no target" or "aim error"
+                            S.hiddenPhase = "idle"
+                            S.hiddenPhaseUntil = 0
+                            S.hiddenTarget = nil
                         end
                     end
                 end
-                S.spearChargeSeq, S.spearChargeAt = nil, nil
-                if hasSetMethod then
-                    setnamecallmethod(method)
-                end
-                return old(self, ...)
             end
             if hasSetMethod then
                 setnamecallmethod(method)
@@ -3492,90 +3723,57 @@ local function installSpearHook()
     end)
     if ok and type(prev) == "function" then
         old = prev
-        S.spearOldHook = prev
-        S.spearHookInstalled = true
+        S.namecallOldHook = prev
+        S.namecallHookInstalled = true
         return true
     end
     S.spearStatus = "hook failed"
+    S.hiddenStatus = "hook failed"
     return false
 end
 
-local function ensureSpearHook()
-    if S.spearHookInstalled then
+local function refreshNamecallHook()
+    if S.dead or (not S.cfg.spearAim and not S.cfg.hiddenAim) then
+        if S.namecallHookInstalled then
+            removeNamecallHook()
+        end
+        return false
+    end
+    if S.namecallHookInstalled then
         return true
     end
-    if not S.cfg.spearAim then
-        return false
-    end
     local now = os.clock()
-    if S.spearHookRetry and now - S.spearHookRetry < 1.5 then
+    if S.namecallHookRetry and now - S.namecallHookRetry < 1.5 then
         return false
     end
-    S.spearHookRetry = now
-    return installSpearHook()
+    S.namecallHookRetry = now
+    return installNamecallHook()
 end
 
-local function ensureSpearCircle()
-    if S.spearCircle then
-        return S.spearCircle
+local function ensureAimDrawing(key, kind, props)
+    if S[key] then
+        return S[key]
     end
-    local c = newDrawing("Circle")
-    if not c then
+    local obj = newDrawing(kind)
+    if not obj then
         return nil
     end
     pcall(function()
-        c.Thickness = 1.5
-        c.Filled = false
-        c.NumSides = 64
-        c.Color = Color3.fromRGB(235, 235, 240)
-        c.Transparency = 0.35
-        c.Visible = false
+        for prop, val in pairs(props) do
+            obj[prop] = val
+        end
+        obj.Visible = false
     end)
-    S.spearCircle = c
-    return c
+    S[key] = obj
+    return obj
 end
 
-local function ensureSpearLine()
-    if S.spearLine then
-        return S.spearLine
-    end
-    local l = newDrawing("Line")
-    if not l then
-        return nil
-    end
-    pcall(function()
-        l.Thickness = 1.4
-        l.Color = Color3.fromRGB(255, 78, 106)
-        l.Transparency = 0.75
-        l.Visible = false
-    end)
-    S.spearLine = l
-    return l
-end
+local aimCircleProps = { Thickness = 1.5, Filled = false, NumSides = 64, Color = Color3.fromRGB(235, 235, 240), Transparency = 0.35 }
+local aimLineProps = { Thickness = 1.4, Color = Color3.fromRGB(255, 78, 106), Transparency = 0.75 }
+local aimDotProps = { Thickness = 1, Filled = true, Radius = 4, NumSides = 24, Color = Color3.fromRGB(255, 78, 106), Transparency = 0.9 }
 
-local function ensureSpearDot()
-    if S.spearDot then
-        return S.spearDot
-    end
-    local d = newDrawing("Circle")
-    if not d then
-        return nil
-    end
-    pcall(function()
-        d.Thickness = 1
-        d.Filled = true
-        d.Radius = 4
-        d.NumSides = 24
-        d.Color = Color3.fromRGB(255, 78, 106)
-        d.Transparency = 0.9
-        d.Visible = false
-    end)
-    S.spearDot = d
-    return d
-end
-
-local function removeSpearCircle()
-    for _, key in ipairs({ "spearCircle", "spearLine", "spearDot" }) do
+local function clearAimDrawings(circleKey, lineKey, dotKey)
+    for _, key in ipairs({ circleKey, lineKey, dotKey }) do
         local obj = S[key]
         if obj then
             pcall(function() obj.Visible = false end)
@@ -3585,32 +3783,95 @@ local function removeSpearCircle()
     end
 end
 
-local function hideSpearSnap()
-    if S.spearLine then
-        pcall(function() S.spearLine.Visible = false end)
+local function hideAimSnap(lineKey, dotKey)
+    if S[lineKey] then
+        pcall(function() S[lineKey].Visible = false end)
     end
-    if S.spearDot then
-        pcall(function() S.spearDot.Visible = false end)
+    if S[dotKey] then
+        pcall(function() S[dotKey].Visible = false end)
+    end
+end
+
+local function renderAimOverlay(cam, fovDeg, showCircle, showSnap, aim, lockColor, circleKey, lineKey, dotKey)
+    local circle = (showCircle and cam ~= nil) and ensureAimDrawing(circleKey, "Circle", aimCircleProps) or nil
+    if circle and cam then
+        local vp = cam.ViewportSize
+        local fov = math.clamp(tonumber(fovDeg) or 55, 5, 180)
+        local camFov = math.clamp(tonumber(cam.FieldOfView) or 70, 1, 179)
+        local r = (math.tan(math.rad(fov * 0.5)) / math.max(math.tan(math.rad(camFov * 0.5)), 0.01)) * (vp.Y * 0.5)
+        pcall(function()
+            circle.Position = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+            circle.Radius = math.clamp(r, 6, math.max(vp.X, vp.Y))
+            circle.Color = lockColor
+            circle.Transparency = aim and 0.65 or 0.35
+            circle.Visible = true
+        end)
+    elseif S[circleKey] then
+        pcall(function() S[circleKey].Visible = false end)
+    end
+    if showSnap and aim and aim.aimPos and cam then
+        local pt, onScreen = cam:WorldToViewportPoint(aim.aimPos)
+        if onScreen and pt.Z > 0 then
+            local vp = cam.ViewportSize
+            local fromPos = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+            local toPos = Vector2.new(pt.X, pt.Y)
+            local line = ensureAimDrawing(lineKey, "Line", aimLineProps)
+            local dot = ensureAimDrawing(dotKey, "Circle", aimDotProps)
+            if line then
+                pcall(function()
+                    line.From = fromPos
+                    line.To = toPos
+                    line.Color = lockColor
+                    line.Visible = true
+                end)
+            end
+            if dot then
+                pcall(function()
+                    dot.Position = toPos
+                    dot.Color = lockColor
+                    dot.Visible = true
+                end)
+            end
+        else
+            hideAimSnap(lineKey, dotKey)
+        end
+    else
+        hideAimSnap(lineKey, dotKey)
+    end
+end
+
+local function updateAimVelocities(now, dt)
+    if now - (S.aimVelUpdatedAt or 0) < 0.001 then
+        return
+    end
+    S.aimVelUpdatedAt = now
+    local velAlpha = 1 - math.exp(-18 * dt)
+    for _, s in ipairs(S.cache.survivors or {}) do
+        if s.model and s.root and s.root.Parent then
+            local raw = rootVelocity(s.root)
+            local prev = S.spearVel[s.model]
+            S.spearVel[s.model] = prev and prev:Lerp(raw, velAlpha) or raw
+        end
     end
 end
 
 local function stopSpearAim()
-    removeSpearHook()
-    removeSpearCircle()
+    clearAimDrawings("spearCircle", "spearLine", "spearDot")
     S.spearChargeSeq, S.spearChargeAt, S.spearTarget, S.spearLast = nil, nil, nil, nil
     S.spearStatus = "idle"
+    refreshNamecallHook()
 end
 
 local function stepSpearAim(now)
     if not S.cfg.spearAim then
-        if S.spearHookInstalled then
-            removeSpearHook()
+        if S.spearCircle or S.spearLine or S.spearDot then
+            clearAimDrawings("spearCircle", "spearLine", "spearDot")
         end
-        removeSpearCircle()
         S.spearChargeSeq, S.spearChargeAt, S.spearTarget = nil, nil, nil
+        refreshNamecallHook()
         return
     end
-    ensureSpearHook()
+    refreshNamecallHook()
     local dt = S.spearLastStep > 0 and math.clamp(now - S.spearLastStep, 0.001, 0.1) or 0.016
     S.spearLastStep = now
     local ch = LP.Character
@@ -3621,17 +3882,10 @@ local function stepSpearAim(now)
         if S.spearCircle then
             pcall(function() S.spearCircle.Visible = false end)
         end
-        hideSpearSnap()
+        hideAimSnap("spearLine", "spearDot")
         return
     end
-    local velAlpha = 1 - math.exp(-18 * dt)
-    for _, s in ipairs(S.cache.survivors or {}) do
-        if s.model and s.root and s.root.Parent then
-            local raw = rootVelocity(s.root)
-            local prev = S.spearVel[s.model]
-            S.spearVel[s.model] = prev and prev:Lerp(raw, velAlpha) or raw
-        end
-    end
+    updateAimVelocities(now, dt)
     local aim = nil
     if cam then
         local sNow = spearServerNow()
@@ -3657,51 +3911,195 @@ local function stepSpearAim(now)
     local lockColor = aim
         and (aim.piercing and Color3.fromRGB(255, 210, 96) or Color3.fromRGB(255, 78, 106))
         or Color3.fromRGB(235, 235, 240)
-    local showCircle = S.cfg.spearFovShow ~= false and cam ~= nil
-    local circle = showCircle and ensureSpearCircle() or nil
-    if circle and cam then
-        local vp = cam.ViewportSize
-        local fov = math.clamp(tonumber(S.cfg.spearFov) or 55, 5, 180)
-        local camFov = math.clamp(tonumber(cam.FieldOfView) or 70, 1, 179)
-        local r = (math.tan(math.rad(fov * 0.5)) / math.max(math.tan(math.rad(camFov * 0.5)), 0.01)) * (vp.Y * 0.5)
-        pcall(function()
-            circle.Position = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
-            circle.Radius = math.clamp(r, 6, math.max(vp.X, vp.Y))
-            circle.Color = lockColor
-            circle.Transparency = aim and 0.65 or 0.35
-            circle.Visible = true
-        end)
-    elseif S.spearCircle then
-        pcall(function() S.spearCircle.Visible = false end)
-    end
-    if S.cfg.spearSnapline ~= false and aim and aim.aimPos and cam then
-        local pt, onScreen = cam:WorldToViewportPoint(aim.aimPos)
-        if onScreen and pt.Z > 0 then
-            local vp = cam.ViewportSize
-            local fromPos = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
-            local toPos = Vector2.new(pt.X, pt.Y)
-            local line = ensureSpearLine()
-            local dot = ensureSpearDot()
-            if line then
-                pcall(function()
-                    line.From = fromPos
-                    line.To = toPos
-                    line.Color = lockColor
-                    line.Visible = true
-                end)
-            end
-            if dot then
-                pcall(function()
-                    dot.Position = toPos
-                    dot.Color = lockColor
-                    dot.Visible = true
-                end)
-            end
-        else
-            hideSpearSnap()
+    renderAimOverlay(
+        cam,
+        S.cfg.spearFov or 55,
+        S.cfg.spearFovShow ~= false,
+        S.cfg.spearSnapline ~= false,
+        aim,
+        lockColor,
+        "spearCircle",
+        "spearLine",
+        "spearDot"
+    )
+end
+
+-- ── Hidden mark aim ───────────────────────────────────────────────────────────
+
+local function disconnectHiddenEvents()
+    for _, key in ipairs({ "hiddenBindConn", "hiddenHitConn" }) do
+        if S[key] then
+            pcall(function()
+                S[key]:Disconnect()
+            end)
+            S[key] = nil
         end
+    end
+    S.hiddenRemotesBound = nil
+end
+
+local function ensureHiddenEvents()
+    local prep, _, _, hit = getHiddenRemotes()
+    if not prep or not hit then
+        return
+    end
+    if S.hiddenRemotesBound == prep and S.hiddenBindConn and S.hiddenHitConn then
+        return
+    end
+    disconnectHiddenEvents()
+    S.hiddenRemotesBound = prep
+    S.hiddenBindConn = prep.Event:Connect(function()
+        if not alive() or S.dead or not S.cfg.hiddenAim or not isLocalHidden() then
+            return
+        end
+        S.hiddenPhase = "windup"
+        S.hiddenPhaseUntil = os.clock() + 1.25
+        S.hiddenStatus = "windup"
+        local cam = workspace.CurrentCamera
+        if cam then
+            local aim = computeHiddenAim(cam.CFrame.Position, cam.CFrame.LookVector, nil)
+            S.hiddenTarget = aim and aim.model or nil
+            S.hiddenAim = aim
+        end
+    end)
+    S.hiddenHitConn = hit.OnClientEvent:Connect(function(kind)
+        if not alive() or S.dead then
+            return
+        end
+        if S.hiddenPhase == "dashing" or S.hiddenPhase == "windup" then
+            S.hiddenPhase = "idle"
+            S.hiddenPhaseUntil = 0
+            S.hiddenTarget = nil
+            if kind == "hit" or kind == "wall" then
+                S.hiddenStatus = tostring(kind)
+            end
+        end
+    end)
+end
+
+local function stopHiddenAim()
+    disconnectHiddenEvents()
+    clearAimDrawings("hiddenCircle", "hiddenLine", "hiddenDot")
+    S.hiddenPhase, S.hiddenPhaseUntil = "idle", 0
+    S.hiddenTarget, S.hiddenAim, S.hiddenLast = nil, nil, nil
+    S.hiddenStatus = "idle"
+    refreshNamecallHook()
+end
+
+local function stepHiddenAim(now)
+    if not S.cfg.hiddenAim then
+        if S.hiddenBindConn or S.hiddenHitConn or S.hiddenCircle or S.hiddenLine or S.hiddenDot then
+            stopHiddenAim()
+        else
+            refreshNamecallHook()
+        end
+        return
+    end
+    refreshNamecallHook()
+    ensureHiddenEvents()
+    local dt = S.hiddenLastStep > 0 and math.clamp(now - S.hiddenLastStep, 0.001, 0.1) or 0.016
+    S.hiddenLastStep = now
+    local ch = LP.Character
+    local root = myRoot()
+    local hum = myHumanoid()
+    local cam = workspace.CurrentCamera
+    if not ch or not root or not isLocalHidden() then
+        S.hiddenPhase, S.hiddenPhaseUntil = "idle", 0
+        S.hiddenTarget, S.hiddenAim = nil, nil
+        S.hiddenStatus = isLocalKiller() and "not Hidden" or "idle"
+        if S.hiddenCircle then
+            pcall(function() S.hiddenCircle.Visible = false end)
+        end
+        hideAimSnap("hiddenLine", "hiddenDot")
+        return
+    end
+    updateAimVelocities(now, dt)
+    local hasDashMover = root:FindFirstChild("HiddenMarkVelocity") ~= nil
+    if hasDashMover and S.hiddenPhase == "windup" then
+        S.hiddenPhase = "dashing"
+        S.hiddenPhaseUntil = now + 0.42
+    elseif not hasDashMover and S.hiddenPhase == "dashing" and now > S.hiddenPhaseUntil - 0.3 then
+        S.hiddenPhase = "idle"
+        S.hiddenPhaseUntil = 0
+        S.hiddenTarget = nil
+    end
+    if S.hiddenPhase ~= "idle" then
+        if
+            now > S.hiddenPhaseUntil
+            or (hum and hum.Health <= 0)
+            or ch:GetAttribute("IsStunned") == true
+            or ch:GetAttribute("IsCarrying") == true
+        then
+            S.hiddenPhase = "idle"
+            S.hiddenPhaseUntil = 0
+            S.hiddenTarget = nil
+        end
+    end
+    local aim = cam and computeHiddenAim(cam.CFrame.Position, cam.CFrame.LookVector, S.hiddenTarget) or nil
+    S.hiddenAim = aim
+    if S.hiddenPhase == "idle" then
+        S.hiddenTarget = aim and aim.model or nil
+        S.hiddenStatus = aim and "ready" or "idle"
     else
-        hideSpearSnap()
+        S.hiddenStatus = S.hiddenPhase
+        if not S.hiddenTarget and aim then
+            S.hiddenTarget = aim.model
+        end
+    end
+    local lockColor = S.hiddenPhase ~= "idle"
+        and Color3.fromRGB(255, 210, 96)
+        or (aim and Color3.fromRGB(255, 78, 106) or Color3.fromRGB(235, 235, 240))
+    renderAimOverlay(
+        cam,
+        S.cfg.hiddenFov or 65,
+        S.cfg.hiddenFovShow ~= false,
+        S.cfg.hiddenSnapline ~= false,
+        aim,
+        lockColor,
+        "hiddenCircle",
+        "hiddenLine",
+        "hiddenDot"
+    )
+end
+
+local function stepHiddenCamera()
+    if not S.cfg.hiddenAim or S.cfg.hiddenMode ~= "Windup" then
+        return
+    end
+    if S.hiddenPhase ~= "windup" and S.hiddenPhase ~= "dashing" then
+        return
+    end
+    if not isLocalHidden() then
+        return
+    end
+    local cam = workspace.CurrentCamera
+    if not cam then
+        return
+    end
+    local now = os.clock()
+    local dt = S.hiddenLastRender > 0 and math.clamp(now - S.hiddenLastRender, 0.001, 0.1) or 0.016
+    S.hiddenLastRender = now
+    local origin = cam.CFrame.Position
+    local look = cam.CFrame.LookVector
+    local aim = computeHiddenAim(origin, look, S.hiddenTarget)
+    if not aim then
+        return
+    end
+    S.hiddenTarget = aim.model
+    S.hiddenAim = aim
+    local smooth = math.clamp(tonumber(S.cfg.hiddenSmooth) or 18, 2, 30)
+    local alpha = smooth >= 30 and 1 or (1 - math.exp(-smooth * dt))
+    pcall(function()
+        cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(origin, aim.aimPos), alpha)
+    end)
+    if S.hiddenPhase == "windup" then
+        local root = myRoot()
+        if root and aim.flatDir then
+            local rPos = root.CFrame.Position
+            pcall(function()
+                root.CFrame = root.CFrame:Lerp(CFrame.lookAt(rPos, rPos + aim.flatDir), alpha)
+            end)
+        end
     end
 end
 
@@ -3882,6 +4280,15 @@ local function updateLabels()
                 )
         end
         S.lblSpear:set_text(status .. target)
+    end
+    if S.lblHidden then
+        local status = S.hiddenStatus or "idle"
+        local target = S.hiddenTarget and (" · target " .. tostring(S.hiddenTarget.Name)) or ""
+        local last = S.hiddenLast
+        if last then
+            target = target .. string.format(" · last %s %.1fst", tostring(last.target), last.dist or 0)
+        end
+        S.lblHidden:set_text(status .. target)
     end
     if S.lblLive then
         local c = S.cache
@@ -4584,6 +4991,33 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
             text = "Hooks SpearState + Spearthrow. Charge time sets speed (165 st/s max); gravity is -98.1. Hold attack at least 2s for piercing. The aim only applies while you are Veil and charging.",
         })
 
+        local gHidden = killerTab:create_group("Hidden Mark Aim", "right")
+        toggle(gHidden, "hiddenAim", "Hidden Mark Aim", function(v)
+            if not v then
+                stopHiddenAim()
+            end
+        end, "Locks camera and dash yaw onto the target survivor when Hidden uses Mark (M2)")
+        dropdown(
+            gHidden,
+            "hiddenMode",
+            "Lock Timing",
+            { "Windup", "Snap" },
+            nil,
+            "Windup tracks smoothly from preparem2 through dash; Snap leaves camera free until dash launches"
+        )
+        slider(gHidden, "hiddenFov", "Aim FOV", 5, 180, 1, true, "°", nil)
+        slider(gHidden, "hiddenRange", "Max Range", 15, 80, 1, true, " st", nil)
+        slider(gHidden, "hiddenLead", "Target Lead", 0, 2, 0.05, false, "x", nil)
+        slider(gHidden, "hiddenSmooth", "Camera Smooth", 2, 30, 1, true, "", nil)
+        toggle(gHidden, "hiddenWallCheck", "Wall Check", nil, "Skips targets blocked by solid obstacles along the dash path")
+        toggle(gHidden, "hiddenFovShow", "Show FOV Circle", nil, "Draws the Mark aim FOV circle in the center of the screen")
+        toggle(gHidden, "hiddenSnapline", "Lock Snapline & Dot", nil, "Shows predicted dash target point and snapline")
+        S.lblHidden = gHidden:create_label(nil, { title = "Mark State", text = "idle" })
+        gHidden:create_label(nil, {
+            title = "How it works",
+            text = "Watches preparem2 + M2StartAC + M2 + m2HitVM. Hidden Mark dashes 41 st over 0.4s in HumanoidRootPart LookVector. Only active while you are Hidden.",
+        })
+
         local gManual = killerTab:create_group("Manual Killer", "right")
         button(gManual, "Basic Attack", "Attack", function()
             local basic = remoteAt("Attacks", "BasicAttack")
@@ -4824,6 +5258,7 @@ local function step()
     pcall(stepAutoExit, now)
     pcall(stepAttackAssist, now)
     pcall(stepSpearAim, now)
+    pcall(stepHiddenAim, now)
     pcall(stepAutoVault, now)
     pcall(stepEmoteGuard)
     pcall(applySpeed)
@@ -4852,6 +5287,7 @@ S.unload = function()
         RunService:UnbindFromRenderStep(S.renderBind)
     end)
     pcall(stopSpearAim)
+    pcall(stopHiddenAim)
     pcall(releaseHold)
     pcall(stopHeal)
     pcall(stopExit)
@@ -4915,6 +5351,7 @@ RunService:BindToRenderStep(S.renderBind, Enum.RenderPriority.Camera.Value + 2, 
     if not alive() then
         return
     end
+    pcall(stepHiddenCamera)
     pcall(stepEsp)
     pcall(stepRadar)
 end)
@@ -4942,6 +5379,7 @@ local api = {
     emoteList = emoteList,
     solveSpearDirection = solveSpearDirection,
     stopSpearAim = stopSpearAim,
+    stopHiddenAim = stopHiddenAim,
 }
 S.api = api
 print("[nsmw/violencedistrict] hub ready " .. S.version .. " (generation " .. tostring(S.gen) .. ")")
