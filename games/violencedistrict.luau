@@ -43,6 +43,7 @@ local defaults = {
     espHook = false,
     espTraps = false,
     espItems = false,
+    espGifts = true,
     espTracer = false,
     espMaxDist = 500,
     radarOn = false,
@@ -78,11 +79,14 @@ local defaults = {
     -- Veil spear aim
     spearAim = false,
     spearMode = "Silent",
+    spearPart = "Head",
     spearFov = 55,
     spearRange = 250,
     spearLead = 1.0,
+    spearSmooth = 14,
     spearWallCheck = false,
     spearFovShow = true,
+    spearSnapline = true,
     -- Visuals
     fullbright = false,
     noFog = false,
@@ -109,6 +113,20 @@ local defaults = {
     emotePick = "Wave",
     emoteLoop = true,
 }
+
+local parryModeList = { "Auto", "Dagger", "Riot Shield", "Twist of Fate", "Holy Water", "Shadow Clone" }
+local parryModeItem = {
+    Dagger = "Parrying Dagger",
+    ["Riot Shield"] = "Riot Shield",
+    ["Twist of Fate"] = "Twist of Fate",
+    ["Holy Water"] = "Holy Water",
+    ["Shadow Clone"] = "Shadow Clone",
+}
+local parryItemNames = { "Parrying Dagger", "Riot Shield", "Twist of Fate", "Holy Water", "Shadow Clone" }
+
+local function isValidParryMode(m)
+    return m == "Auto" or parryModeItem[m] ~= nil
+end
 
 local function copyDefaults()
     local t = {}
@@ -186,7 +204,11 @@ local S = {
     spearChargeSeq = nil,
     spearChargeAt = nil,
     spearCircle = nil,
+    spearLine = nil,
+    spearDot = nil,
     spearTarget = nil,
+    spearVel = setmetatable({}, { __mode = "k" }),
+    spearLastStep = 0,
     spearHookInstalled = false,
     spearStateRemote = nil,
     spearThrowRemote = nil,
@@ -318,8 +340,14 @@ local function loadConfig()
     if loaded.spearLead then
         S.cfg.spearLead = math.clamp(S.cfg.spearLead, 0, 2)
     end
+    if loaded.spearSmooth then
+        S.cfg.spearSmooth = math.clamp(S.cfg.spearSmooth, 2, 30)
+    end
     if S.cfg.spearMode ~= "Silent" and S.cfg.spearMode ~= "Camera" then
         S.cfg.spearMode = "Silent"
+    end
+    if S.cfg.spearPart ~= "Head" and S.cfg.spearPart ~= "Body" then
+        S.cfg.spearPart = "Head"
     end
     if loaded.vaultRange then
         S.cfg.vaultRange = math.clamp(S.cfg.vaultRange, 3, 20)
@@ -339,7 +367,7 @@ local function loadConfig()
     if type(S.cfg.hudAccent) ~= "string" or S.cfg.hudAccent == "" then
         S.cfg.hudAccent = "Theme"
     end
-    if S.cfg.parryMode ~= "Auto" and S.cfg.parryMode ~= "Dagger" and S.cfg.parryMode ~= "Riot Shield" then
+    if not isValidParryMode(S.cfg.parryMode) then
         S.cfg.parryMode = "Auto"
     end
     if S.cfg.shieldAction ~= "Charge" and S.cfg.shieldAction ~= "Rush" then
@@ -571,30 +599,32 @@ local function isEquippedItem(inst)
     return false
 end
 
-local function equippedItemName()
+local function findEquippedItem()
     local ch = LP.Character
-    if ch then
-        for _, d in ipairs(ch:GetChildren()) do
-            if d.Name == "Parrying Dagger" or d.Name == "Riot Shield" then
-                return d.Name
-            end
+    if not ch then
+        local wch = workspace:FindFirstChild(LP.Name)
+        if wch and wch:IsA("Model") then
+            ch = wch
         end
     end
-    for _, d in ipairs(workspace:GetChildren()) do
-        if d:IsA("Model") and d.Name == LP.Name then
-            if d:FindFirstChild("Parrying Dagger") then
-                return "Parrying Dagger"
-            end
-            if d:FindFirstChild("Riot Shield") then
-                return "Riot Shield"
+    if ch then
+        for _, name in ipairs(parryItemNames) do
+            local inst = ch:FindFirstChild(name)
+            if inst then
+                return name, inst
             end
         end
     end
     local attr = LP:GetAttribute("EquippedItem")
     if type(attr) == "string" and attr ~= "" then
-        return attr
+        return attr, ch and ch:FindFirstChild(attr) or nil
     end
-    return nil
+    return nil, nil
+end
+
+local function equippedItemName()
+    local name = findEquippedItem()
+    return name
 end
 
 local function isActionBusy(ch, allowKnocked)
@@ -736,7 +766,12 @@ local function scanCache(now)
 
     local killers, seenK = {}, {}
     local function addKiller(m)
-        if (m:IsA("Model") or m:IsA("BasePart")) and isWorldEntity(m, ch) and not seenK[m] then
+        if
+            (m:IsA("Model") or m:IsA("BasePart"))
+            and isWorldEntity(m, ch)
+            and not CollectionService:HasTag(m, "ShadowClone")
+            and not seenK[m]
+        then
             local p = Players:GetPlayerFromCharacter(m)
             if p and ((p.Team and p.Team.Name == "Spectator") or p:GetAttribute("IsDead") == true) then
                 return
@@ -755,7 +790,13 @@ local function scanCache(now)
 
     local survivors, seenS = {}, {}
     local function addSurvivor(m)
-        if (m:IsA("Model") or m:IsA("BasePart")) and isWorldEntity(m, ch) and not seenS[m] and not seenK[m] then
+        if
+            (m:IsA("Model") or m:IsA("BasePart"))
+            and isWorldEntity(m, ch)
+            and not CollectionService:HasTag(m, "ShadowClone")
+            and not seenS[m]
+            and not seenK[m]
+        then
             local p = Players:GetPlayerFromCharacter(m)
             if p and ((p.Team and p.Team.Name == "Spectator") or p:GetAttribute("IsDead") == true) then
                 return
@@ -791,6 +832,18 @@ local function scanCache(now)
     end
     cache.killers = killers
     cache.survivors = survivors
+
+    local clones, seenC = {}, {}
+    for _, m in ipairs(CollectionService:GetTagged("ShadowClone")) do
+        if m:IsA("Model") and m:IsDescendantOf(workspace) and m ~= ch and not seenC[m] then
+            local root = partOf(m)
+            if root then
+                seenC[m] = true
+                clones[#clones + 1] = { model = m, root = root }
+            end
+        end
+    end
+    cache.clones = clones
 
     local generators, seenG = {}, {}
     local function addGen(m)
@@ -954,6 +1007,29 @@ local function scanCache(now)
         end
     end
     cache.items = items
+
+    local gifts, seenGf = {}, {}
+    for _, inst in ipairs(CollectionService:GetTagged("gift")) do
+        if isWorldEntity(inst, ch) and not seenGf[inst] then
+            local root = partOf(inst)
+            local adornee = espAdorneeOf(inst)
+            if root and adornee then
+                seenGf[inst] = true
+                gifts[#gifts + 1] = { inst = inst, root = root, label = "GIFT", kind = "gift", adornee = adornee }
+            end
+        end
+    end
+    for _, inst in ipairs(CollectionService:GetTagged("christmastree")) do
+        if isWorldEntity(inst, ch) and not seenGf[inst] then
+            local root = partOf(inst)
+            local adornee = espAdorneeOf(inst)
+            if root and adornee then
+                seenGf[inst] = true
+                gifts[#gifts + 1] = { inst = inst, root = root, label = "XMAS TREE", kind = "xmasTree", adornee = adornee }
+            end
+        end
+    end
+    cache.gifts = gifts
 end
 
 -- ── Visual restoration helpers ────────────────────────────────────────────────
@@ -1298,6 +1374,9 @@ local colors = {
     hook = Color3.fromRGB(255, 156, 94),
     trap = Color3.fromRGB(255, 92, 138),
     item = Color3.fromRGB(242, 226, 150),
+    gift = Color3.fromRGB(255, 92, 128),
+    xmasTree = Color3.fromRGB(92, 235, 145),
+    clone = Color3.fromRGB(165, 160, 185),
 }
 
 local drawingLib = nil
@@ -1650,6 +1729,12 @@ local function survivorStatus(model, hum)
     if model:GetAttribute("IsBeingHealed") == true then
         return "HEALING"
     end
+    if CollectionService:HasTag(model, "EventDisguised") then
+        return "DISGUISED"
+    end
+    if CollectionService:HasTag(model, "TrueInvis") or CollectionService:HasTag(model, "hidden") then
+        return "INVIS"
+    end
     return nil
 end
 
@@ -1666,6 +1751,7 @@ local function stepEsp()
         or cfg.espHook
         or cfg.espTraps
         or cfg.espItems
+        or cfg.espGifts
         or cfg.espTracer
     if not any then
         clearEspDrawings()
@@ -1687,11 +1773,14 @@ local function stepEsp()
                 local pos = k.root.Position
                 local d = math.floor((pos - myPos()).Magnitude + 0.5)
                 local chase = model:GetAttribute("IsChasing") == true and " · CHASING" or ""
+                local stealth = (CollectionService:HasTag(model, "KillerInvis") or CollectionService:HasTag(model, "TrueInvis") or CollectionService:HasTag(model, "hidden"))
+                    and " · INVIS"
+                    or (CollectionService:HasTag(model, "Undetectable") and " · UNDETECTABLE" or "")
                 drawEntry(
                     model,
                     pos,
                     "char",
-                    string.format("KILLER · %s · %s · %d HP · %dm%s", pname, typeName, hp, d, chase),
+                    string.format("KILLER · %s · %s · %d HP · %dm%s%s", pname, typeName, hp, d, chase, stealth),
                     colors.killer,
                     model,
                     1,
@@ -1713,6 +1802,23 @@ local function stepEsp()
                 local label =
                     string.format("%s · %d/%d HP%s · %dm", model.Name, hp, maxHp, status and (" · " .. status) or "", d)
                 drawEntry(model, pos, "char", label, colors.survivor, model, 2, model, "survivor")
+            end
+        end
+        for _, c in ipairs(cache.clones or {}) do
+            if c.root and c.root.Parent then
+                local pos = c.root.Position
+                local d = math.floor((pos - myPos()).Magnitude + 0.5)
+                drawEntry(
+                    c.model,
+                    pos,
+                    "small",
+                    string.format("FAKE CLONE · %s · %dm", c.model.Name, d),
+                    colors.clone,
+                    c.model,
+                    6,
+                    nil,
+                    "clone"
+                )
             end
         end
     end
@@ -1854,6 +1960,24 @@ local function stepEsp()
                     4,
                     nil,
                     "item"
+                )
+            end
+        end
+    end
+    if cfg.espGifts then
+        for _, g in ipairs(cache.gifts or {}) do
+            if g.root and g.root.Parent then
+                local d = math.floor((g.root.Position - myPos()).Magnitude + 0.5)
+                drawEntry(
+                    g.inst,
+                    g.root.Position,
+                    "small",
+                    string.format("%s · %dm", g.label, d),
+                    colors[g.kind] or colors.gift,
+                    g.adornee,
+                    4,
+                    nil,
+                    "gift"
                 )
             end
         end
@@ -2471,7 +2595,25 @@ local function killerThreatening(k)
     return k.root.CFrame.LookVector:Dot(to.Unit) > 0.15
 end
 
-local function tryParry(force)
+local function parryAimDir(root, k, yAdjust)
+    local origin = root.Position + Vector3.new(0, 1.4, 0)
+    if k and k.root and k.root.Parent then
+        local delta = (k.root.Position + Vector3.new(0, yAdjust or 0, 0)) - origin
+        if delta.Magnitude > 0.01 then
+            return delta.Unit
+        end
+    end
+    local cam = workspace.CurrentCamera
+    if cam then
+        return cam.CFrame.LookVector
+    end
+    return root.CFrame.LookVector
+end
+
+local function tryParry(force, targetKiller)
+    if isLocalKiller() then
+        return false, "killer role"
+    end
     local ch = LP.Character
     local root = myRoot()
     local hum = myHumanoid()
@@ -2481,7 +2623,7 @@ local function tryParry(force)
     if hum.Health < hum.MaxHealth * 0.5 then
         return false, "health too low (<50%)"
     end
-    if CollectionService:HasTag(ch, "Silenced") then
+    if CollectionService:HasTag(ch, "Silenced") or CollectionService:HasTag(ch, "ItemLocked") then
         return false, "silenced"
     end
     if isActionBusy(ch) then
@@ -2491,19 +2633,19 @@ local function tryParry(force)
     if not force and now - S.lastParry < 0.85 then
         return false
     end
-    local item = equippedItemName()
+    local item, itemInst = findEquippedItem()
     local mode = S.cfg.parryMode or "Auto"
-    local useDagger = item == "Parrying Dagger" and mode ~= "Riot Shield"
-    local useShield = item == "Riot Shield" and mode ~= "Dagger"
-    if not useDagger and not useShield then
-        return false, "equip Parrying Dagger or Riot Shield"
+    local wanted = parryModeItem[mode]
+    if wanted and item ~= wanted then
+        return false, "equip " .. wanted
     end
     local R = remotesRoot()
     local items = R and R:FindFirstChild("Items")
     if not items then
         return false, "Items remotes missing"
     end
-    if useDagger then
+
+    if item == "Parrying Dagger" then
         local folder = items:FindFirstChild("Parrying Dagger")
         local parry = folder and folder:FindFirstChild("parry")
         if not parry then
@@ -2511,45 +2653,90 @@ local function tryParry(force)
         end
         S.lastParry = now
         S.parryCount = (S.parryCount or 0) + 1
-        local ok = pcall(function()
-            parry:FireServer(ch)
-        end)
+        local ok = pcall(function() parry:FireServer(ch) end)
         return ok, ok and "Dagger parry" or "parry failed"
+    elseif item == "Riot Shield" then
+        if ch:GetAttribute("ItemStowed") == true then
+            return false, "shield is stowed"
+        end
+        local folder = items:FindFirstChild("Riot Shield")
+        local action = (S.cfg.shieldAction == "Rush") and "Rush" or "Charge"
+        local remote = folder and folder:FindFirstChild(action)
+        if not remote then
+            return false, "shield remote missing"
+        end
+        S.lastParry = now
+        S.parryCount = (S.parryCount or 0) + 1
+        local counter = S.parryCounter
+        S.parryCounter = counter + 1
+        local ok = pcall(function() remote:FireServer(ch, counter) end)
+        return ok, ok and ("Shield " .. action) or "shield failed"
+    elseif item == "Twist of Fate" then
+        if not itemInst then
+            return false, "Twist of Fate not in character"
+        end
+        if itemInst:GetAttribute("tofState") == "cooldown" then
+            return false, "pistol on cooldown"
+        end
+        local shots = itemInst:GetAttribute("shots")
+        if shots ~= nil and shots <= 0 then
+            return false, "no ammo"
+        end
+        local folder = items:FindFirstChild("Twist of Fate")
+        local fire = folder and folder:FindFirstChild("Fire")
+        if not fire then
+            return false, "pistol remote missing"
+        end
+        local k = targetKiller or nearestKiller(math.max(S.cfg.parryRange or 18, 60))
+        local dir = parryAimDir(root, k, 0.3)
+        S.lastParry = now
+        S.parryCount = (S.parryCount or 0) + 1
+        local ok = pcall(function() fire:FireServer(itemInst, dir, 3) end)
+        return ok, ok and "Twist of Fate shot" or "pistol failed"
+    elseif item == "Holy Water" then
+        if not itemInst then
+            return false, "Holy Water not in character"
+        end
+        local folder = items:FindFirstChild("Holy Water")
+        local throw = folder and folder:FindFirstChild("Throw")
+        if not throw then
+            return false, "Holy Water remote missing"
+        end
+        local k = targetKiller or nearestKiller(math.max(S.cfg.parryRange or 18, 50))
+        local dir = parryAimDir(root, k, -0.8)
+        local vizname = itemInst:GetAttribute("vizname")
+        S.lastParry = now
+        S.parryCount = (S.parryCount or 0) + 1
+        local ok = pcall(function() throw:FireServer(itemInst, dir, vizname) end)
+        return ok, ok and "Holy Water thrown" or "throw failed"
+    elseif item == "Shadow Clone" then
+        local folder = items:FindFirstChild("Shadow Clone")
+        local spawn = folder and folder:FindFirstChild("clonespawn")
+        if not spawn then
+            return false, "Shadow Clone remote missing"
+        end
+        local dir = parryAimDir(root, nil, 0)
+        S.lastParry = now
+        S.parryCount = (S.parryCount or 0) + 1
+        local ok = pcall(function() spawn:FireServer(dir, ch) end)
+        return ok, ok and "Shadow Clone spawned" or "clone failed"
     end
-    if ch:GetAttribute("ItemStowed") == true then
-        return false, "shield is stowed"
-    end
-    local folder = items:FindFirstChild("Riot Shield")
-    local action = (S.cfg.shieldAction == "Rush") and "Rush" or "Charge"
-    local remote = folder and folder:FindFirstChild(action)
-    if not remote then
-        return false, "shield remote missing"
-    end
-    S.lastParry = now
-    S.parryCount = (S.parryCount or 0) + 1
-    local counter = S.parryCounter
-    S.parryCounter = counter + 1
-    local ok = pcall(function()
-        remote:FireServer(ch, counter)
-    end)
-    return ok, ok and ("Shield " .. action) or "shield failed"
+
+    return false, "equip Dagger, Shield, Twist of Fate, Holy Water, or Shadow Clone"
 end
 
 local function stepAutoParry(now)
-    if not S.cfg.autoParry then
+    if not S.cfg.autoParry or isLocalKiller() then
         return
     end
     if now - S.lastParry < 0.85 then
         return
     end
     local k = nearestKiller(S.cfg.parryRange or 18)
-    if not k then
+    if not k or not killerThreatening(k) then
         return
     end
-    if not killerThreatening(k) then
-        return
-    end
-    tryParry(false)
+    tryParry(false, k)
 end
 
 local function stopHeal()
@@ -2924,11 +3111,24 @@ end
 
 -- ── Veil spear aim ────────────────────────────────────────────────────────────
 
-local SPEAR_SPEED = 165
-local SPEAR_GRAVITY = Vector3.new(0, -98.1, 0)
-local SPEAR_MIN_CHARGE = 0.7
-local SPEAR_MAX_CHARGE = 7
-local SPEAR_MAX_LIFE = 4
+local spearCfg = {
+    speed = 165,
+    gravity = Vector3.new(0, -98.1, 0),
+    spawnOffset = 3,
+    minCharge = 0.7,
+    maxCharge = 7,
+    maxLife = 4,
+}
+
+local function spearPingHalf()
+    local ok, p = pcall(function()
+        return LP:GetNetworkPing()
+    end)
+    if ok and type(p) == "number" and p == p then
+        return math.clamp(p * 0.5, 0, 0.25)
+    end
+    return 0.04
+end
 
 local function spearServerNow()
     local ok, t = pcall(function()
@@ -2966,14 +3166,14 @@ local function spearChargeDuration(now)
         return 1.0
     end
     local t = (now or spearServerNow()) - startAt
-    return math.clamp(t, SPEAR_MIN_CHARGE, SPEAR_MAX_CHARGE)
+    return math.clamp(t, spearCfg.minCharge, spearCfg.maxCharge)
 end
 
 local function solveSpearStatic(origin, aimPos, speed)
     local delta = aimPos - origin
     local dx, dz = delta.X, delta.Z
     local dy = delta.Y
-    local g = -SPEAR_GRAVITY.Y
+    local g = -spearCfg.gravity.Y
     local r2 = dx * dx + dz * dz
     local a = 0.25 * g * g
     local b = dy * g - speed * speed
@@ -2993,37 +3193,51 @@ local function solveSpearStatic(origin, aimPos, speed)
     else
         return nil
     end
-    local need = delta - SPEAR_GRAVITY * (0.5 * t * t)
+    local need = delta - spearCfg.gravity * (0.5 * t * t)
     if need.Magnitude < 0.01 then
         return nil
     end
     return need.Unit, t
 end
 
-local function solveSpearDirection(origin, targetPos, targetVel, speed, lead)
+local function solveSpearDirection(origin, targetPos, targetVel, speed, lead, airborne, pingHalf)
     if not origin or not targetPos then
         return nil
     end
-    speed = math.clamp(tonumber(speed) or SPEAR_SPEED, 1, SPEAR_SPEED)
+    speed = math.clamp(tonumber(speed) or spearCfg.speed, 1, spearCfg.speed)
     lead = math.clamp(tonumber(lead) or 1, 0, 2)
     local vel = targetVel or Vector3.new(0, 0, 0)
-    local dist = (targetPos - origin).Magnitude
+    if not airborne and math.abs(vel.Y) < 2 then
+        vel = Vector3.new(vel.X, 0, vel.Z)
+    end
+    local delta0 = targetPos - origin
+    local dist = delta0.Magnitude
     if dist < 0.5 then
         return nil
     end
-    local t = dist / speed
-    local dir = nil
-    for _ = 1, 5 do
-        local aim = targetPos + vel * (t * lead)
-        dir, t = solveSpearStatic(origin, aim, speed)
-        if not dir then
+    local dir = delta0 * (1 / dist)
+    local t = math.max(0, dist - spearCfg.spawnOffset) / speed
+    local ping = tonumber(pingHalf) or 0
+    local aim = targetPos
+    local worldG = workspace.Gravity or 196.2
+    for _ = 1, 6 do
+        local tLead = (t + ping) * lead
+        local dropY = 0
+        if airborne then
+            dropY = math.max(-4, -0.5 * worldG * tLead * tLead)
+        end
+        aim = targetPos + vel * tLead + Vector3.new(0, dropY, 0)
+        local effOrigin = dist > spearCfg.spawnOffset + 1 and (origin + dir * spearCfg.spawnOffset) or origin
+        local solvedDir, solvedT = solveSpearStatic(effOrigin, aim, speed)
+        if not solvedDir then
             return nil
         end
+        dir, t = solvedDir, solvedT
     end
-    if t > SPEAR_MAX_LIFE then
+    if t > spearCfg.maxLife then
         return nil
     end
-    return dir, t
+    return dir, t, aim
 end
 
 local function rootVelocity(root)
@@ -3063,6 +3277,16 @@ local function spearWallBlocked(origin, targetPos, ch, targetModel)
     return ok and hit ~= nil
 end
 
+local function isAirborne(hum)
+    if not hum then
+        return false
+    end
+    local ok, st = pcall(function()
+        return hum:GetState()
+    end)
+    return ok and (st == Enum.HumanoidStateType.Freefall or st == Enum.HumanoidStateType.Jumping)
+end
+
 local function computeSpearAim(origin, lookDir, chargeDur, now)
     local ch = LP.Character
     if not ch or not origin or not lookDir then
@@ -3074,10 +3298,12 @@ local function computeSpearAim(origin, lookDir, chargeDur, now)
     local range = tonumber(S.cfg.spearRange) or 250
     local fov = math.clamp(tonumber(S.cfg.spearFov) or 55, 5, 180)
     local cosHalf = math.cos(math.rad(fov * 0.5))
-    local speed = math.clamp((chargeDur or 1.0) * SPEAR_SPEED, 1, SPEAR_SPEED)
+    local speed = math.clamp((chargeDur or 1.0) * spearCfg.speed, 1, spearCfg.speed)
     local lead = tonumber(S.cfg.spearLead) or 1.0
     local piercing = (chargeDur or 0) >= 2
-    local best, bestScore, bestDir, bestTime = nil, math.huge, nil, nil
+    local ping = spearPingHalf()
+    local wallCheck = S.cfg.spearWallCheck == true and not piercing
+    local best, bestScore, bestDir, bestTime, bestAimPos = nil, math.huge, nil, nil, nil
     for _, s in ipairs(S.cache.survivors or {}) do
         local model, root, hum = s.model, s.root, s.hum
         if
@@ -3091,21 +3317,32 @@ local function computeSpearAim(origin, lookDir, chargeDur, now)
             and model:GetAttribute("IsCarried") ~= true
             and model:GetAttribute("Knocked") ~= true
         then
-            local aimPos = root.Position + Vector3.new(0, s.yOff or 0, 0)
+            local head = model:FindFirstChild("Head")
+            local headPos = (head and head:IsA("BasePart")) and head.Position or (root.Position + Vector3.new(0, 1.5, 0))
+            local bodyPos = root.Position + Vector3.new(0, 0.35, 0)
+            local wantHead = (S.cfg.spearPart or "Head") == "Head"
+            local primaryPos = wantHead and headPos or bodyPos
+            local fallbackPos = wantHead and bodyPos or headPos
+            local aimPos = primaryPos
             local to = aimPos - origin
             local dist = to.Magnitude
             if dist >= 1 and dist <= range then
                 local dot = dist > 0.01 and lookDir:Dot(to * (1 / dist)) or 0
                 if dot >= cosHalf then
-                    local dir, ft = solveSpearDirection(origin, aimPos, rootVelocity(root), speed, lead)
-                    if dir and ft then
-                        local blocked = S.cfg.spearWallCheck == true
-                            and not piercing
-                            and spearWallBlocked(origin, aimPos, ch, model)
-                        if not blocked then
+                    if wallCheck and spearWallBlocked(origin, aimPos, ch, model) then
+                        if not spearWallBlocked(origin, fallbackPos, ch, model) then
+                            aimPos = fallbackPos
+                        else
+                            aimPos = nil
+                        end
+                    end
+                    if aimPos then
+                        local vel = S.spearVel[model] or rootVelocity(root)
+                        local dir, ft, predPos = solveSpearDirection(origin, aimPos, vel, speed, lead, isAirborne(hum), ping)
+                        if dir and ft then
                             local score = (1 - dot) * 1000 + dist * 0.001
                             if score < bestScore then
-                                best, bestScore, bestDir, bestTime = s, score, dir, ft
+                                best, bestScore, bestDir, bestTime, bestAimPos = s, score, dir, ft, predPos
                             end
                         end
                     end
@@ -3122,6 +3359,7 @@ local function computeSpearAim(origin, lookDir, chargeDur, now)
         root = best.root,
         direction = bestDir,
         flightTime = bestTime,
+        aimPos = bestAimPos,
         origin = origin,
         chargeDur = chargeDur,
         speed = speed,
@@ -3148,6 +3386,7 @@ local function installSpearHook()
         return false
     end
     local old
+    local hasSetMethod = type(setnamecallmethod) == "function"
     local hookFn = function(self, ...)
         if not alive() or S.dead or not S.cfg.spearAim or type(old) ~= "function" then
             if type(old) == "function" then
@@ -3161,7 +3400,8 @@ local function installSpearHook()
                 return old(self, ...)
             end
         end
-        if getnamecallmethod() == "FireServer" then
+        local method = getnamecallmethod()
+        if method == "FireServer" then
             local st, th = getSpearRemotes()
             if st and self == st then
                 local a1, a2, a3 = ...
@@ -3175,6 +3415,9 @@ local function installSpearHook()
                         S.spearStatus = "idle"
                     end
                 end
+                if hasSetMethod then
+                    setnamecallmethod(method)
+                end
                 return old(self, ...)
             elseif th and self == th then
                 local args = { ... }
@@ -3182,14 +3425,15 @@ local function installSpearHook()
                 if type(packet) == "table" then
                     local now = spearServerNow()
                     local seq = packet.Sequence
-                    local chargeDur = spearChargeDuration(now)
+                    local relAt = type(packet.ReleasedAt) == "number" and packet.ReleasedAt or now
+                    local chargeDur = spearChargeDuration(relAt)
                     if S.spearChargeSeq ~= nil and seq ~= nil and S.spearChargeSeq ~= seq then
                         chargeDur = 1.0
                     end
                     local origin, look = packet.Origin, packet.Direction
                     if typeof(origin) == "Vector3" and typeof(look) == "Vector3" then
-                        local aim = computeSpearAim(origin, look.Unit, chargeDur, now)
-                        if aim then
+                        local okAim, aim = pcall(computeSpearAim, origin, look.Unit, chargeDur, now)
+                        if okAim and aim then
                             local newPacket = {}
                             for k, v in pairs(packet) do
                                 newPacket[k] = v
@@ -3216,20 +3460,32 @@ local function installSpearHook()
                             end
                             args[1] = newPacket
                             S.spearChargeSeq, S.spearChargeAt = nil, nil
+                            if hasSetMethod then
+                                setnamecallmethod(method)
+                            end
                             if args[2] == nil then
                                 return old(self, newPacket)
                             end
                             return old(self, unpack(args))
                         else
-                            S.spearStatus = "no target"
+                            S.spearStatus = okAim and "no target" or "aim error"
                         end
                     end
                 end
                 S.spearChargeSeq, S.spearChargeAt = nil, nil
+                if hasSetMethod then
+                    setnamecallmethod(method)
+                end
                 return old(self, ...)
+            end
+            if hasSetMethod then
+                setnamecallmethod(method)
             end
         end
         return old(self, ...)
+    end
+    if type(newcclosure) == "function" then
+        hookFn = newcclosure(hookFn)
     end
     local ok, prev = pcall(function()
         return hookmetamethod(game, "__namecall", hookFn)
@@ -3279,15 +3535,62 @@ local function ensureSpearCircle()
     return c
 end
 
+local function ensureSpearLine()
+    if S.spearLine then
+        return S.spearLine
+    end
+    local l = newDrawing("Line")
+    if not l then
+        return nil
+    end
+    pcall(function()
+        l.Thickness = 1.4
+        l.Color = Color3.fromRGB(255, 78, 106)
+        l.Transparency = 0.75
+        l.Visible = false
+    end)
+    S.spearLine = l
+    return l
+end
+
+local function ensureSpearDot()
+    if S.spearDot then
+        return S.spearDot
+    end
+    local d = newDrawing("Circle")
+    if not d then
+        return nil
+    end
+    pcall(function()
+        d.Thickness = 1
+        d.Filled = true
+        d.Radius = 4
+        d.NumSides = 24
+        d.Color = Color3.fromRGB(255, 78, 106)
+        d.Transparency = 0.9
+        d.Visible = false
+    end)
+    S.spearDot = d
+    return d
+end
+
 local function removeSpearCircle()
-    if S.spearCircle then
-        pcall(function()
-            S.spearCircle.Visible = false
-        end)
-        pcall(function()
-            S.spearCircle:Remove()
-        end)
-        S.spearCircle = nil
+    for _, key in ipairs({ "spearCircle", "spearLine", "spearDot" }) do
+        local obj = S[key]
+        if obj then
+            pcall(function() obj.Visible = false end)
+            pcall(function() obj:Remove() end)
+            S[key] = nil
+        end
+    end
+end
+
+local function hideSpearSnap()
+    if S.spearLine then
+        pcall(function() S.spearLine.Visible = false end)
+    end
+    if S.spearDot then
+        pcall(function() S.spearDot.Visible = false end)
     end
 end
 
@@ -3308,16 +3611,54 @@ local function stepSpearAim(now)
         return
     end
     ensureSpearHook()
+    local dt = S.spearLastStep > 0 and math.clamp(now - S.spearLastStep, 0.001, 0.1) or 0.016
+    S.spearLastStep = now
     local ch = LP.Character
     local cam = workspace.CurrentCamera
-    if not ch then
+    local killer = ch ~= nil and isLocalKiller()
+    if not killer then
         S.spearChargeSeq, S.spearChargeAt, S.spearTarget = nil, nil, nil
+        if S.spearCircle then
+            pcall(function() S.spearCircle.Visible = false end)
+        end
+        hideSpearSnap()
+        return
     end
-    local show = S.cfg.spearFovShow ~= false and ch ~= nil and cam ~= nil and isLocalKiller()
-    if not isLocalKiller() then
-        S.spearChargeSeq, S.spearChargeAt = nil, nil
+    local velAlpha = 1 - math.exp(-18 * dt)
+    for _, s in ipairs(S.cache.survivors or {}) do
+        if s.model and s.root and s.root.Parent then
+            local raw = rootVelocity(s.root)
+            local prev = S.spearVel[s.model]
+            S.spearVel[s.model] = prev and prev:Lerp(raw, velAlpha) or raw
+        end
     end
-    local circle = show and ensureSpearCircle() or nil
+    local aim = nil
+    if cam then
+        local sNow = spearServerNow()
+        local chargeDur = S.spearChargeAt ~= nil and spearChargeDuration(sNow) or 1.0
+        local origin = cam.CFrame.Position
+        local look = cam.CFrame.LookVector
+        aim = computeSpearAim(origin, look, chargeDur, sNow)
+        if aim then
+            S.spearTarget = aim.model
+            if S.spearChargeAt ~= nil and S.cfg.spearMode == "Camera" then
+                local smooth = math.clamp(tonumber(S.cfg.spearSmooth) or 14, 2, 30)
+                local alpha = 1 - math.exp(-smooth * dt)
+                pcall(function()
+                    cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(origin, origin + aim.direction), alpha)
+                end)
+            end
+        else
+            S.spearTarget = nil
+        end
+    else
+        S.spearTarget = nil
+    end
+    local lockColor = aim
+        and (aim.piercing and Color3.fromRGB(255, 210, 96) or Color3.fromRGB(255, 78, 106))
+        or Color3.fromRGB(235, 235, 240)
+    local showCircle = S.cfg.spearFovShow ~= false and cam ~= nil
+    local circle = showCircle and ensureSpearCircle() or nil
     if circle and cam then
         local vp = cam.ViewportSize
         local fov = math.clamp(tonumber(S.cfg.spearFov) or 55, 5, 180)
@@ -3326,31 +3667,41 @@ local function stepSpearAim(now)
         pcall(function()
             circle.Position = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
             circle.Radius = math.clamp(r, 6, math.max(vp.X, vp.Y))
+            circle.Color = lockColor
+            circle.Transparency = aim and 0.65 or 0.35
             circle.Visible = true
         end)
     elseif S.spearCircle then
-        pcall(function()
-            S.spearCircle.Visible = false
-        end)
+        pcall(function() S.spearCircle.Visible = false end)
     end
-    if ch and cam and S.spearChargeAt ~= nil and isLocalKiller() then
-        local sNow = spearServerNow()
-        local chargeDur = spearChargeDuration(sNow)
-        local origin = cam.CFrame.Position
-        local look = cam.CFrame.LookVector
-        local aim = computeSpearAim(origin, look, chargeDur, sNow)
-        if aim then
-            S.spearTarget = aim.model
-            if S.cfg.spearMode == "Camera" then
+    if S.cfg.spearSnapline ~= false and aim and aim.aimPos and cam then
+        local pt, onScreen = cam:WorldToViewportPoint(aim.aimPos)
+        if onScreen and pt.Z > 0 then
+            local vp = cam.ViewportSize
+            local fromPos = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+            local toPos = Vector2.new(pt.X, pt.Y)
+            local line = ensureSpearLine()
+            local dot = ensureSpearDot()
+            if line then
                 pcall(function()
-                    cam.CFrame = CFrame.lookAt(origin, origin + aim.direction)
+                    line.From = fromPos
+                    line.To = toPos
+                    line.Color = lockColor
+                    line.Visible = true
+                end)
+            end
+            if dot then
+                pcall(function()
+                    dot.Position = toPos
+                    dot.Color = lockColor
+                    dot.Visible = true
                 end)
             end
         else
-            S.spearTarget = nil
+            hideSpearSnap()
         end
     else
-        S.spearTarget = nil
+        hideSpearSnap()
     end
 end
 
@@ -4047,6 +4398,7 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
         toggle(gEntities, "espHook", "Hook ESP", nil, "HookPoint and Scourge Hook status")
         toggle(gEntities, "espTraps", "BearTrap ESP", nil, "Active Butcher BearTrap models")
         toggle(gEntities, "espItems", "Item / Pumpkin ESP", nil, "World Item and pumpkin tags")
+        toggle(gEntities, "espGifts", "Christmas Gift ESP", nil, "Christmas gifts and delivery trees on the map")
         toggle(gEntities, "espTracer", "Tracer Lines", nil, "Line from screen bottom to each entity")
         slider(gEntities, "espMaxDist", "Max ESP Distance", 40, 1500, 10, true, " st", nil)
 
@@ -4136,9 +4488,9 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
             gParry,
             "parryMode",
             "Item Mode",
-            { "Auto", "Dagger", "Riot Shield" },
+            parryModeList,
             nil,
-            "Auto follows the equipped item"
+            "Auto follows your equipped item (Dagger, Shield, Twist of Fate, Holy Water, Shadow Clone)"
         )
         dropdown(
             gParry,
@@ -4205,10 +4557,20 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
             nil,
             "Silent only bends the sent spear direction; Camera also points your camera at the solved direction"
         )
+        dropdown(
+            gSpear,
+            "spearPart",
+            "Aim Part",
+            { "Head", "Body" },
+            nil,
+            "Head aims at the survivor's Head; Body aims at upper torso (falls back if wall-blocked)"
+        )
         slider(gSpear, "spearFov", "Aim FOV", 5, 180, 1, true, "°", nil)
         slider(gSpear, "spearRange", "Max Range", 20, 400, 5, true, " st", nil)
         slider(gSpear, "spearLead", "Target Lead", 0, 2, 0.05, false, "x", nil)
+        slider(gSpear, "spearSmooth", "Camera Smooth", 2, 30, 1, true, "", nil)
         toggle(gSpear, "spearFovShow", "Show FOV Circle", nil, "Draws the aim FOV circle in the center of the screen")
+        toggle(gSpear, "spearSnapline", "Lock Snapline & Dot", nil, "Shows predicted hit point and snapline on the locked survivor")
         toggle(
             gSpear,
             "spearWallCheck",
