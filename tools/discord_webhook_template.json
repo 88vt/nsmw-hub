@@ -31,7 +31,7 @@
         {
           "id": 100002,
           "type": 10,
-          "content": "## Violence District\n-# `a93c765`  •  Veil Silent Aim, Multi-Item Auto Parry & Event ESP"
+          "content": "## Blade Ball\n-# `c4c34a2`  •  Training Lobby Accuracy, Early-Parry Clamp & Multi-Bot Clash Fix"
         },
         {
           "id": 584853216,
@@ -42,7 +42,7 @@
         {
           "id": 100003,
           "type": 10,
-          "content": "**Veil Spear Aim & Survivor Combat**\n`[+]` **Aim Part**: `Head` *(default)* / `Body` with wall-check fallback\n`[~]` **Ballistics**: Compensates `SpawnOffset`, half-ping, jump drop & EMA velocity\n`[+]` **Lock HUD**: `Camera Smooth` slider, FOV lock color & target snapline/dot\n`[*]` **Spear Hook Fix**: Preserves `setnamecallmethod` so throws never lock `Animations`\n`[+]` **Auto Parry**: `Auto` mode supports `Parrying Dagger`, `Riot Shield`, `Twist of Fate`, `Holy Water` & `Shadow Clone`"
+          "content": "**Training Lobby & Ball Velocity**\n`[+]` **Real Ball Velocity**: Uses `zoomies.VectorVelocity` fallback when client physics dips on fast bounces\n`[*]` **Stale ACK Guard**: Ignores delayed `ParrySuccess` ACKs on superseded high-speed passes so incoming balls stay armed\n`[~]` **Sub-RTT Bypass**: Allows `220+` speed training rebounds after `250ms+` when `ParrySuccess` arrives late\n`[*]` **Early-Parry Clamp**: Caps `st.accel` & `trajT` with `minPhysT` and removes runaway `tuneState.hi` feedback"
         },
         {
           "id": 584853217,
@@ -53,7 +53,7 @@
         {
           "id": 100004,
           "type": 10,
-          "content": "**ESP & Ability Detection**\n`[+]` **Christmas Event ESP**: `Christmas Gift ESP` (`GIFT` & `XMAS TREE`, Lobby filtered)\n`[+]` **Clone Detection**: Separates `ShadowClone` as `FAKE CLONE` (excluded from aim & attack assist)\n`[+]` **Ability States**: Flags `DISGUISED`, `INVIS` & `UNDETECTABLE` on characters\n`[*]` **Unslop & Guards**: Added `ItemLocked` check, killer-role guard & `O(1)` item lookup"
+          "content": "**PvP Multi-Bot & Curve Fixes**\n`[*]` **Multi-Bot Circle Fix**: Gates `clashSpam` & `closeSpamCtx` to targeted balls (`isTgt`) or own `cloneReturn`, stopping premature parries on nearby bots\n`[~]` **Slow/Medium Cap**: Tightens `v < 140` `baseHiCap` to `0.20s` and `hookBallTarget` instant-signal threshold to `>= 140` speed\n`[*]` **FPS Pad**: Only adds `frameState` lead when FPS drops below `~55` or stutters"
         },
         {
           "id": 741852963,
@@ -75,7 +75,7 @@
               "type": 2,
               "style": 5,
               "label": "View Commit",
-              "url": "https://github.com/88vt/nsmw-hub/commit/a93c765",
+              "url": "https://github.com/88vt/nsmw-hub/commit/c4c34a2",
               "action_set_id": "369454495"
             }
           ]
