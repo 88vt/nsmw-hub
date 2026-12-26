@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-475569?style=flat-square" alt="MIT License"></a>
-  <a href="#supported-games"><img src="https://img.shields.io/badge/games-10-475569?style=flat-square" alt="10 supported games"></a>
+  <a href="#supported-games"><img src="https://img.shields.io/badge/games-11-475569?style=flat-square" alt="11 supported games"></a>
   <a href="https://luau.org/"><img src="https://img.shields.io/badge/Luau-475569?style=flat-square" alt="Luau"></a>
   <a href="https://discord.gg/nsmw"><img src="https://img.shields.io/badge/Discord-475569?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
 </p>
@@ -36,6 +36,7 @@ The loader uses the universe ID (`game.GameId`) to load the same module across a
 | [Evade](https://www.roblox.com/games/9872472334) | Emote loadouts, carry animations, outfits, trackers | [evade](games/evade.luau) |
 | [My Anime Mine](https://www.roblox.com/games/79389059854988) | Mining, crew, collection, alerts | [anime](games/anime.luau) |
 | [Snipe For Animals](https://www.roblox.com/games/134649509355224) | Auto snipe, upgrades, visuals | [snipeanimals](games/snipeanimals.luau) |
+| [Tale of Cultivation](https://www.roblox.com/games/132149821832641) | Cultivation HUD, auto train, breakthroughs, quests, rewards, combat, ESP, teleports | [taleofcultivation](games/taleofcultivation.luau) |
 | [Violence District](https://www.roblox.com/games/93978595733734) | Radar, survivor and killer tools, emotes | [violencedistrict](games/violencedistrict.luau) |
 | Universal | Avatar, animations, camera, lighting | [universal](games/universal.luau) |
 
@@ -93,6 +94,7 @@ Drag the header to move a HUD. Use `−` to collapse it and `+` to expand it.
 | Build an AI | Dashboard → Training HUD → Show training HUD |
 | Cursed Blade, Dance Now! | Show Mini HUD |
 | Demonology | Show Top Detector HUD |
+| Tale of Cultivation | Cultivation → HUD & Live Stats → Show Mini HUD |
 
 ## Configuration
 
