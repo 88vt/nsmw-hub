@@ -31,7 +31,7 @@
         {
           "id": 100002,
           "type": 10,
-          "content": "## Blade Ball\n-# `c4c34a2`  •  Training Lobby Accuracy, Early-Parry Clamp & Multi-Bot Clash Fix"
+          "content": "## Violence District\n-# `fb94aea`  •  Hidden Mark Aim, Shared Aim Hook & ESP Optimizations"
         },
         {
           "id": 584853216,
@@ -42,7 +42,7 @@
         {
           "id": 100003,
           "type": 10,
-          "content": "**Training Lobby & Ball Velocity**\n`[+]` **Real Ball Velocity**: Uses `zoomies.VectorVelocity` fallback when client physics dips on fast bounces\n`[*]` **Stale ACK Guard**: Ignores delayed `ParrySuccess` ACKs on superseded high-speed passes so incoming balls stay armed\n`[~]` **Sub-RTT Bypass**: Allows `220+` speed training rebounds after `250ms+` when `ParrySuccess` arrives late\n`[*]` **Early-Parry Clamp**: Caps `st.accel` & `trajT` with `minPhysT` and removes runaway `tuneState.hi` feedback"
+          "content": "**Hidden Mark Aim (M2)**\n`[+]` **Hidden-Only Lock**: Activates for `Hidden` (`MorphedKiller` / `Hidden` attribute) via `preparem2`, `M2StartAC`, `M2` & `m2HitVM`\n`[+]` **Lock Timing**: `Windup` tracks smoothly from windup through dash; `Snap` aims freely until `M2` launch\n`[~]` **Dash Prediction**: Solves horizontal `Target Lead` using `HiddenMarkDash` timing (`41 st` / `0.4s`), `Aim FOV`, `Max Range` & `Wall Check`\n`[+]` **Lock HUD**: Center FOV circle, target snapline/dot & live `Mark State` label in **Killer**"
         },
         {
           "id": 584853217,
@@ -53,7 +53,7 @@
         {
           "id": 100004,
           "type": 10,
-          "content": "**PvP Multi-Bot & Curve Fixes**\n`[*]` **Multi-Bot Circle Fix**: Gates `clashSpam` & `closeSpamCtx` to targeted balls (`isTgt`) or own `cloneReturn`, stopping premature parries on nearby bots\n`[~]` **Slow/Medium Cap**: Tightens `v < 140` `baseHiCap` to `0.20s` and `hookBallTarget` instant-signal threshold to `>= 140` speed\n`[*]` **FPS Pad**: Only adds `frameState` lead when FPS drops below `~55` or stutters"
+          "content": "**Unslop & Performance Fixes**\n`[*]` **Shared Hook Lifecycle**: Unified `__namecall` hook for **Veil** & **Hidden**; `S.unload()` now unhooks cleanly via `S.dead` check\n`[*]` **ESP Frame Cache**: Computes `myPos()` once per `stepEsp` frame instead of per entity\n`[~]` **Raycast Reuse**: Hoists a single `RaycastParams` & filter table for wall checks in `computeSpearAim` & `computeHiddenAim`\n`[~]` **Code Cleanup**: Consolidated shared `Drawing` setup (`ensureAimDrawing`) and survivor validation (`isValidAimSurvivor`)"
         },
         {
           "id": 741852963,
@@ -75,7 +75,7 @@
               "type": 2,
               "style": 5,
               "label": "View Commit",
-              "url": "https://github.com/88vt/nsmw-hub/commit/c4c34a2",
+              "url": "https://github.com/88vt/nsmw-hub/commit/fb94aea",
               "action_set_id": "369454495"
             }
           ]
