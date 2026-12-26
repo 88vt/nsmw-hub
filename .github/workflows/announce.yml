@@ -1,0 +1,83 @@
+name: Announce to Discord Webhook
+
+on:
+  workflow_dispatch:
+    inputs:
+      template_path:
+        description: Path to webhook JSON template
+        required: true
+        default: tools/discord_webhook_template.json
+        type: string
+
+jobs:
+  send-webhook:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Send Discord Components V2 webhook
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TEMPLATE_PATH: ${{ inputs.template_path }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, urllib.error, urllib.parse, urllib.request
+
+          url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+          if not url:
+              print("ERROR: DISCORD_WEBHOOK_URL secret is not set in GitHub Repository Secrets.", file=sys.stderr)
+              sys.exit(1)
+
+          path = os.environ["TEMPLATE_PATH"]
+          if not os.path.isfile(path):
+              print(f"ERROR: Template file not found: {path}", file=sys.stderr)
+              sys.exit(1)
+
+          with open(path, "r", encoding="utf-8") as f:
+              payload = json.load(f)
+
+          # Strip message-builder metadata before sending to Discord REST API
+          for k in ("variables", "actions"):
+              payload.pop(k, None)
+
+          def strip_builder_keys(node):
+              if isinstance(node, dict):
+                  node.pop("action_set_id", None)
+                  for v in node.values():
+                      strip_builder_keys(v)
+              elif isinstance(node, list):
+                  for item in node:
+                      strip_builder_keys(item)
+
+          strip_builder_keys(payload.get("components"))
+
+          parsed = urllib.parse.urlsplit(url)
+          qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+          qs["with_components"] = ["true"]
+          target = urllib.parse.urlunsplit((
+              parsed.scheme,
+              parsed.netloc,
+              parsed.path,
+              urllib.parse.urlencode(qs, doseq=True),
+              parsed.fragment,
+          ))
+
+          data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+          req = urllib.request.Request(
+              target,
+              data=data,
+              method="POST",
+              headers={
+                  "Content-Type": "application/json",
+                  "User-Agent": "nsmw-hub-webhook/1.0",
+              },
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  print(f"Webhook sent successfully (HTTP {resp.status})")
+          except urllib.error.HTTPError as e:
+              body = e.read().decode("utf-8", errors="replace")
+              print(f"ERROR: Discord returned HTTP {e.code}: {body}", file=sys.stderr)
+              sys.exit(1)
+          PY
