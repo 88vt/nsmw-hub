@@ -31,7 +31,7 @@
         {
           "id": 100002,
           "type": 10,
-          "content": "## Violence District\n-# `fb94aea`  •  Hidden Mark Aim, Shared Aim Hook & ESP Optimizations"
+          "content": "## Tale of Cultivation\n-# `bd69ce6`  •  New Game Support (`v1.5`)"
         },
         {
           "id": 584853216,
@@ -42,7 +42,7 @@
         {
           "id": 100003,
           "type": 10,
-          "content": "**Hidden Mark Aim (M2)**\n`[+]` **Hidden-Only Lock**: Activates for `Hidden` (`MorphedKiller` / `Hidden` attribute) via `preparem2`, `M2StartAC`, `M2` & `m2HitVM`\n`[+]` **Lock Timing**: `Windup` tracks smoothly from windup through dash; `Snap` aims freely until `M2` launch\n`[~]` **Dash Prediction**: Solves horizontal `Target Lead` using `HiddenMarkDash` timing (`41 st` / `0.4s`), `Aim FOV`, `Max Range` & `Wall Check`\n`[+]` **Lock HUD**: Center FOV circle, target snapline/dot & live `Mark State` label in **Killer**"
+          "content": "**Cultivation, Breakthroughs & Quests**\n`[+]` **Mini HUD (`TaleHUD`) & AFK Tracker**: Live Qi/Physique meters, Spirit Stones, Jade, HP, station, zone & session gain tracker\n`[+]` **Smart Auto Train**: Auto-picks highest unlocked station, prioritizes incomplete Breakthrough stat in `Auto` mode, auto-upgrades multiplier every `10s` & supports tool fallback\n`[+]` **Breakthrough & Trials**: Auto Qi/Physique Breakthrough, timed `BreakthroughTrial`, walking `SevenEmotions` trial solver, `HeartDemonArena` combat & `SevenStarsAltar`\n`[+]` **Quests & Rewards**: Auto Quest Runner (mob farming & NPC turn-in), Auto Claim Ready Quests, Daily & Playtime rewards"
         },
         {
           "id": 584853217,
@@ -53,7 +53,7 @@
         {
           "id": 100004,
           "type": 10,
-          "content": "**Unslop & Performance Fixes**\n`[*]` **Shared Hook Lifecycle**: Unified `__namecall` hook for **Veil** & **Hidden**; `S.unload()` now unhooks cleanly via `S.dead` check\n`[*]` **ESP Frame Cache**: Computes `myPos()` once per `stepEsp` frame instead of per entity\n`[~]` **Raycast Reuse**: Hoists a single `RaycastParams` & filter table for wall checks in `computeSpearAim` & `computeHiddenAim`\n`[~]` **Code Cleanup**: Consolidated shared `Drawing` setup (`ensureAimDrawing`) and survivor validation (`isValidAimSurvivor`)"
+          "content": "**Combat, World, Progression & AFK**\n`[+]` **Combat & Bosses**: Stabilized Auto Farm hover, Live Boss Farm with `Boss Interrupt`, full owned Skill Rotation, Combat Buffs, Auto Parry/Block, Evasive, Pressure Clash & Safezone Retreat\n`[+]` **World & Market**: Auto Perfect Mine, Mining Veins, Spirit Herbs, Buried Qi/Mounds, Soul Pouches/Reap, World/Inventory Chests & Map Combine, Heaven Stele & Ghost Market Watcher\n`[+]` **Progression**: Smart Pill Cycling (`Any Best` + `ActiveBuffs` check), Auto Cleanse Meridians, Merchant Best Manual Buy, Auto Equip/Refine Manual & Aptitude/Root Auto Roll\n`[+]` **AFK & Utility**: True Anti-AFK (disables `IdleRejoinClient` + `VirtualUser` pulse), AFK Low-VFX mode, Auto Dismiss Popups, Full ESP (Mobs/NPCs/Players/Stations/Herbs/Chests) & Travel/QiArea Teleports"
         },
         {
           "id": 741852963,
@@ -75,7 +75,7 @@
               "type": 2,
               "style": 5,
               "label": "View Commit",
-              "url": "https://github.com/88vt/nsmw-hub/commit/fb94aea",
+              "url": "https://github.com/88vt/nsmw-hub/commit/bd69ce6",
               "action_set_id": "369454495"
             }
           ]
