@@ -396,7 +396,7 @@ local function updateFramePad(dt, now)
 end
 
 local function nudgeTuneHi(delta)
-    tuneState.hi = math.clamp(tuneState.hi + delta, -0.04, 0.10)
+    tuneState.hi = math.clamp(tuneState.hi + delta, -0.04, 0.05)
     ST.tune = (tuneState.lo + tuneState.hi) * 0.5
 end
 
@@ -439,7 +439,7 @@ local function tuneTiming(now, lateCount, nFast, nTgt)
     local targetLo = -lateRate * 0.02
     tuneState.hi += math.clamp(targetHi - tuneState.hi, -0.01, 0.015)
     tuneState.lo += math.clamp(targetLo - tuneState.lo, -0.008, 0.008)
-    tuneState.hi = math.clamp(tuneState.hi, -0.04, 0.10)
+    tuneState.hi = math.clamp(tuneState.hi, -0.04, 0.05)
     tuneState.lo = math.clamp(tuneState.lo, -0.025, 0.02)
     ST.tune = (tuneState.lo + tuneState.hi) * 0.5
 end
@@ -1329,6 +1329,18 @@ end
 
 local BALL_Y_SCALE = 0.65
 
+local function ballVel(b)
+    local v = b.AssemblyLinearVelocity
+    local z = b:FindFirstChild("zoomies")
+    if z and z:IsA("LinearVelocity") then
+        local zv = z.VectorVelocity
+        if zv.Magnitude > v.Magnitude * 1.15 and zv.Magnitude >= 20 then
+            return zv
+        end
+    end
+    return v
+end
+
 local function ballDist(ballPos, mePos)
     local dx = ballPos.X - mePos.X
     local dy = (ballPos.Y - mePos.Y) * BALL_Y_SCALE
@@ -1496,23 +1508,41 @@ end
 local function computeTimingWindow(est, curving, missConf, isTraining)
     local extraLat = math.max(0, latency - baseLat)
     local lagK = math.clamp((est - 120) / 130, 0, 1)
-    local fPad = frameState.pad
-    local shift = extraLat + C.renderLag * lagK + fPad * 0.65
+    local fPad = frameState.hitchSec + math.max(0, frameState.ewma - 0.018) * 1.1
+    local shift = extraLat + C.renderLag * lagK + fPad * 0.45
     local lo = math.max(0.015, C.ttrLo + shift + tuneState.lo)
     local capBoost = math.max(0, tuneState.hi)
-    local hiCap = math.min(0.55, 0.22 + extraLat * 0.90 + fPad + capBoost)
+    local baseHiCap = est < 140 and 0.20 or 0.22
+    local hiCap = math.min(0.36, baseHiCap + extraLat * 0.85 + fPad * 0.5 + capBoost)
     local hi = math.min(hiCap, C.ttrHi + shift + tuneState.hi)
     local hiEff = hi
     if est > 260 and (missConf > 0.50 or curving) then
         local conf = curving and 0.72 or missConf
         local lead = (conf - 0.50) * 0.12 * math.clamp((est - 260) / 180, 0, 1)
-        hiEff = math.min(math.min(0.56, 0.26 + extraLat * 1.10 + fPad + capBoost), hi + lead)
+        hiEff = math.min(math.min(0.40, 0.26 + extraLat * 1.0 + fPad * 0.5 + capBoost), hi + lead)
     end
     if isTraining then
-        local trainHiExtra = math.clamp((est - 160) / 420, 0, 0.08) + (curving and 0.03 or 0)
-        hiEff = math.min(0.58, hiEff + trainHiExtra)
+        local trainHiExtra = math.clamp((est - 220) / 600, 0, 0.045) + (curving and 0.02 or 0)
+        hiEff = math.min(0.42, hiEff + trainHiExtra)
     end
     return lo, hiEff
+end
+
+local function computeBallTime(rem, est, vMag, tContact, trajT, acc, settled, curving, curvature)
+    local t = tContact or (rem / est)
+    local minPhysT = (rem / math.max(est, vMag, 1)) * 0.78
+    if acc > 35 and rem > 0 and settled then
+        local disc = est * est + 2 * acc * rem
+        if disc > 0 then
+            t = math.max(minPhysT, math.min(t, (-est + math.sqrt(disc)) / acc))
+        end
+    end
+    if trajT and trajT >= 0 then
+        local safeTraj = math.max(minPhysT, trajT)
+        local wTraj = (curving and (curvature or 1) > 1.08) and 0.80 or (tContact and 0.72 or 0.65)
+        t = math.clamp(t * (1 - wTraj) + safeTraj * wTraj, minPhysT, 1.5)
+    end
+    return t
 end
 
 local function onDeflectConfirmed(now, b, tag)
@@ -1575,10 +1605,14 @@ local function onDeflectConfirmed(now, b, tag)
         if pending.strict then
             local pMin = pending.minD or 99
             local pRange = pending.range or C.parryDistance
+            local dtMin = (pending.tMin or pending.t) - pending.t
             if pMin <= 7 then
-                nudgeTuneHi(0.015)
-            elseif pMin >= pRange + 26 and (pending.v0 or 0) < 180 then
-                nudgeTuneHi(-0.006)
+                nudgeTuneHi(0.010)
+            elseif pMin >= pRange + 22 or dtMin > (latency + frameState.pad + 0.22) then
+                nudgeTuneHi(-0.008)
+            else
+                tuneState.hi = tuneState.hi * 0.92
+                ST.tune = (tuneState.lo + tuneState.hi) * 0.5
             end
         end
         L(
@@ -1661,13 +1695,16 @@ local function resolve(now, r, h)
         -- apply the same slot lockout as the game and allow one emergency retry later
         -- only if the ball is still incoming after the lock.
         local minD = pending.minD or pending.d0 or 0
+        local dtMin = (pending.tMin or pending.t) - pending.t
         local whiffPenalty = ST.training and 0.08 or C.whiffLock
         lockUntil = math.max(lockUntil, pending.t + whiffPenalty)
         if (pending.range or C.parryDistance) + C.contactMargin + 4 < minD then
             earlyMissBall = b
             nudgeTuneHi(-0.015)
-        else
-            nudgeTuneHi(0.020)
+        elseif dtMin > (latency + frameState.pad + 0.24) then
+            nudgeTuneHi(-0.020)
+        elseif dtMin <= (latency + frameState.pad + 0.08) then
+            nudgeTuneHi(0.015)
         end
         L(
             string.format(
@@ -1954,15 +1991,19 @@ local function tryPress(now, b, r, h, reason, d0, st, interval, ttr)
     -- Clash/panic used to bypass this guard, which killed rapid rallies (Encrypted Clone).
     -- Exception: right after a confirmed point-blank deflect the gradient has not repainted
     -- yet, so honor the server success we just received for one immediate re-tap.
+    local trainPendingCleared = pending ~= nil
+        and (now - pending.t) >= 0.25
+        and (pending.minD or 99) <= ((pending.range or C.parryDistance) + C.contactMargin + 4)
     local trainSubRttBypass = ST.training
         and not (now <= lockUntil)
         and b ~= nil
         and b:GetAttribute("from") ~= lp.Name
+        and b.AssemblyLinearVelocity.Magnitude >= 220
         and pending ~= nil
         and pending.ball == b
-        and (now - pending.t) >= math.max(0.10, latency * 0.85)
+        and (now - pending.t) >= math.max(0.12, latency * 0.95)
         and b:GetAttribute("target") == lp.Name
-        and (ttr or 99) <= (latency + 0.08)
+        and (ttr or 99) <= (latency + (trainPendingCleared and 0.12 or 0.05))
     local kissBypass = (isFastReason and (now <= kissBypassUntil or ownDribbleReturn)) or trainSubRttBypass
     local slotReady, slotKnown = parrySlotReady()
     if C.cooldownGuard and reason ~= "autospam" and slotKnown and not slotReady and not kissBypass then
@@ -2350,7 +2391,7 @@ local function hookBallTarget(b)
         local pos = b.Position
         local ballRad = math.min(b.Size.X, b.Size.Z) * 0.5
         local d = math.min(math.max(0, ballDist(pos, me) - ballRad), math.max(0, ballDist(pos, myPred) - ballRad))
-        local v = b.AssemblyLinearVelocity
+        local v = ballVel(b)
         local stalled = updateStall(st, pos, now, v.Magnitude)
         if stalled or (v.Magnitude < 5 and d > 6) then
             return
@@ -2405,10 +2446,11 @@ local function hookBallTarget(b)
             and not fromMe
             and not singularityActive(now)
             and approachV > C.minClosing
+            and (approachV >= 140 or (training and d <= range + 16))
             and (training or (approachV >= 160 and (C.minReactionMs or 0) <= 0 and (C.skipChance or 0) <= 0))
         then
             local tSig = ballContactTime(pos, v, me, myVel, range + ballRad) or ((d - range) / approachV)
-            local _, hiEff = computeTimingWindow(approachV, false, 0.6, training)
+            local _, hiEff = computeTimingWindow(approachV, false, 0, training)
             if tSig >= 0 and tSig <= hiEff and d <= pressCap(approachV, true, hiEff) then
                 tryPress(now, b, r, h, "Predictive", d, st, C.cooldownMs / 1000, tSig)
             end
@@ -2871,7 +2913,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function(dt)
                 local dPred = math.max(0, ballDist(pos, myPred) - ballRad)
                 -- Use the closer of current vs latency-predicted player position (handles running/jumping into ball)
                 local d = math.min(dNow, dPred)
-                local v = b.AssemblyLinearVelocity
+                local v = ballVel(b)
                 local tgtName = b:GetAttribute("target")
                 local isTgt = tgtName == lp.Name
                 local st = stateOf(b, now)
@@ -3162,13 +3204,13 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function(dt)
                     and not tgtDribbler
                     and (v.Magnitude >= 5 or d <= 6)
                     and d <= math.min(14, C.clashDist)
-                    and (isTgt or cloneReturn or now <= kissProximityUntil or now <= clashState.activeUntil)
+                    and (isTgt or cloneReturn or (now <= kissBypassUntil and d <= 8))
                     and (d <= 8 or enemyNear <= math.max(14, C.clashEnemyDist) or cloneNearD <= 14)
                 then
                     kissMacroActive = true
                 end
 
-                local panicRange = range + C.contactMargin + ((training and latency or extraLat) + frameState.pad) * math.min(math.max(0, approachV), 340)
+                local panicRange = range + C.contactMargin + (latency + frameState.pad) * math.min(math.max(0, approachV), 340)
                 if freshClose and d <= kissBallCap + 6 then
                     panicRange = math.max(panicRange, kissBallCap + 6)
                 end
@@ -3185,6 +3227,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function(dt)
                 end
 
                 local closeSpamCtx = (not dribbleOn and not tgtDribbler)
+                    and (isTgt or cloneReturn or (now <= kissBypassUntil and d <= 8))
                     and (d <= math.min(14, C.clashDist))
                     and (d <= 8 or enemyNear <= math.max(14, C.clashEnemyDist) or cloneNearD <= 14)
                     and (now <= kissProximityUntil or now <= clashState.activeUntil)
@@ -3217,7 +3260,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function(dt)
                     and (
                         isTgt
                         or cloneReturn
-                        or (cloneNearD <= 6 and d <= 10 and (now <= kissBypassUntil or now <= kissProximityUntil))
+                        or (cloneNearD <= 6 and d <= 10 and now <= kissBypassUntil)
                     )
                 then
                     cloneRushWanted = true
@@ -3284,8 +3327,8 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function(dt)
                                 end
                             else
                                 local approaching = decreasing ~= false
-                                -- In training, never let stale pre-bounce net/decreasing veto an actively closing ball.
-                                if training and inst > C.minClosing then
+                                -- In training or close range (d <= 28), never let stale pre-curve net/decreasing veto an actively closing ball.
+                                if (training or d <= 28) and inst > C.minClosing then
                                     approaching = true
                                 elseif net and inst < 80 then
                                     local netFloor = math.min(C.minNet, math.max(4, inst * 0.30))
@@ -3311,40 +3354,31 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function(dt)
                                     if curving and inst >= (training and C.minClosing or math.max(C.minClosing, v.Magnitude * 0.35)) then
                                         est = math.max(est, v.Magnitude * (training and 0.80 or 0.72))
                                     end
-                                    -- Track smoothed closing acceleration (clamp spike after bot hit)
-                                    if st.prevInst and st.prevInstT then
+                                    -- Track smoothed closing acceleration only across actively approaching frames
+                                    if st.prevInst and st.prevInst > C.minClosing and inst > C.minClosing and st.prevInstT then
                                         local dtA = now - st.prevInstT
                                         if dtA >= 0.012 and dtA <= 0.15 then
-                                            local rawA = math.clamp((inst - st.prevInst) / dtA, -300, 600)
+                                            local rawA = math.clamp((inst - st.prevInst) / dtA, -150, 220)
                                             st.accel = (st.accel or 0) * 0.75 + rawA * 0.25
                                         end
+                                    else
+                                        st.accel = 0
                                     end
                                     st.prevInst = inst
                                     st.prevInstT = now
 
                                     if est > C.minClosing then
-                                        local rem = math.max(0, d - range)
-                                        local t = tContact or (rem / est)
-                                        local acc = st.accel or 0
-                                        -- Only apply quadratic accel after ball settles (>60ms) to avoid 1-frame post-hit spikes at d=160+
-                                        if
-                                            acc > 35
-                                            and rem > 0
-                                            and (d <= 100 or training or (now - st.tgtSince >= 0.06 and decreasing))
-                                        then
-                                            local disc = est * est + 2 * acc * rem
-                                            if disc > 0 then
-                                                t = math.min(t, (-est + math.sqrt(disc)) / acc)
-                                            end
-                                        end
-                                        if trajT and trajT >= 0 then
-                                            if curving and (curvature or 1) > 1.08 and trajT < t then
-                                                t = math.clamp(trajT, 0, 1.5)
-                                            else
-                                                local wTraj = tContact and 0.72 or 0.65
-                                                t = math.clamp(t * (1 - wTraj) + trajT * wTraj, 0, 1.5)
-                                            end
-                                        end
+                                        local t = computeBallTime(
+                                            math.max(0, d - range),
+                                            est,
+                                            v.Magnitude,
+                                            tContact,
+                                            trajT,
+                                            st.accel or 0,
+                                            now - st.tgtSince >= 0.06 and decreasing,
+                                            curving,
+                                            curvature
+                                        )
 
                                         -- Universal ping + renderLag compensation (auto-resolves 15ms..500ms ping)
                                         local lo, hiEff = computeTimingWindow(est, curving, missConf, training)
@@ -3355,7 +3389,7 @@ G.BBAP_CONN = RunService.RenderStepped:Connect(function(dt)
                                             and not curving
                                             and (not net or net > est * 0.45)
 
-                                        local slowOk = est > 80 or d <= range * 2.2
+                                        local slowOk = est > 60 or d <= range + math.max(12, est * (latency + 0.14))
                                         if C.minReactionMs > 0 then
                                             local wait = (C.minReactionMs / 1000) - (now - st.tgtSince)
                                             if wait > 0 and wait <= (t - lo) then
@@ -5377,6 +5411,19 @@ if remotesFolder then
             end
             if pending and pending.ball then
                 local b = pending.ball
+                local age = now - pending.t
+                local farBall = (pending.minD or pending.d0 or 0) > (pending.range or C.parryDistance) + 12
+                if age < math.min(0.035, latency * 0.45) and farBall and (pending.v0 or 0) >= 220 then
+                    -- Delayed ParrySuccess from a superseded high-speed press; reset cooldown
+                    -- without clearing the active press or re-arming st.handled prematurely.
+                    ST.deflect = ST.deflect + 1
+                    readyAt = now
+                    nextPressAt = now
+                    lockUntil = 0
+                    lastDeflectAt = now
+                    L(string.format("RESULT DEFLECT (stale ack %.0fms min=%.0f)", age * 1000, pending.minD or 0))
+                    return
+                end
                 onDeflectConfirmed(now, b, " parry-success")
                 -- Point-blank clash: re-tap in the same signal tick instead of waiting for the
                 -- next RenderStepped frame. The opposing bot/clone can volley the ball back in
