@@ -4,6 +4,8 @@ local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Lighting = game:GetService("Lighting")
 local CollectionService = game:GetService("CollectionService")
+local RunService = game:GetService("RunService")
+local TeleportService = game:GetService("TeleportService")
 
 local LP = Players.LocalPlayer
 if not LP then
@@ -141,12 +143,11 @@ S.currentName = "-"
 S.lastPlay = "-"
 S.lastError = ""
 S.playCount = 0
-S.slotCount = 0
 S.pendingRender = true
 S.lastAutoAt = 0
 
-S.refreshAll = nil
-S.refreshSoon = nil
+S.refreshAll = function() end
+S.refreshSoon = function() end
 S.macroChk = nil
 S.muting = false
 S.equipHook = nil
@@ -184,7 +185,7 @@ S.eventTargetDist = nil
 S.eventTargetKind = nil
 S.eventTargetLastTp = 0
 S.eventTargetAttempts = 0
-S.eventSkip = {}
+S.eventSkip = setmetatable({}, { __mode = "k" })
 S.eventElfTouched = setmetatable({}, { __mode = "k" })
 S.eventAutoStatus = "-"
 S.eventAutoChk = nil
@@ -207,7 +208,6 @@ S.cosList = nil
 S.cosById = nil
 S.cosWorn = {}
 S.cosWornOrder = {}
-S.cosLast = "-"
 S.cosError = ""
 S.cosPendingRender = true
 
@@ -219,7 +219,6 @@ S.carryCurrentId = 0
 S.carryCurrentName = "-"
 S.carryMode = "carry"
 S.carryPartner = false
-S.carryLast = "-"
 S.carryError = ""
 S.carrySlotWrote = nil
 S.carryRegOn = true
@@ -290,6 +289,80 @@ local function isRagdolled()
         return false
     end
     return rig:GetAttribute("RagdollJointed") == true
+end
+
+local function isElfModel(m)
+    if not m or not m:IsA("Model") then
+        return false
+    end
+    local team = m:GetAttribute("Team")
+    if team == "Fleer" or m:GetAttribute("RoundFleer") == true then
+        return true
+    end
+    local ok, tagged = pcall(function()
+        return CollectionService:HasTag(m, "TouchReward")
+    end)
+    return ok and tagged == true
+end
+
+local function isBotModel(m)
+    if not m or not m:IsA("Model") or isElfModel(m) then
+        return false
+    end
+    local team = m:GetAttribute("Team")
+    return team == "Nextbot"
+        or m:GetAttribute("AI") == true
+        or (team ~= "PlayerTeam" and not Players:FindFirstChild(m.Name))
+end
+
+local function isBoostModel(model)
+    if not model or not model:IsA("Model") then
+        return false
+    end
+    local nm = tostring(model.Name or "")
+    if nm:find("Speed") or nm:find("Jump") or nm:find("Invinc") then
+        return true
+    end
+    if model:FindFirstChild("Milk", true) or model:FindFirstChild("Milk2", true) then
+        return true
+    end
+    for _, key in ipairs({ "RewardType", "Subtype", "SubType", "Type", "TicketType" }) do
+        local ok, v = pcall(function()
+            return model:GetAttribute(key)
+        end)
+        if ok and type(v) == "string" then
+            local low = v:lower()
+            if low:find("speed") or low:find("jump") or low:find("invinc") then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function safeTeleport(lc, targetPos, height)
+    if not lc or not lc.PrimaryPart or not lc.Model then
+        return false
+    end
+    local dest = targetPos + Vector3.new(0, height or 2, 0)
+    local cur = lc.PrimaryPart.Position
+    local dir = Vector3.new(targetPos.X - cur.X, 0, targetPos.Z - cur.Z)
+    local cf = dir.Magnitude > 0.1 and CFrame.lookAt(dest, dest + dir.Unit)
+        or CFrame.new(dest) * (lc.Model:GetPivot() - lc.Model:GetPivot().Position)
+    if CharacterService and type(CharacterService.RunTask) == "function" then
+        if pcall(function()
+            CharacterService:RunTask(lc, "Teleport", { cf, true })
+        end) then
+            return true
+        end
+    end
+    return pcall(function()
+        lc.Model:PivotTo(cf)
+        if lc.PrimaryPart then
+            lc.PrimaryPart.CFrame = cf
+            lc.PrimaryPart.AssemblyLinearVelocity = Vector3.zero
+        end
+    end)
 end
 
 local StateInfo = need(
@@ -2317,8 +2390,7 @@ function playEmote(id, quiet)
     attachEmoteAura(auraId)
 
     if type(handle.Update) == "function" then
-        local RSvc = game:GetService("RunService")
-        S.emoteUpdConn = RSvc.Heartbeat:Connect(function(dt)
+        S.emoteUpdConn = RunService.Heartbeat:Connect(function(dt)
             if S.dead or S.current ~= handle or handle.Active == false then
                 if S.emoteUpdConn then
                     pcall(function()
@@ -2520,14 +2592,12 @@ function playCarry(id, quiet)
     local _, byId = carryItems()
     local entry = byId and byId[id]
     S.carryCurrentName = (type(entry) == "table" and entry.name) or tostring(id)
-    S.carryLast = S.carryCurrentName
     S.carryError = ""
 
     local auraId = skinValue(id) or id
     S.carryAuraCleanup = attachRootAura(auraId, rig)
     if type(handle) == "table" and type(handle.Update) == "function" then
-        local RSvc = game:GetService("RunService")
-        S.carryUpdConn = RSvc.Heartbeat:Connect(function(dt)
+        S.carryUpdConn = RunService.Heartbeat:Connect(function(dt)
             if S.dead or S.carryCurrent ~= handle or handle.Active == false then
                 if S.carryUpdConn then
                     pcall(function()
@@ -3760,6 +3830,9 @@ local function buildUI()
                 espDowned = false,
                 espPlayers = false,
                 espCollectables = false,
+                espStars = false,
+                espBoosts = false,
+                espElf = false,
                 espHighlight = true,
                 espDistance = true,
                 espTracers = false,
@@ -3772,6 +3845,12 @@ local function buildUI()
                 fovValue = 90,
                 noShake = false,
                 shakeConn = nil,
+                unlockZoom = false,
+                maxZoom = 120,
+                zoomOrig = nil,
+                freeCam = false,
+                freeCamSpeed = 70,
+                freeCamConn = nil,
                 speedHud = false,
                 hudLbl = nil,
                 fovOrig = nil,
@@ -3800,6 +3879,8 @@ local function buildUI()
             local visColPlayer = Color3.fromRGB(110, 205, 255)
             local visColTicket = Color3.fromRGB(255, 215, 90)
             local visColCollect = Color3.fromRGB(190, 140, 255)
+            local visColElf = Color3.fromRGB(95, 255, 130)
+            local visColBoost = Color3.fromRGB(115, 235, 255)
 
             local function getCameraService()
                 if CameraService then
@@ -3819,6 +3900,9 @@ local function buildUI()
                     or visState.espDowned
                     or visState.espPlayers
                     or visState.espCollectables
+                    or visState.espStars
+                    or visState.espBoosts
+                    or visState.espElf
                     or visState.dangerAlert
                     or visState.espTracers
                     or visState.speedHud
@@ -3841,8 +3925,7 @@ local function buildUI()
                 if visState.shakeConn then
                     return
                 end
-                local RSvc = game:GetService("RunService")
-                visState.shakeConn = RSvc.RenderStepped:Connect(function()
+                visState.shakeConn = RunService.RenderStepped:Connect(function()
                     if S.dead or not visState.noShake then
                         visClearShake()
                         return
@@ -3879,8 +3962,7 @@ local function buildUI()
                 if visState.tracerConn then
                     return
                 end
-                local RSvc = game:GetService("RunService")
-                visState.tracerConn = RSvc.RenderStepped:Connect(function()
+                visState.tracerConn = RunService.RenderStepped:Connect(function()
                     if S.dead or not visState.espTracers then
                         visClearTracers()
                         return
@@ -4309,14 +4391,26 @@ local function buildUI()
                 if playersFolder then
                     for _, m in ipairs(playersFolder:GetChildren()) do
                         if m:IsA("Model") then
-                            local team = m:GetAttribute("Team")
-                            local isBot = team == "Nextbot"
-                                or m:GetAttribute("AI") == true
-                                or (team ~= "PlayerTeam" and not Players:FindFirstChild(m.Name))
+                            local isElf = isElfModel(m)
+                            local isBot = not isElf and isBotModel(m)
                             local part = visModelPart(m)
                             if part then
                                 local dist = (part.Position - origin).Magnitude
-                                if isBot then
+                                if isElf then
+                                    if visState.espElf then
+                                        keep[m] = true
+                                        local elfTag = (not m.Name:lower():find("elf", 1, true)) and "[ELF]" or nil
+                                        wanted[#wanted + 1] = {
+                                            key = m,
+                                            adornee = part,
+                                            hlTarget = m,
+                                            text = visFormatTag(m.Name, elfTag, dist),
+                                            color = visColElf,
+                                            dist = dist,
+                                            prio = 2,
+                                        }
+                                    end
+                                elseif isBot then
                                     counts.bots = counts.bots + 1
                                     if dist < nearDist then
                                         nearDist = dist
@@ -4380,10 +4474,17 @@ local function buildUI()
                     end
                 end
 
-                if visState.espCollectables then
+                if visState.espCollectables or visState.espStars or visState.espBoosts then
                     local effects = workspace:FindFirstChild("Effects")
                     local function addCollectable(obj, isTicket)
                         if not (obj:IsA("Model") or obj:IsA("BasePart")) then
+                            return
+                        end
+                        local boost = isTicket and isBoostModel(obj) or false
+                        local want = visState.espCollectables
+                            or (isTicket and not boost and visState.espStars)
+                            or (isTicket and boost and visState.espBoosts)
+                        if not want then
                             return
                         end
                         local part = visModelPart(obj)
@@ -4393,12 +4494,15 @@ local function buildUI()
                         counts.cols = counts.cols + 1
                         local dist = (part.Position - origin).Magnitude
                         keep[obj] = true
+                        local label = isTicket and obj.Name == "Visual" and (boost and "Boost" or "Star") or obj.Name
+                        local tag = isTicket and obj.Name ~= "Visual" and (boost and "[BOOST]" or "[STAR]") or nil
+                        local col = isTicket and (boost and visColBoost or visColTicket) or visColCollect
                         wanted[#wanted + 1] = {
                             key = obj,
                             adornee = part,
                             hlTarget = obj,
-                            text = visFormatTag(obj.Name, nil, dist),
-                            color = (isTicket or obj.Name == "Token") and visColTicket or visColCollect,
+                            text = visFormatTag(label, tag, dist),
+                            color = col,
                             dist = dist,
                             prio = 3,
                         }
@@ -4657,12 +4761,93 @@ local function buildUI()
                 visState.fullbright = false
                 visState.noFog = false
                 visState.fovEnabled = false
+            local function visApplyZoom()
+                if visState.unlockZoom then
+                    if not visState.zoomOrig then
+                        visState.zoomOrig = {
+                            maxZoom = LP.CameraMaxZoomDistance,
+                            mode = LP.CameraMode,
+                        }
+                    end
+                    LP.CameraMode = Enum.CameraMode.Classic
+                    LP.CameraMaxZoomDistance = visState.maxZoom
+                elseif visState.zoomOrig then
+                    local o = visState.zoomOrig
+                    visState.zoomOrig = nil
+                    pcall(function()
+                        LP.CameraMaxZoomDistance = o.maxZoom
+                        LP.CameraMode = o.mode
+                    end)
+                end
+            end
+
+            local function visSyncFreeCam()
+                if not visState.freeCam then
+                    if visState.freeCamConn then
+                        pcall(function()
+                            visState.freeCamConn:Disconnect()
+                        end)
+                        visState.freeCamConn = nil
+                    end
+                    local cam = workspace.CurrentCamera
+                    if cam and cam.CameraType == Enum.CameraType.Scriptable then
+                        cam.CameraType = Enum.CameraType.Custom
+                    end
+                    return
+                end
+                if visState.freeCamConn then
+                    return
+                end
+                local cam = workspace.CurrentCamera
+                if not cam then
+                    return
+                end
+                local cf = cam.CFrame
+                cam.CameraType = Enum.CameraType.Scriptable
+                visState.freeCamConn = RunService.RenderStepped:Connect(function(dt)
+                    if S.dead or not visState.freeCam then
+                        visSyncFreeCam()
+                        return
+                    end
+                    local c = workspace.CurrentCamera
+                    if not c then
+                        return
+                    end
+                    c.CameraType = Enum.CameraType.Scriptable
+                    local move = Vector3.zero
+                    if UserInputService:IsKeyDown(Enum.KeyCode.W) then move += cf.LookVector end
+                    if UserInputService:IsKeyDown(Enum.KeyCode.S) then move -= cf.LookVector end
+                    if UserInputService:IsKeyDown(Enum.KeyCode.D) then move += cf.RightVector end
+                    if UserInputService:IsKeyDown(Enum.KeyCode.A) then move -= cf.RightVector end
+                    if UserInputService:IsKeyDown(Enum.KeyCode.E) then move += Vector3.new(0, 1, 0) end
+                    if UserInputService:IsKeyDown(Enum.KeyCode.Q) then move -= Vector3.new(0, 1, 0) end
+                    local delta = UserInputService:GetMouseDelta()
+                    if UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+                        local yaw = CFrame.Angles(0, -delta.X * 0.004, 0)
+                        local pitch = CFrame.Angles(-delta.Y * 0.004, 0, 0)
+                        cf = CFrame.new(cf.Position) * yaw * (cf - cf.Position) * pitch
+                    end
+                    local spd = visState.freeCamSpeed * (UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) and 2 or 1)
+                    if move.Magnitude > 0 then
+                        cf = cf + move.Unit * spd * dt
+                    end
+                    c.CFrame = cf
+                end)
+            end
+
                 visState.noShake = false
+                visState.unlockZoom = false
+                visState.freeCam = false
                 visState.speedHud = false
+                local prevMute = S.muting
+                S.muting = true
                 for _, w in pairs(visChk) do
                     setTicked(w, false)
                 end
+                S.muting = prevMute
                 visClearShake()
+                visSyncFreeCam()
+                visApplyZoom()
                 visDropGui()
                 visApplyLighting()
                 visApplyFov()
@@ -4718,6 +4903,42 @@ local function buildUI()
                     end
                     visState.espCollectables = v and true or false
                     say("collectables esp " .. (visState.espCollectables and "on" or "off"))
+                    S.refreshSoon()
+                end,
+            })
+            local _, chkStars = chk(vEsp, {
+                Label = "Stars ESP (Event Stars)",
+                Value = visState.espStars,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.espStars = v and true or false
+                    say("stars esp " .. (visState.espStars and "on" or "off"))
+                    S.refreshSoon()
+                end,
+            })
+            local _, chkBoosts = chk(vEsp, {
+                Label = "Boosts ESP (Speed, Jump, Invincibility)",
+                Value = visState.espBoosts,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.espBoosts = v and true or false
+                    say("boosts esp " .. (visState.espBoosts and "on" or "off"))
+                    S.refreshSoon()
+                end,
+            })
+            local _, chkElf = chk(vEsp, {
+                Label = "Elf ESP (Event Fleer)",
+                Value = visState.espElf,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.espElf = v and true or false
+                    say("elf esp " .. (visState.espElf and "on" or "off"))
                     S.refreshSoon()
                 end,
             })
@@ -4834,6 +5055,53 @@ local function buildUI()
                     S.refreshSoon()
                 end,
             })
+            local _, chkZoom = chk(camera, {
+                Label = "Third-Person / Zoom Unlock",
+                Value = visState.unlockZoom,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.unlockZoom = v and true or false
+                    visApplyZoom()
+                    S.refreshSoon()
+                end,
+            })
+            sld(camera, {
+                Label = "Max Zoom Distance",
+                Value = visState.maxZoom,
+                MinValue = 20,
+                MaxValue = 300,
+                Format = "%.0f",
+                Callback = function(_, v)
+                    visState.maxZoom = math.floor(v + 0.5)
+                    if visState.unlockZoom then
+                        visApplyZoom()
+                    end
+                end,
+            })
+            local _, chkFreeCam = chk(camera, {
+                Label = "FreeCam (Hold RMB to look, WASD/QE, P hotkey)",
+                Value = visState.freeCam,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.freeCam = v and true or false
+                    visSyncFreeCam()
+                    S.refreshSoon()
+                end,
+            })
+            sld(camera, {
+                Label = "FreeCam Speed",
+                Value = visState.freeCamSpeed,
+                MinValue = 20,
+                MaxValue = 200,
+                Format = "%.0f",
+                Callback = function(_, v)
+                    visState.freeCamSpeed = math.floor(v + 0.5)
+                end,
+            })
             sld(camera, {
                 Label = "Base FOV",
                 Value = visState.fovValue,
@@ -4862,16 +5130,23 @@ local function buildUI()
             visChk.down = chkDown
             visChk.plr = chkPlr
             visChk.col = chkCol
+            visChk.stars = chkStars
+            visChk.boosts = chkBoosts
+            visChk.elf = chkElf
             visChk.tracer = chkTracer
             visChk.danger = chkDanger
             visChk.fb = chkFb
             visChk.fog = chkFog
             visChk.fov = chkFov
             visChk.shake = chkShake
+            visChk.zoom = chkZoom
+            visChk.freeCam = chkFreeCam
             visChk.hud = chkHud
             S.visChk = visChk
             S.visSyncTracers = visSyncTracers
             S.visSyncShake = visSyncShake
+            S.visApplyZoom = visApplyZoom
+            S.visSyncFreeCam = visSyncFreeCam
 
             local visFrame = visTop.page.group
             local visSeen = {}
@@ -4933,7 +5208,7 @@ local function buildUI()
         })
     end
 
-    local autoTop, automation = dashboard(T.Auto, "Automation", { "Gameplay", "Idle", "Rewards", "Config" })
+    local autoTop, automation = dashboard(T.Auto, "Automation", { "Gameplay", "Idle", "Rewards", "Server", "Config" })
     local a1 = automation("Idle", "Idle emote")
     local _, setAutoStatus = textLabel(a1, "-", "Idle emote status")
     S.autoIdleChk = chk(a1, {
@@ -5005,6 +5280,9 @@ local function buildUI()
             local cfgFile = "nsmw_evade.json"
 
             S.autoRevive = false
+            S.autoReviveTp = false
+            S.afkSafeSpot = false
+            S.autoClaimDaily = false
             S.autoVote = false
             S.autoVoteSlot = 1
             local lastVotedRound = false
@@ -5165,6 +5443,28 @@ local function buildUI()
                 end,
             })
             S.autoReviveChk = chkRevive
+            local _, chkReviveTp = chk(aGame, {
+                Label = "Auto Revive TP (teleport to downed, revive, return)",
+                Value = S.autoReviveTp,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    S.autoReviveTp = v and true or false
+                    say("auto revive tp " .. (S.autoReviveTp and "on" or "off"))
+                end,
+            })
+            local _, chkAfkSafe = chk(aGame, {
+                Label = "AFK Safe Spot (TP up when Nextbot approaches)",
+                Value = S.afkSafeSpot,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    S.afkSafeSpot = v and true or false
+                    say("afk safe spot " .. (S.afkSafeSpot and "on" or "off"))
+                end,
+            })
             local gRow = hbox(aGame, 26, 6)
             btnIn(gRow, tab, {
                 Text = "Revive nearest",
@@ -5227,6 +5527,21 @@ local function buildUI()
 
             local aRew = automation("Rewards", "Daily rewards & codes")
             local _, setRewStatus = textLabel(aRew, "daily login & promo codes")
+            local _, chkAutoDaily = chk(aRew, {
+                Label = "Auto-Claim Daily Login on load",
+                Value = S.autoClaimDaily,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    S.autoClaimDaily = v and true or false
+                    if S.autoClaimDaily then
+                        local ok, why = claimDaily()
+                        setRewStatus(why)
+                        say("daily: " .. tostring(why), ok and "info" or "warn")
+                    end
+                end,
+            })
             btn(aRew, {
                 Text = "Claim Daily Login",
                 Size = UDim2.fromOffset(150, 26),
@@ -5256,6 +5571,54 @@ local function buildUI()
                 end,
             })
 
+            local aSrv = automation("Server", "Rejoin & server hop")
+            local _, setSrvStatus = textLabel(aSrv, "current place: " .. tostring(game.PlaceId))
+            local srvRow = hbox(aSrv, 26, 6)
+            btnIn(srvRow, tab, {
+                Text = "Rejoin Server",
+                Size = UDim2.fromOffset(125, 26),
+                LayoutOrder = 1,
+                Callback = function()
+                    setSrvStatus("rejoining...")
+                    pcall(function()
+                        TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LP)
+                    end)
+                end,
+            })
+            btnIn(srvRow, tab, {
+                Text = "Server Hop (Low Pop)",
+                Size = UDim2.fromOffset(155, 26),
+                LayoutOrder = 2,
+                Callback = function()
+                    setSrvStatus("searching servers...")
+                    task.spawn(function()
+                        local url = string.format(
+                            "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=50",
+                            game.PlaceId
+                        )
+                        local ok, res = pcall(function()
+                            return HttpService:JSONDecode(game:HttpGet(url))
+                        end)
+                        if ok and type(res) == "table" and type(res.data) == "table" then
+                            for _, srv in ipairs(res.data) do
+                                if
+                                    type(srv) == "table"
+                                    and srv.id ~= game.JobId
+                                    and (tonumber(srv.playing) or 999) < (tonumber(srv.maxPlayers) or 0)
+                                then
+                                    setSrvStatus("hopping to " .. tostring(srv.playing) .. " players")
+                                    pcall(function()
+                                        TeleportService:TeleportToPlaceInstance(game.PlaceId, srv.id, LP)
+                                    end)
+                                    return
+                                end
+                            end
+                        end
+                        setSrvStatus("no open server found")
+                    end)
+                end,
+            })
+
             local aCfg = automation("Config", "Configuration · nsmw_evade.json")
             local _, setCfgStatus =
                 textLabel(aCfg, (type(writefile) == "function") and "ready" or "file api unavailable")
@@ -5271,6 +5634,9 @@ local function buildUI()
                         espDowned = vis.espDowned,
                         espPlayers = vis.espPlayers,
                         espCollectables = vis.espCollectables,
+                        espStars = vis.espStars,
+                        espBoosts = vis.espBoosts,
+                        espElf = vis.espElf,
                         espTracers = vis.espTracers,
                         espHighlight = vis.espHighlight,
                         espDistance = vis.espDistance,
@@ -5281,6 +5647,9 @@ local function buildUI()
                         fovEnabled = vis.fovEnabled,
                         fovValue = vis.fovValue,
                         noShake = vis.noShake,
+                        unlockZoom = vis.unlockZoom,
+                        maxZoom = vis.maxZoom,
+                        freeCamSpeed = vis.freeCamSpeed,
                         speedHud = vis.speedHud,
                     } or nil,
                     macro = mc and {
@@ -5296,6 +5665,9 @@ local function buildUI()
                     ms = ms and {
                         bhopNative = ms.bhopNative,
                         noEmoteSlow = ms.noEmoteSlow,
+                        noSlowdown = ms.noSlowdown,
+                        flySpeed = ms.flySpeed,
+                        autoDodge = ms.autoDodge,
                         speedMult = ms.speedMult,
                         jumpHeight = ms.jumpHeight,
                         jumpCap = ms.jumpCap,
@@ -5306,6 +5678,9 @@ local function buildUI()
                         autoEvery = S.autoEvery,
                         autoFixRag = S.autoFixRag,
                         autoRevive = S.autoRevive,
+                        autoReviveTp = S.autoReviveTp,
+                        afkSafeSpot = S.afkSafeSpot,
+                        autoClaimDaily = S.autoClaimDaily,
                         autoVote = S.autoVote,
                         autoVoteSlot = S.autoVoteSlot,
                     },
@@ -5371,6 +5746,15 @@ local function buildUI()
                     if vc.col then
                         setTicked(vc.col, v.espCollectables)
                     end
+                    if vc.stars then
+                        setTicked(vc.stars, v.espStars)
+                    end
+                    if vc.boosts then
+                        setTicked(vc.boosts, v.espBoosts)
+                    end
+                    if vc.elf then
+                        setTicked(vc.elf, v.espElf)
+                    end
                     if vc.tracer then
                         setTicked(vc.tracer, v.espTracers)
                     end
@@ -5389,6 +5773,9 @@ local function buildUI()
                     if vc.shake then
                         setTicked(vc.shake, v.noShake)
                     end
+                    if vc.zoom then
+                        setTicked(vc.zoom, v.unlockZoom)
+                    end
                     if vc.hud then
                         setTicked(vc.hud, v.speedHud)
                     end
@@ -5397,6 +5784,9 @@ local function buildUI()
                     end
                     if S.visApplyFov then
                         pcall(S.visApplyFov)
+                    end
+                    if S.visApplyZoom then
+                        pcall(S.visApplyZoom)
                     end
                     if S.visSyncTracers then
                         pcall(S.visSyncTracers)
@@ -5435,6 +5825,12 @@ local function buildUI()
                     if mschk.noEmoteSlow then
                         setTicked(mschk.noEmoteSlow, ms.noEmoteSlow)
                     end
+                    if mschk.noSlowdown then
+                        setTicked(mschk.noSlowdown, ms.noSlowdown)
+                    end
+                    if mschk.autoDodge then
+                        setTicked(mschk.autoDodge, ms.autoDodge)
+                    end
                     if S.moveStatsApply then
                         pcall(S.moveStatsApply, false)
                     end
@@ -5453,6 +5849,21 @@ local function buildUI()
                     if type(a.autoRevive) == "boolean" then
                         S.autoRevive = a.autoRevive
                         setTicked(chkRevive, S.autoRevive)
+                    end
+                    if type(a.autoReviveTp) == "boolean" then
+                        S.autoReviveTp = a.autoReviveTp
+                        setTicked(chkReviveTp, S.autoReviveTp)
+                    end
+                    if type(a.afkSafeSpot) == "boolean" then
+                        S.afkSafeSpot = a.afkSafeSpot
+                        setTicked(chkAfkSafe, S.afkSafeSpot)
+                    end
+                    if type(a.autoClaimDaily) == "boolean" then
+                        S.autoClaimDaily = a.autoClaimDaily
+                        setTicked(chkAutoDaily, S.autoClaimDaily)
+                        if S.autoClaimDaily then
+                            pcall(claimDaily)
+                        end
                     end
                     if type(a.autoVote) == "boolean" then
                         S.autoVote = a.autoVote
@@ -5549,6 +5960,54 @@ local function buildUI()
                         local ok = reviveNearest(10)
                         if ok then
                             lastReviveAt = os.clock()
+                        end
+                    end
+                    if S.autoReviveTp and (os.clock() - lastReviveAt) >= 2.0 then
+                        local tag = findNearestDowned(2500)
+                        local lc = localChar()
+                        if tag and lc and lc.PrimaryPart then
+                            local origPos = lc.PrimaryPart.Position
+                            local plrs = workspace:FindFirstChild("Players")
+                            local targetM
+                            if plrs then
+                                for _, m in ipairs(plrs:GetChildren()) do
+                                    if m:GetAttribute("Tag") == tag then
+                                        targetM = m
+                                        break
+                                    end
+                                end
+                            end
+                            if targetM and targetM.PrimaryPart then
+                                safeTeleport(lc, targetM.PrimaryPart.Position, 2)
+                                task.wait(0.15)
+                                local ok = reviveNearest(16)
+                                if ok then
+                                    lastReviveAt = os.clock()
+                                end
+                                task.wait(0.15)
+                                safeTeleport(lc, origPos, 2)
+                            end
+                        end
+                    end
+                    if S.afkSafeSpot and not S.eventAutoCollect then
+                        local lc = localChar()
+                        local plrs = workspace:FindFirstChild("Players")
+                        if lc and lc.PrimaryPart and plrs and lc.DataRegistry then
+                            local okD, downed = pcall(function()
+                                return lc.DataRegistry:Get("Downed")
+                            end)
+                            if not (okD and downed == true) then
+                                local pos = lc.PrimaryPart.Position
+                                local dangerRange = (S.vis and S.vis.dangerRange) or 45
+                                for _, m in ipairs(plrs:GetChildren()) do
+                                    if isBotModel(m) and m.PrimaryPart then
+                                        if (m.PrimaryPart.Position - pos).Magnitude <= dangerRange then
+                                            safeTeleport(lc, pos + Vector3.new(0, 65, 0), 0)
+                                            break
+                                        end
+                                    end
+                                end
+                            end
                         end
                     end
                     if S.autoVote then
@@ -5715,6 +6174,11 @@ local function buildUI()
             local MS = {
                 bhopNative = false,
                 noEmoteSlow = false,
+                noSlowdown = false,
+                fly = false,
+                flySpeed = 65,
+                noclip = false,
+                autoDodge = false,
                 speedMult = 1.0,
                 jumpHeight = 3.0,
                 jumpCap = 1,
@@ -5837,6 +6301,7 @@ local function buildUI()
             local function msIsCustom()
                 return MS.bhopNative
                     or MS.noEmoteSlow
+                    or MS.noSlowdown
                     or math.abs(MS.speedMult - 1.0) > 0.01
                     or math.abs(MS.jumpHeight - 3.0) > 0.05
                     or MS.jumpCap ~= 1
@@ -5896,6 +6361,15 @@ local function buildUI()
                     elseif not msc.SpeedChanges or msc.SpeedChanges.Emote == nil then
                         MS.emoteStats, MS.previousEmoteSpeed = nil, nil
                     end
+                    if MS.noSlowdown and type(msc.SpeedChanges) == "table" then
+                        for k, val in pairs(msc.SpeedChanges) do
+                            if k ~= "NSMW" and k ~= "Emote" and type(val) == "number" and val < 1 then
+                                pcall(function()
+                                    msc:SpeedChange(k, 1)
+                                end)
+                            end
+                        end
+                    end
                 else
                     MS.touched = false
                     st.BhopEnabled = MS.orig.BhopEnabled
@@ -5912,13 +6386,20 @@ local function buildUI()
             local function resetMoveStats()
                 MS.bhopNative = false
                 MS.noEmoteSlow = false
+                MS.noSlowdown = false
+                MS.fly = false
+                MS.noclip = false
+                MS.autoDodge = false
                 MS.speedMult = 1.0
                 MS.jumpHeight = 3.0
                 MS.jumpCap = 1
                 MS.airStrafe = 182
+                local prevMute = S.muting
+                S.muting = true
                 for _, w in pairs(msChk) do
                     setTicked(w, false)
                 end
+                S.muting = prevMute
                 applyMoveStats(true)
                 say("movement stats reset")
             end
@@ -6440,6 +6921,59 @@ local function buildUI()
                     applyMoveStats(false)
                 end,
             })
+            local _, chkNoSlow = chk(msBox, {
+                Label = "No Slowdown (Carry / Water / Map debuffs)",
+                Value = MS.noSlowdown,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    MS.noSlowdown = v and true or false
+                    applyMoveStats(false)
+                end,
+            })
+            local _, chkAutoDodge = chk(msBox, {
+                Label = "Auto-Dodge Nextbot (E-Dash / TP away in danger range)",
+                Value = MS.autoDodge,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    MS.autoDodge = v and true or false
+                end,
+            })
+            local _, chkFly = chk(msBox, {
+                Label = "Fly (hotkey: G, Space/Ctrl for up/down)",
+                Value = MS.fly,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    MS.fly = v and true or false
+                    say("fly " .. (MS.fly and "on" or "off"))
+                end,
+            })
+            sld(msBox, {
+                Label = "Fly speed",
+                Value = MS.flySpeed,
+                MinValue = 20,
+                MaxValue = 200,
+                Format = "%.0f",
+                Callback = function(_, v)
+                    MS.flySpeed = math.floor(v + 0.5)
+                end,
+            })
+            local _, chkNoclip = chk(msBox, {
+                Label = "Noclip (hotkey: N)",
+                Value = MS.noclip,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    MS.noclip = v and true or false
+                    say("noclip " .. (MS.noclip and "on" or "off"))
+                end,
+            })
             sld(msBox, {
                 Label = "Speed multiplier",
                 Value = MS.speedMult,
@@ -6491,9 +7025,76 @@ local function buildUI()
             })
             msChk.bhopNative = chkNativeBhop
             msChk.noEmoteSlow = chkNoEmoteSlow
+            msChk.noSlowdown = chkNoSlow
+            msChk.autoDodge = chkAutoDodge
+            msChk.fly = chkFly
+            msChk.noclip = chkNoclip
             S.moveStatsChk = msChk
             S.moveStatsApply = applyMoveStats
             S.moveStatsReset = resetMoveStats
+
+            local lastDodgeAt = 0
+            conn(RunService.RenderStepped:Connect(function()
+                if S.dead or not MS.fly then
+                    return
+                end
+                local _, _, _, hrp = mvRig()
+                local cam = workspace.CurrentCamera
+                if not (hrp and cam) then
+                    return
+                end
+                local move = Vector3.zero
+                if UserInputService:IsKeyDown(Enum.KeyCode.W) then move += cam.CFrame.LookVector end
+                if UserInputService:IsKeyDown(Enum.KeyCode.S) then move -= cam.CFrame.LookVector end
+                if UserInputService:IsKeyDown(Enum.KeyCode.D) then move += cam.CFrame.RightVector end
+                if UserInputService:IsKeyDown(Enum.KeyCode.A) then move -= cam.CFrame.RightVector end
+                if UserInputService:IsKeyDown(Enum.KeyCode.Space) then move += Vector3.new(0, 1, 0) end
+                if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then move -= Vector3.new(0, 1, 0) end
+                hrp.AssemblyLinearVelocity = move.Magnitude > 0 and (move.Unit * MS.flySpeed) or Vector3.new(0, 0.5, 0)
+            end))
+
+            conn(RunService.Stepped:Connect(function()
+                if S.dead or not MS.noclip then
+                    return
+                end
+                local lc = localChar()
+                if lc and lc.Model then
+                    for _, p in ipairs(lc.Model:GetDescendants()) do
+                        if p:IsA("BasePart") and p.CanCollide then
+                            p.CanCollide = false
+                        end
+                    end
+                end
+            end))
+
+            loop(function()
+                while alive() do
+                    task.wait(0.15)
+                    if alive() and MS.autoDodge and (os.clock() - lastDodgeAt) >= 0.8 then
+                        local lc = localChar()
+                        local plrs = workspace:FindFirstChild("Players")
+                        if lc and lc.PrimaryPart and plrs then
+                            local pos = lc.PrimaryPart.Position
+                            local range = (S.vis and S.vis.dangerRange) or 45
+                            for _, m in ipairs(plrs:GetChildren()) do
+                                if isBotModel(m) and m.PrimaryPart then
+                                    local delta = pos - m.PrimaryPart.Position
+                                    if delta.Magnitude <= range then
+                                        lastDodgeAt = os.clock()
+                                        local ok = triggerEDash()
+                                        if not ok then
+                                            local dir = Vector3.new(delta.X, 0, delta.Z)
+                                            local away = dir.Magnitude > 0.1 and dir.Unit or Vector3.new(0, 0, 1)
+                                            safeTeleport(lc, pos + away * 35, 3)
+                                        end
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end)
 
             conn(UserInputService.InputBegan:Connect(function(input, processed)
                 if processed or UserInputService:GetFocusedTextBox() then
@@ -6524,6 +7125,27 @@ local function buildUI()
                         clearDir(ac)
                     end
                     say("macro slide " .. (MC.slide and "on" or "off"))
+                    return
+                end
+                if kc == Enum.KeyCode.G and (not edKey or edKey.code ~= Enum.KeyCode.G) then
+                    MS.fly = not MS.fly
+                    setTicked(chkFly, MS.fly)
+                    say("fly " .. (MS.fly and "on" or "off"))
+                    return
+                end
+                if kc == Enum.KeyCode.N then
+                    MS.noclip = not MS.noclip
+                    setTicked(chkNoclip, MS.noclip)
+                    say("noclip " .. (MS.noclip and "on" or "off"))
+                    return
+                end
+                if kc == Enum.KeyCode.P and S.vis and S.visSyncFreeCam then
+                    S.vis.freeCam = not S.vis.freeCam
+                    if S.visChk and S.visChk.freeCam then
+                        setTicked(S.visChk.freeCam, S.vis.freeCam)
+                    end
+                    S.visSyncFreeCam()
+                    say("freecam " .. (S.vis.freeCam and "on" or "off"))
                     return
                 end
                 if kc == Enum.KeyCode.B and (anyMacroLoop() or MC.edash) then
@@ -6698,7 +7320,7 @@ local function buildUI()
             local headH = touch and 30 or 24
             local btnW = touch and 68 or 60
             local btnH = touch and 44 or 30
-            local DANGER_DIST = 24
+            local dangerDist = 24
             local prettyNames = {}
             local lastText = {}
 
@@ -7069,8 +7691,6 @@ local function buildUI()
                         autoLast = os.clock()
                         autoTried[action] = true
                         local ok, err = pcall(read, "Revives", "Purchase", action)
-                        S.survivalStatus = ok and ("Requested " .. action:lower() .. " with Voucher")
-                            or "Auto action failed"
                         gui:notify({
                             type = ok and "info" or "warning",
                             title = "Auto " .. action,
@@ -7083,7 +7703,6 @@ local function buildUI()
                         autoLast = os.clock()
                         autoTried[action] = true
                         local ok, err = pressOffer(adButton)
-                        S.survivalStatus = ok and ("Opened Watch Ad for " .. action:lower()) or "Auto action failed"
                         gui:notify({
                             type = ok and "info" or "warning",
                             title = "Auto " .. action,
@@ -7362,6 +7981,7 @@ local function buildUI()
                     S.eventAutoCollect = v and true or false
                     if not S.eventAutoCollect then
                         S.eventTarget, S.eventTargetLabel, S.eventTargetDist, S.eventTargetKind = nil, nil, nil, nil
+                        table.clear(S.eventSkip)
                         S.eventAutoStatus = "Off"
                     end
                     say("event auto-collect " .. (S.eventAutoCollect and "on" or "off"))
@@ -8068,40 +8688,24 @@ local function buildUI()
                 return nil
             end
 
-            local function isBoostModel(model)
-                local nm = tostring(model.Name or "")
-                if nm:find("Speed") or nm:find("Jump") or nm:find("Invinc") then
-                    return true
+            local function findNearBot(origin, maxDist)
+                local folder = workspace:FindFirstChild("Players")
+                if not folder then
+                    return nil, math.huge
                 end
-                if model:FindFirstChild("Milk", true) or model:FindFirstChild("Milk2", true) then
-                    return true
-                end
-                for _, key in ipairs({ "RewardType", "Subtype", "SubType", "Type", "TicketType" }) do
-                    local ok, v = pcall(function()
-                        return model:GetAttribute(key)
-                    end)
-                    if ok and type(v) == "string" then
-                        local low = v:lower()
-                        if low:find("speed") or low:find("jump") or low:find("invinc") then
-                            return true
+                local nearName, nearDist = nil, maxDist or math.huge
+                for _, m in ipairs(folder:GetChildren()) do
+                    if isBotModel(m) then
+                        local pos = partPos(m)
+                        if pos then
+                            local d = (pos - origin).Magnitude
+                            if d < nearDist then
+                                nearName, nearDist = m.Name, d
+                            end
                         end
                     end
                 end
-                return false
-            end
-
-            local function isElfModel(m)
-                if not m or not m:IsA("Model") then
-                    return false
-                end
-                local team = m:GetAttribute("Team")
-                if team == "Fleer" or m:GetAttribute("RoundFleer") == true then
-                    return true
-                end
-                local ok, tagged = pcall(function()
-                    return CollectionService:HasTag(m, "TouchReward")
-                end)
-                return ok and tagged == true
+                return nearName, nearDist
             end
 
             local function findElf(origin)
@@ -8130,32 +8734,6 @@ local function buildUI()
                 return best, bestPos, bestDist
             end
 
-            local function findNearBot(origin, maxDist)
-                local folder = workspace:FindFirstChild("Players")
-                if not folder then
-                    return nil, math.huge
-                end
-                local nearName, nearDist = nil, maxDist or math.huge
-                for _, m in ipairs(folder:GetChildren()) do
-                    if m:IsA("Model") and not isElfModel(m) then
-                        local team = m:GetAttribute("Team")
-                        local isBot = team == "Nextbot"
-                            or m:GetAttribute("AI") == true
-                            or (team ~= "PlayerTeam" and not Players:FindFirstChild(m.Name))
-                        if isBot then
-                            local pos = partPos(m)
-                            if pos then
-                                local d = (pos - origin).Magnitude
-                                if d < nearDist then
-                                    nearName, nearDist = m.Name, d
-                                end
-                            end
-                        end
-                    end
-                end
-                return nearName, nearDist
-            end
-
             local function macroActive()
                 local mc = S.macro
                 if type(mc) ~= "table" then
@@ -8168,39 +8746,6 @@ local function buildUI()
                     or mc.slideHop == true
                     or mc.wallhop == true
                     or mc.spam == true
-            end
-
-            local function teleportTo(lc, targetPos, height)
-                if not lc or not lc.PrimaryPart or not lc.Model then
-                    return false
-                end
-                local dest = targetPos + Vector3.new(0, height or 2, 0)
-                local cur = lc.PrimaryPart.Position
-                local dir = Vector3.new(targetPos.X - cur.X, 0, targetPos.Z - cur.Z)
-                local cf
-                if dir.Magnitude > 0.1 then
-                    cf = CFrame.lookAt(dest, dest + dir.Unit)
-                else
-                    local base = lc.Model:GetPivot()
-                    cf = CFrame.new(dest) * (base - base.Position)
-                end
-                local ok = false
-                if CharacterService and type(CharacterService.RunTask) == "function" then
-                    ok = pcall(function()
-                        CharacterService:RunTask(lc, "Teleport", { cf, true })
-                    end)
-                end
-                if ok then
-                    return true
-                end
-                ok = pcall(function()
-                    lc.Model:PivotTo(cf)
-                    if lc.PrimaryPart then
-                        lc.PrimaryPart.CFrame = cf
-                        lc.PrimaryPart.AssemblyLinearVelocity = Vector3.zero
-                    end
-                end)
-                return ok
             end
 
             local function syncHelpers()
@@ -8541,7 +9086,7 @@ local function buildUI()
 
                         if not pause and origin then
                             local now = tickNow
-                            local nearName, nearDist = findNearBot(origin, DANGER_DIST)
+                            local nearName, nearDist = findNearBot(origin, dangerDist)
                             if nearName then
                                 pause =
                                     string.format("Nextbot nearby: %s (%d studs)", nearName, math.floor(nearDist + 0.5))
@@ -8555,7 +9100,7 @@ local function buildUI()
                                 local current = S.eventTarget
                                 if current and current:IsDescendantOf(workspace) then
                                     local pos = partPos(current)
-                                    if pos and not findNearBot(pos, DANGER_DIST) then
+                                    if pos and not findNearBot(pos, dangerDist) then
                                         pick, pickPos, pickDist = current, pos, (pos - origin).Magnitude
                                         pickLabel, pickKind = S.eventTargetLabel, S.eventTargetKind
                                     end
@@ -8563,7 +9108,7 @@ local function buildUI()
                                 if not pick then
                                     local elf, elfPos = findElf(origin)
                                     if elf and elfPos then
-                                        if findNearBot(elfPos, DANGER_DIST) then
+                                        if findNearBot(elfPos, dangerDist) then
                                             S.eventSkip[elf] = now + 5
                                         else
                                             pick, pickPos, pickDist, pickLabel, pickKind =
@@ -8587,7 +9132,7 @@ local function buildUI()
                                                 if allow and (not skipUntil or skipUntil <= now) then
                                                     local d = (pos - origin).Magnitude
                                                     if d < pickDist then
-                                                        local botName = findNearBot(pos, DANGER_DIST)
+                                                        local botName = findNearBot(pos, dangerDist)
                                                         if botName then
                                                             S.eventSkip[m] = now + 5
                                                             nearBotBlocked = true
@@ -8645,7 +9190,7 @@ local function buildUI()
                                             else
                                                 S.eventTargetLastTp = now
                                                 S.eventTargetAttempts += 1
-                                                local okTp = teleportTo(lc, pickPos, pickKind == "Elf" and 1 or 2)
+                                                local okTp = safeTeleport(lc, pickPos, pickKind == "Elf" and 1 or 2)
                                                 S.eventAutoStatus = okTp
                                                         and string.format(
                                                             "Checking %s · attempt %d/4",
@@ -8700,7 +9245,6 @@ local function buildUI()
                 end
             end
         end
-        S.slotCount = slots
         refreshEmotes(lo)
         local state = "-"
         if lc then
@@ -8882,7 +9426,7 @@ S.teardown = function(fromUi)
     S.eventDirty = false
     S.eventTarget, S.eventTargetLabel, S.eventTargetDist, S.eventTargetKind = nil, nil, nil, nil
     S.eventElfTouched = setmetatable({}, { __mode = "k" })
-    S.eventSkip = {}
+    S.eventSkip = setmetatable({}, { __mode = "k" })
     S.eventBusy, S.eventBuyToken = nil, nil
     pcall(stopEmote)
     pcall(stopCarry)
@@ -8923,6 +9467,10 @@ S.teardown = function(fromUi)
         end)
     end
     S.conns = {}
+    for _, t in ipairs(S.loops) do
+        pcall(task.cancel, t)
+    end
+    S.loops = {}
     if not fromUi and gui and gui.unload then
         pcall(function()
             gui:unload()
