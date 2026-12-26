@@ -31,7 +31,7 @@
         {
           "id": 100002,
           "type": 10,
-          "content": "## Violence District\n-# `f43467c`  •  ESP 3D Aura, HUD Overhaul & Bug Fixes"
+          "content": "## Violence District\n-# `a93c765`  •  Veil Silent Aim, Multi-Item Auto Parry & Event ESP"
         },
         {
           "id": 584853216,
@@ -42,7 +42,7 @@
         {
           "id": 100003,
           "type": 10,
-          "content": "**ESP & HUD**\n`[+]` **ESP Style**: `3D Aura` *(default)*, `2D Box`, `Both`, `Label Only`\n`[+]` **3D Chams**: 30-slot priority `Highlight`.  3D vault frames\n`[*]` **Detection**: Fixed entity cache, 6-limb bounds & full map scan\n`[~]` **Radar HUD**: Circular scope, FOV cone, killer halo & rim clamp\n`[~]` **Generator HUD**: Live remaining count, per-gen bars & aligned icons"
+          "content": "**Veil Spear Aim & Survivor Combat**\n`[+]` **Aim Part**: `Head` *(default)* / `Body` with wall-check fallback\n`[~]` **Ballistics**: Compensates `SpawnOffset`, half-ping, jump drop & EMA velocity\n`[+]` **Lock HUD**: `Camera Smooth` slider, FOV lock color & target snapline/dot\n`[*]` **Spear Hook Fix**: Preserves `setnamecallmethod` so throws never lock `Animations`\n`[+]` **Auto Parry**: `Auto` mode supports `Parrying Dagger`, `Riot Shield`, `Twist of Fate`, `Holy Water` & `Shadow Clone`"
         },
         {
           "id": 584853217,
@@ -53,7 +53,7 @@
         {
           "id": 100004,
           "type": 10,
-          "content": "**Fixes & QoL**\n`[*]` **Auto Heal Self**: Works while knocked/downed (`10–50 HP`)\n`[*]` **No Collision**: Uses `PlayerNo` group (no floor fall-through)\n`[*]` **Epilepsy Mode**: Fixed inverted toggle (`epilepsymode = true`)\n`[*]` **Self Unhook**: Pulses only during Hook Phase 1 (`HookCount < 3`)\n`[*]` **State Guards**: Fixed `WalkSpeed` slider, `Auto Vault` & `Auto Unhook`\n`[~]` **Emotes**: Translated UI to English\n`[-]` **Auto Wiggle**: Removed (unsupported by game)"
+          "content": "**ESP & Ability Detection**\n`[+]` **Christmas Event ESP**: `Christmas Gift ESP` (`GIFT` & `XMAS TREE`, Lobby filtered)\n`[+]` **Clone Detection**: Separates `ShadowClone` as `FAKE CLONE` (excluded from aim & attack assist)\n`[+]` **Ability States**: Flags `DISGUISED`, `INVIS` & `UNDETECTABLE` on characters\n`[*]` **Unslop & Guards**: Added `ItemLocked` check, killer-role guard & `O(1)` item lookup"
         },
         {
           "id": 741852963,
@@ -75,7 +75,7 @@
               "type": 2,
               "style": 5,
               "label": "View Commit",
-              "url": "https://github.com/88vt/nsmw-hub/commit/f43467c",
+              "url": "https://github.com/88vt/nsmw-hub/commit/a93c765",
               "action_set_id": "369454495"
             }
           ]
