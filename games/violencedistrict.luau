@@ -169,7 +169,6 @@ local S = {
     lastVault = 0,
     lastScan = 0,
     lastSlow = 0,
-    traps = {},
     skillCount = 0,
     skillLastGoal = nil,
     skillLastFiredAt = 0,
@@ -187,7 +186,6 @@ local S = {
     spearChargeSeq = nil,
     spearChargeAt = nil,
     spearCircle = nil,
-    spearTrack = {},
     spearTarget = nil,
     spearHookInstalled = false,
     spearStateRemote = nil,
@@ -381,22 +379,6 @@ local function remoteAt(...)
         end
     end
     return node
-end
-
-local function guiParent()
-    local ok, hui = pcall(function()
-        return gethui and gethui()
-    end)
-    if ok and hui then
-        return hui
-    end
-    local ok2, cg = pcall(function()
-        return game:GetService("CoreGui")
-    end)
-    if ok2 and cg then
-        return cg
-    end
-    return LP:FindFirstChildOfClass("PlayerGui")
 end
 
 local function partOf(inst)
@@ -707,6 +689,29 @@ end
 
 -- ── Entity cache ──────────────────────────────────────────────────────────────
 
+local function espAdorneeOf(inst)
+    if not inst or not inst.Parent then
+        return nil
+    end
+    if inst:IsA("Model") then
+        return inst
+    end
+    if inst:IsA("BasePart") then
+        if inst.Transparency < 0.95 then
+            return inst
+        end
+        local p = inst.Parent
+        if p and p:IsA("Model") then
+            for _, d in ipairs(p:GetDescendants()) do
+                if d:IsA("BasePart") and d.Transparency < 0.95 then
+                    return p
+                end
+            end
+        end
+    end
+    return nil
+end
+
 local function isWorldEntity(inst, ch)
     if not inst or not inst:IsDescendantOf(workspace) or inst == ch then
         return false
@@ -793,7 +798,7 @@ local function scanCache(now)
             local root = m:IsA("BasePart") and m or (m:FindFirstChild("GeneratorBody") or m:FindFirstChild("RootPart") or partOf(m))
             if root then
                 seenG[m] = true
-                generators[#generators + 1] = { model = m, root = root }
+                generators[#generators + 1] = { model = m, root = root, adornee = espAdorneeOf(m) }
             end
         end
     end
@@ -801,7 +806,12 @@ local function scanCache(now)
         addGen(m)
     end
     local mapFolder = workspace:FindFirstChild("Map")
-    if mapFolder then
+    local genFolder = mapFolder and mapFolder:FindFirstChild("Generators")
+    if genFolder then
+        for _, m in ipairs(genFolder:GetChildren()) do
+            addGen(m)
+        end
+    elseif mapFolder then
         for _, d in ipairs(mapFolder:GetDescendants()) do
             if d:IsA("Model") and d.Name == "Generator" and (d:GetAttribute("RepairProgress") ~= nil or d:FindFirstChild("GeneratorBody")) then
                 addGen(d)
@@ -814,9 +824,21 @@ local function scanCache(now)
     local function addPallet(m)
         if (m:IsA("Model") or m:IsA("BasePart")) and isWorldEntity(m, ch) and not seenP[m] then
             local intact = m:FindFirstChild("Intact")
-            local pMesh = intact and intact:FindFirstChild("Pallet", true)
+            local pMesh = (intact and intact:FindFirstChild("Pallet", true)) or m:FindFirstChild("Pallet", true)
             local brokenM = m:FindFirstChild("Broken")
             local bMesh = brokenM and brokenM:FindFirstChild("Pallet_Broken", true)
+            local broken = (bMesh and bMesh:IsA("BasePart") and bMesh.Transparency < 0.75)
+                or (pMesh and pMesh:IsA("BasePart") and pMesh.Transparency > 0.75)
+                or CollectionService:HasTag(m, "Blocked")
+            local dropped = not broken and m:FindFirstChild("PalletPointSlide", true) ~= nil
+            if not broken and not dropped then
+                for _, d in ipairs(m:GetDescendants()) do
+                    if CollectionService:HasTag(d, "PalletPointSlide") then
+                        dropped = true
+                        break
+                    end
+                end
+            end
             local root = m:IsA("BasePart") and m
                 or (bMesh and bMesh.Transparency < 0.75 and bMesh)
                 or pMesh
@@ -825,7 +847,13 @@ local function scanCache(now)
                 or partOf(m)
             if root then
                 seenP[m] = true
-                pallets[#pallets + 1] = { model = m, root = root }
+                pallets[#pallets + 1] = {
+                    model = m,
+                    root = root,
+                    broken = broken,
+                    dropped = dropped,
+                    adornee = not broken and espAdorneeOf(m) or nil,
+                }
             end
         end
     end
@@ -865,7 +893,8 @@ local function scanCache(now)
     local function addExit(p)
         if p:IsA("BasePart") and p:IsDescendantOf(workspace) and not seenE[p] then
             seenE[p] = true
-            exits[#exits + 1] = { part = p, label = "EXIT" }
+            local adornee = (p.Parent and p.Parent:IsA("Model") and p.Parent) or espAdorneeOf(p)
+            exits[#exits + 1] = { part = p, label = "EXIT", adornee = adornee }
         end
     end
     for _, p in ipairs(CollectionService:GetTagged("ExitPoint")) do
@@ -879,7 +908,16 @@ local function scanCache(now)
     local hooks = {}
     for _, p in ipairs(CollectionService:GetTagged("HookPoint")) do
         if p:IsA("BasePart") and p:IsDescendantOf(workspace) then
-            hooks[#hooks + 1] = { part = p }
+            local scourge = false
+            if p.Parent then
+                for k, v in pairs(p.Parent:GetAttributes()) do
+                    if v == true and string.sub(k, 1, 11) == "ScourgeHook" then
+                        scourge = true
+                        break
+                    end
+                end
+            end
+            hooks[#hooks + 1] = { part = p, scourge = scourge, adornee = espAdorneeOf(p) }
         end
     end
     cache.hooks = hooks
@@ -890,7 +928,7 @@ local function scanCache(now)
             local root = m:IsA("BasePart") and m or (m:FindFirstChild("hitbox") or partOf(m))
             if root then
                 seenT[m] = true
-                traps[#traps + 1] = { model = m, root = root }
+                traps[#traps + 1] = { model = m, root = root, adornee = espAdorneeOf(m) }
             end
         end
     end
@@ -902,7 +940,7 @@ local function scanCache(now)
             local root = partOf(inst)
             if root then
                 seenI[inst] = true
-                items[#items + 1] = { inst = inst, root = root, label = "ITEM · " .. tostring(inst.Name) }
+                items[#items + 1] = { inst = inst, root = root, label = "ITEM · " .. tostring(inst.Name), adornee = espAdorneeOf(inst) }
             end
         end
     end
@@ -911,7 +949,7 @@ local function scanCache(now)
             local root = partOf(inst)
             if root then
                 seenI[inst] = true
-                items[#items + 1] = { inst = inst, root = root, label = "PUMPKIN" }
+                items[#items + 1] = { inst = inst, root = root, label = "PUMPKIN", adornee = espAdorneeOf(inst) }
             end
         end
     end
@@ -1431,29 +1469,6 @@ local function syncBoxAdornment(part, color)
     end)
 end
 
-local function espAdorneeOf(inst)
-    if not inst or not inst.Parent then
-        return nil
-    end
-    if inst:IsA("Model") then
-        return inst
-    end
-    if inst:IsA("BasePart") then
-        if inst.Transparency < 0.95 then
-            return inst
-        end
-        local p = inst.Parent
-        if p and p:IsA("Model") then
-            for _, d in ipairs(p:GetDescendants()) do
-                if d:IsA("BasePart") and d.Transparency < 0.95 then
-                    return p
-                end
-            end
-        end
-    end
-    return nil
-end
-
 local function clearEspDrawings()
     for key in pairs(S.espEntries) do
         removeEspEntry(key)
@@ -1723,7 +1738,7 @@ local function stepEsp()
                     "gen",
                     text,
                     done and colors.exit or colors.generator,
-                    espAdorneeOf(model),
+                    g.adornee,
                     3,
                     nil,
                     "generator"
@@ -1735,23 +1750,7 @@ local function stepEsp()
         for _, g in ipairs(cache.pallets or {}) do
             local model = g.model
             if g.root and g.root.Parent then
-                local intact = model:FindFirstChild("Intact")
-                local pIntact = (intact and intact:FindFirstChild("Pallet", true)) or model:FindFirstChild("Pallet", true)
-                local brokenModel = model:FindFirstChild("Broken")
-                local pBroken = brokenModel and brokenModel:FindFirstChild("Pallet_Broken", true)
-                local broken = (pBroken and pBroken:IsA("BasePart") and pBroken.Transparency < 0.75)
-                    or (pIntact and pIntact:IsA("BasePart") and pIntact.Transparency > 0.75)
-                    or CollectionService:HasTag(model, "Blocked")
-                local dropped = not broken and model:FindFirstChild("PalletPointSlide", true) ~= nil
-                if not broken and not dropped then
-                    for _, d in ipairs(model:GetDescendants()) do
-                        if CollectionService:HasTag(d, "PalletPointSlide") then
-                            dropped = true
-                            break
-                        end
-                    end
-                end
-                local tagText = broken and "PALLET · BROKEN" or (dropped and "PALLET · DROPPED" or "PALLET")
+                local tagText = g.broken and "PALLET · BROKEN" or (g.dropped and "PALLET · DROPPED" or "PALLET")
                 local d = math.floor((g.root.Position - myPos()).Magnitude + 0.5)
                 drawEntry(
                     model,
@@ -1759,7 +1758,7 @@ local function stepEsp()
                     "small",
                     string.format("%s · %dm", tagText, d),
                     colors.pallet,
-                    not broken and espAdorneeOf(model) or nil,
+                    g.adornee,
                     5,
                     nil,
                     "pallet"
@@ -1791,14 +1790,13 @@ local function stepEsp()
             if e.part and e.part.Parent then
                 local d = math.floor((e.part.Position - myPos()).Magnitude + 0.5)
                 local ready = CollectionService:HasTag(e.part, "ExitPoint")
-                local exitAdornee = (e.part.Parent and e.part.Parent:IsA("Model") and e.part.Parent) or espAdorneeOf(e.part)
                 drawEntry(
                     e.part,
                     e.part.Position,
                     "small",
                     string.format(ready and "EXIT · READY · %dm" or "EXIT · %dm", d),
                     colors.exit,
-                    exitAdornee,
+                    e.adornee,
                     3,
                     nil,
                     "exit"
@@ -1810,22 +1808,13 @@ local function stepEsp()
         for _, h in ipairs(cache.hooks or {}) do
             if h.part and h.part.Parent then
                 local d = math.floor((h.part.Position - myPos()).Magnitude + 0.5)
-                local scourge = false
-                if h.part.Parent then
-                    for k, v in pairs(h.part.Parent:GetAttributes()) do
-                        if v == true and string.sub(k, 1, 11) == "ScourgeHook" then
-                            scourge = true
-                            break
-                        end
-                    end
-                end
                 drawEntry(
                     h.part,
                     h.part.Position,
                     "small",
-                    string.format(scourge and "HOOK · SCOURGE · %dm" or "HOOK · %dm", d),
+                    string.format(h.scourge and "HOOK · SCOURGE · %dm" or "HOOK · %dm", d),
                     colors.hook,
-                    espAdorneeOf(h.part),
+                    h.adornee,
                     5,
                     nil,
                     "hook"
@@ -1843,7 +1832,7 @@ local function stepEsp()
                     "small",
                     string.format("TRAP · %dm", d),
                     colors.trap,
-                    espAdorneeOf(t.model),
+                    t.adornee,
                     4,
                     nil,
                     "trap"
@@ -1861,7 +1850,7 @@ local function stepEsp()
                     "small",
                     string.format("%s · %dm", it.label, d),
                     colors.item,
-                    espAdorneeOf(it.inst),
+                    it.adornee,
                     4,
                     nil,
                     "item"
@@ -3454,7 +3443,7 @@ local function teleportTo(pos, label)
     return ok, ok and ("teleported: " .. tostring(label)) or "teleport failed"
 end
 
-local function nearestOf(list, kind)
+local function nearestOf(list)
     local root = myRoot()
     if not root then
         return nil
@@ -3473,7 +3462,7 @@ local function nearestOf(list, kind)
 end
 
 local function tpGenerator()
-    local p = nearestOf(S.cache.generators or {}, "generator")
+    local p = nearestOf(S.cache.generators or {})
     if not p then
         return false, "no generator found"
     end
@@ -3481,7 +3470,7 @@ local function tpGenerator()
 end
 
 local function tpExit()
-    local p = nearestOf(S.cache.exits or {}, "exit")
+    local p = nearestOf(S.cache.exits or {})
     if not p then
         return false, "no exit found"
     end
@@ -4438,7 +4427,7 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
     ui:create_settings({
         version = S.version,
         description = "Violence District hub: tagged ESP, radar, generator tracker, survivor skill-check and rescue helpers, killer attack assist, visual comfort and utility.",
-        notes = "Native input helpers are used first for skill checks, self-unhook and wiggle. Remote signatures were reversed from the client; server validation is not guaranteed. DWYOR — automation and client teleports carry account risk.",
+        notes = "Native input helpers are used first for skill checks and self-unhook. Remote signatures were reversed from the client; server validation is not guaranteed. DWYOR — automation and client teleports carry account risk.",
     })
 
     pcall(function()
@@ -4475,11 +4464,11 @@ local function step()
     pcall(stepSpearAim, now)
     pcall(stepAutoVault, now)
     pcall(stepEmoteGuard)
-    pcall(stepNoCollide)
     pcall(applySpeed)
     pcall(applyFov)
     if now - S.lastSlow >= 0.4 then
         S.lastSlow = now
+        pcall(stepNoCollide)
         pcall(applyLighting)
         pcall(applyFog)
         pcall(applyGuiHide)
