@@ -191,6 +191,42 @@ local function buildTrialEvents(schedule)
     return events
 end
 
+local fivePhases = { "Wood", "Fire", "Earth", "Metal", "Water" }
+local fivePhaseIndex = { Wood = 1, Fire = 2, Earth = 3, Metal = 4, Water = 5 }
+
+local function inkWashAnswer(fromPhase, rel)
+    local idx = fivePhaseIndex[fromPhase]
+    if not idx then
+        return nil
+    end
+    if rel == "gen" then
+        return fivePhases[(idx % 5) + 1]
+    elseif rel == "genBy" then
+        return fivePhases[((idx - 2) % 5) + 1]
+    elseif rel == "over" then
+        return fivePhases[((idx + 1) % 5) + 1]
+    elseif rel == "overBy" then
+        return fivePhases[((idx - 3) % 5) + 1]
+    end
+    return nil
+end
+
+local activeTrialEngines = {
+    LesserTribulation = "Survive",
+    SoulBirth = "Traverse",
+    HeartDemon = "Duel",
+    ButterflyDream = "Traverse",
+    InkWash = "Insight",
+    HeavenlyTribulation = "Survive",
+    WoodenMen = "Survive",
+    PlumPoles = "Traverse",
+    TenThousandSwords = "Survive",
+    GravityFormation = "Flight",
+    ThunderTempering = "Survive",
+    StoneSage = "Mountain",
+    HundredDeaths = "Rebirth",
+}
+
 local rarityRank = {
     Common = 1,
     Uncommon = 2,
@@ -231,15 +267,41 @@ local function preferredTrainStat(wantStat, breakInfo)
     if type(breakInfo) ~= "table" then
         return "Auto"
     end
-    local qiPct = tonumber(type(breakInfo.Qi) == "table" and breakInfo.Qi.percent) or 0
-    local phyPct = tonumber(type(breakInfo.Physique) == "table" and breakInfo.Physique.percent) or 0
-    if qiPct < 1 and phyPct >= 1 then
-        return "Qi"
-    end
-    if phyPct < 1 and qiPct >= 1 then
+    local qi = type(breakInfo.Qi) == "table" and breakInfo.Qi or nil
+    local phy = type(breakInfo.Physique) == "table" and breakInfo.Physique or nil
+    local qiPct = tonumber(qi and qi.percent) or 0
+    local phyPct = tonumber(phy and phy.percent) or 0
+    local qiFull = qiPct >= 1 or (qi and qi.canBreakthrough == true)
+    local phyFull = phyPct >= 1 or (phy and phy.canBreakthrough == true)
+    local qiNeedsPhy = type(qi and qi.reason) == "string" and qi.reason:lower():find("physique", 1, true) ~= nil
+    local phyNeedsQi = type(phy and phy.reason) == "string" and phy.reason:lower():find("qi", 1, true) ~= nil
+
+    if qiFull and not phyFull then
         return "Physique"
     end
-    return "Auto"
+    if phyFull and not qiFull then
+        return "Qi"
+    end
+    if not qiFull and not phyFull then
+        if qiNeedsPhy and not phyNeedsQi then
+            return "Physique"
+        end
+        if phyNeedsQi and not qiNeedsPhy then
+            return "Qi"
+        end
+        return qiPct >= phyPct and "Qi" or "Physique"
+    end
+    if qiNeedsPhy and not phyNeedsQi then
+        return "Physique"
+    end
+    if phyNeedsQi and not qiNeedsPhy then
+        return "Qi"
+    end
+    local qiCost = math.max(tonumber(qi and qi.cost) or 1, 1)
+    local phyCost = math.max(tonumber(phy and phy.cost) or 1, 1)
+    local qiRatio = (tonumber(qi and qi.currentAmount) or 0) / qiCost
+    local phyRatio = (tonumber(phy and phy.currentAmount) or 0) / phyCost
+    return qiRatio <= phyRatio and "Qi" or "Physique"
 end
 
 local function pickOwnedPill(owned, choice)
@@ -303,13 +365,20 @@ if not game then
     }, "Physique") == "ironBody")
     local ev = buildTrialEvents({ prompts = { { kind = "tap", t = 1.0 }, { kind = "lure", t = 1.5 }, { kind = "hold", t = 2.0, len = 0.6 } } })
     assert(#ev == 4 and ev[1].t == 1.0 and ev[4].t == 2.6)
+    assert(inkWashAnswer("Wood", "gen") == "Fire" and inkWashAnswer("Wood", "genBy") == "Water")
+    assert(inkWashAnswer("Wood", "over") == "Earth" and inkWashAnswer("Wood", "overBy") == "Metal")
+    assert(inkWashAnswer("Fire", "overBy") == "Water" and inkWashAnswer("Unknown", "gen") == nil)
+    assert(activeTrialEngines.GravityFormation == "Flight" and activeTrialEngines.InkWash == "Insight")
     assert(rarityAtLeast("Secret", "Legendary") and not rarityAtLeast("Epic", "Legendary") and not rarityAtLeast(nil, "Legendary"))
     local sk, cur = pickReadySkill({ "A", "B", "C" }, { A = 100, B = 5 }, 0, 10)
     assert(sk == "B" and cur == 2)
     assert(preferredTrainStat("Qi", { Qi = { percent = 1 }, Physique = { percent = 0.2 } }) == "Qi")
     assert(preferredTrainStat("Auto", { Qi = { percent = 1 }, Physique = { percent = 0.4 } }) == "Physique")
     assert(preferredTrainStat("Auto", { Qi = { percent = 0.4 }, Physique = { percent = 1 } }) == "Qi")
-    assert(preferredTrainStat("Auto", { Qi = { percent = 0.5 }, Physique = { percent = 0.6 } }) == "Auto")
+    assert(preferredTrainStat("Auto", { Qi = { percent = 0.5 }, Physique = { percent = 0.6 } }) == "Physique")
+    assert(preferredTrainStat("Auto", { Qi = { percent = 0.8, reason = "Physique realm is too low" }, Physique = { percent = 0.2 } }) == "Physique")
+    assert(preferredTrainStat("Auto", { Qi = { percent = 1 }, Physique = { percent = 1, reason = "Qi realm is too low" } }) == "Qi")
+    assert(preferredTrainStat("Auto", { Qi = { percent = 1, currentAmount = 200, cost = 100 }, Physique = { percent = 1, currentAmount = 110, cost = 100 } }) == "Physique")
     assert(pickOwnedPill({ JadePill = 3, MysticPill = 1 }, "Any Best") == "MysticPill")
     assert(pickOwnedPill({ JadePill = 3, MysticPill = 0 }, "MysticPill") == nil)
     return
@@ -493,6 +562,9 @@ local S = {
     trainEntryAt = 0,
     toolTrainAt = 0,
     enteringStation = false,
+    currentStationStat = nil,
+    stationSwitchAt = 0,
+    breakingUntil = 0,
     stationsCache = {},
     stationsAt = 0,
     skillMeta = {
@@ -529,6 +601,7 @@ local S = {
     bossList = {},
     bossPending = false,
     sevenTrial = nil,
+    activeTrial = nil,
     m1Swing = 0,
     retreating = false,
     marketOpen = false,
@@ -1157,6 +1230,21 @@ local function stepCombat()
     end
 end
 
+local function currentStationStat(stationName)
+    local attrStat = LP:GetAttribute("StationStat") or LP:GetAttribute("TrainingType")
+    if attrStat == "Qi" or attrStat == "Physique" then
+        return attrStat
+    end
+    if type(stationName) == "string" and stationName ~= "" then
+        for _, st in ipairs(listStations(false)) do
+            if st.path == stationName or (st.model and st.model.Name == stationName) then
+                return st.stat
+            end
+        end
+    end
+    return S.currentStationStat
+end
+
 local function stepAutoTrain()
     if not S.cfg.autoTrain then
         return
@@ -1165,6 +1253,17 @@ local function stepAutoTrain()
     if S.sevenTrial then
         S.state.trainStatus = "Paused (Seven Emotions)"
         return
+    end
+    if S.activeTrial then
+        S.state.trainStatus = "Paused (ActiveTrial: " .. tostring(S.activeTrial.trialId) .. ")"
+        return
+    end
+    if now < S.breakingUntil then
+        S.state.trainStatus = "Paused (Breakthrough)"
+        return
+    end
+    if S.breakthrough == nil and now - S.breakInfoAt >= 1 then
+        refreshBreakthrough()
     end
     S.bossPending = S.cfg.autoBossFarm and S.cfg.bossInterrupt and hasActiveBoss()
     if S.bossPending or (S.cfg.autoQuestRunner and S.questMobTarget ~= nil) then
@@ -1176,14 +1275,29 @@ local function stepAutoTrain()
     end
     local stationName = LP:GetAttribute("CurrentTrainingStation")
     if stationName ~= nil then
-        if S.cfg.trainStationChoice == "Auto Best" and now - S.stationUpgradeAt >= 10 then
-            S.stationUpgradeAt = now
-            local best = pickStation()
-            local curMult = tonumber(LP:GetAttribute("StationMultiplier")) or 1
-            if best and best.mult > curMult then
-                leaveStation()
-                S.state.trainStatus = "Upgrading -> " .. best.path
-                return
+        local curStat = currentStationStat(stationName)
+        if S.cfg.trainStationChoice == "Auto Best" then
+            local wantStat = preferredTrainStat(S.cfg.trainStat, S.breakthrough)
+            if wantStat ~= "Auto" and curStat ~= nil and curStat ~= wantStat and now - S.stationSwitchAt >= 2 then
+                S.stationSwitchAt = now
+                local best = pickStation()
+                if best and best.stat == wantStat then
+                    leaveStation()
+                    S.currentStationStat = nil
+                    S.state.trainStatus = "Switching " .. tostring(curStat) .. " -> " .. tostring(wantStat) .. " (" .. best.path .. ")"
+                    return
+                end
+            end
+            if now - S.stationUpgradeAt >= 10 then
+                S.stationUpgradeAt = now
+                local best = pickStation()
+                local curMult = tonumber(LP:GetAttribute("StationMultiplier")) or 1
+                if best and (curStat == nil or best.stat == curStat) and best.mult > curMult then
+                    leaveStation()
+                    S.currentStationStat = nil
+                    S.state.trainStatus = "Upgrading -> " .. best.path
+                    return
+                end
             end
         end
         local stState = tostring(LP:GetAttribute("TrainingStationState") or "")
@@ -1191,7 +1305,7 @@ local function stepAutoTrain()
             if now - S.trainingAt >= 0.16 then
                 S.trainingAt = now
                 fire("TrainingStationAction")
-                S.state.trainStatus = "Training " .. tostring(stationName)
+                S.state.trainStatus = curStat and ("Training " .. tostring(stationName) .. " (" .. tostring(curStat) .. ")") or ("Training " .. tostring(stationName))
             end
         else
             S.state.trainStatus = "Waiting state=" .. stState
@@ -1213,12 +1327,13 @@ local function stepAutoTrain()
         return
     end
     S.enteringStation = true
-    S.state.trainStatus = "Entering " .. best.path
+    S.state.trainStatus = "Entering " .. best.path .. " (" .. best.stat .. ")"
     task.spawn(function()
         local ok = alive() and tryEnterStation(best)
         S.enteringStation = false
         if alive() then
-            S.state.trainStatus = ok and ("Entered " .. best.path) or ("Enter failed " .. best.path)
+            S.currentStationStat = ok and best.stat or nil
+            S.state.trainStatus = ok and ("Entered " .. best.path .. " (" .. best.stat .. ")") or ("Enter failed " .. best.path)
         end
     end)
 end
@@ -1227,9 +1342,11 @@ local function requestBreakthrough(key, fromAuto)
     if isBlocked(false) then
         return false
     end
+    S.breakingUntil = os.clock() + 2.0
     if hasStation() then
         task.spawn(function()
             leaveStation()
+            S.currentStationStat = nil
             task.wait(0.6)
             if alive() and not isBlocked(false) then
                 fire("RequestBreakthrough", key)
@@ -2510,7 +2627,7 @@ local function buildBreakthroughTab()
     addToggle(gBreak, "autoBreakQi", "Auto Breakthrough Qi", nil, "Fires RequestBreakthrough('Qi') when ready")
     addToggle(gBreak, "autoBreakPhysique", "Auto Breakthrough Physique", nil, "Fires RequestBreakthrough('Physique') when ready")
     addToggle(gBreak, "allowTribulation", "Allow Tribulation Breakthrough", nil, "Allow auto breakthrough when a tribulation is required")
-    addToggle(gBreak, "autoBreakTrial", "Auto Complete Breakthrough Trial", nil, "Submits timed inputs & completes Seven Emotions automatically")
+    addToggle(gBreak, "autoBreakTrial", "Auto Complete Breakthrough Trial", nil, "Auto-solves Circuit, Seven Emotions, and all ActiveTrial modes")
     addToggle(gBreak, "autoTribulation", "Auto Confirm Tribulation", nil, "Auto confirms tribulation / Heart Demon prompts")
     addToggle(gBreak, "autoHeartDemon", "Auto Fight Heart Demon Arena", nil, "Automatically fights inside Heart Demon Arena")
     addToggle(gBreak, "autoSevenStars", "Auto Seven Stars Altar", nil, "Automatically chooses Seven Stars Altar when ready (Spirit Stones)")
@@ -2947,6 +3064,9 @@ if breakResultRem and breakResultRem:IsA("RemoteEvent") then
     conn(breakResultRem.OnClientEvent:Connect(function(statType, ok, msg)
         local text = string.format("%s %s: %s", tostring(statType or "?"), ok and "Success" or "Result", tostring(msg or "-"))
         S.state.breakResult = text
+        S.breakInfoAt = 0
+        S.stationsAt = 0
+        S.breakingUntil = 0
         if S.lblBreakResult then
             S.lblBreakResult:set_text(text)
         end
@@ -3038,6 +3158,582 @@ if trialRem and trialRem:IsA("RemoteEvent") then
                 toast("submitted breakthrough trial")
             end
         end)
+    end))
+end
+
+local dodgeHazardKinds = {
+    bolt = true,
+    black = true,
+    blood = true,
+    reap = true,
+    palm = true,
+    sword = true,
+    slam = true,
+    rock = true,
+    splash = true,
+    band = true,
+}
+
+local blockHazardKinds = {
+    seeker = true,
+    great = true,
+    shot = true,
+    strike = true,
+}
+
+local function setTrialBlock(t, want, holdUntil)
+    if want then
+        if holdUntil and holdUntil > (t.blockUntil or 0) then
+            t.blockUntil = holdUntil
+        end
+        if not t.blocking then
+            t.blocking = true
+            fire("RequestSkill", "Block", "Start")
+        end
+    elseif t.blocking then
+        t.blocking = false
+        t.blockUntil = 0
+        fire("RequestSkill", "Block", "Stop")
+    end
+end
+
+local function trialPivot(pos, lookAtPos)
+    local ch, root = LP.Character, myRoot()
+    if not ch or not root or typeof(pos) ~= "Vector3" then
+        return
+    end
+    root.AssemblyLinearVelocity = Vector3.zero
+    pcall(function()
+        if typeof(lookAtPos) == "Vector3" and (lookAtPos - pos).Magnitude > 0.2 then
+            local flatLook = Vector3.new(lookAtPos.X, pos.Y, lookAtPos.Z)
+            if (flatLook - pos).Magnitude > 0.2 then
+                ch:PivotTo(CFrame.lookAt(pos, flatLook))
+                return
+            end
+        end
+        ch:PivotTo(CFrame.new(pos))
+    end)
+end
+
+local function hazardDangerousAt(h, pt, now)
+    if not dodgeHazardKinds[h.kind] then
+        return false
+    end
+    local at = tonumber(h.at)
+    if not at or at < now - 0.35 or at > now + 3.0 then
+        return false
+    end
+    if typeof(h.pos) ~= "Vector3" then
+        return false
+    end
+    if h.kind == "band" then
+        local dir = typeof(h.dir) == "Vector3" and Vector3.new(h.dir.X, 0, h.dir.Z) or Vector3.new(1, 0, 0)
+        if dir.Magnitude < 0.01 then
+            dir = Vector3.new(1, 0, 0)
+        else
+            dir = dir.Unit
+        end
+        local rel = Vector3.new(pt.X - h.pos.X, 0, pt.Z - h.pos.Z)
+        local along = rel:Dot(dir)
+        local halfLen = (tonumber(h.length) or 30) * 0.5 + 3
+        if math.abs(along) > halfLen then
+            return false
+        end
+        local gap = tonumber(h.gap) or 0
+        if gap > 0 and math.abs(along - (tonumber(h.gapAt) or 0)) <= math.max(0, gap * 0.5 - 1.5) then
+            return false
+        end
+        local perp = math.abs(rel.X * (-dir.Z) + rel.Z * dir.X)
+        return perp <= (tonumber(h.width) or 6) * 0.5 + 4.0
+    end
+    local dx = pt.X - h.pos.X
+    local dz = pt.Z - h.pos.Z
+    local r = (tonumber(h.radius) or 5) + 4.5
+    return (dx * dx + dz * dz) <= (r * r)
+end
+
+local function findSafeTrialPos(t, curPos, now)
+    local inDanger = false
+    for _, h in pairs(t.hazards) do
+        if hazardDangerousAt(h, curPos, now) then
+            inDanger = true
+            break
+        end
+    end
+    if not inDanger then
+        return nil
+    end
+    local anchor = typeof(t.arena) == "Vector3" and t.arena or t.origin or curPos
+    local maxR = typeof(t.arena) == "Vector3" and 13.5 or 26
+    local bestPos, bestClear = nil, -1
+    for _, rad in ipairs({ 8, 13, 18 }) do
+        for i = 0, 11 do
+            local ang = (i / 12) * math.pi * 2
+            local cand = Vector3.new(curPos.X + math.cos(ang) * rad, curPos.Y, curPos.Z + math.sin(ang) * rad)
+            local flat = Vector3.new(cand.X - anchor.X, 0, cand.Z - anchor.Z)
+            if flat.Magnitude > maxR then
+                flat = flat.Unit * maxR
+                cand = Vector3.new(anchor.X + flat.X, curPos.Y, anchor.Z + flat.Z)
+            end
+            local safe = true
+            local minClear = math.huge
+            for _, h in pairs(t.hazards) do
+                if hazardDangerousAt(h, cand, now) then
+                    safe = false
+                end
+                if dodgeHazardKinds[h.kind] and typeof(h.pos) == "Vector3" then
+                    local d = Vector3.new(cand.X - h.pos.X, 0, cand.Z - h.pos.Z).Magnitude - (tonumber(h.radius) or 5)
+                    if d < minClear then
+                        minClear = d
+                    end
+                end
+            end
+            if safe then
+                return cand
+            end
+            if minClear > bestClear then
+                bestClear = minClear
+                bestPos = cand
+            end
+        end
+    end
+    return bestPos
+end
+
+local function findTrialStandIn()
+    local folder = workspace:FindFirstChild("SparStandIns")
+    if not folder then
+        return nil
+    end
+    for _, ch in ipairs(folder:GetChildren()) do
+        if ch.Name == "TrialStandIn" and ch:GetAttribute("SparStandInFor") == LP.UserId then
+            return ch:FindFirstChild("HumanoidRootPart") or partOf(ch)
+        end
+    end
+    return nil
+end
+
+local function solveTrialHazards(t, curPos, now)
+    for hid, h in pairs(t.hazards) do
+        local at = tonumber(h.at) or 0
+        local expiry = h.kind == "wave" and (at + (tonumber(h.maxRadius) or 46) / math.max(tonumber(h.speed) or 24, 1) + 0.5) or (at + 1.5)
+        if now > expiry then
+            t.hazards[hid] = nil
+        end
+    end
+
+    for _, h in pairs(t.hazards) do
+        if h.kind == "press" and h.at and now >= h.at - 1.0 and now <= h.at + 0.25 then
+            local root = myRoot()
+            if root then
+                root.AssemblyLinearVelocity = Vector3.zero
+            end
+            return true
+        end
+    end
+
+    local absorbTarget = nil
+    for _, h in pairs(t.hazards) do
+        if h.kind == "absorb" and typeof(h.pos) == "Vector3" and h.at and h.at >= now - 0.1 and h.at <= now + 2.2 then
+            if not absorbTarget or h.at < absorbTarget.at then
+                absorbTarget = h
+            end
+        end
+    end
+    if absorbTarget then
+        local goal = Vector3.new(absorbTarget.pos.X, curPos.Y, absorbTarget.pos.Z)
+        local unsafe = false
+        for _, h in pairs(t.hazards) do
+            if h.kind == "black" and hazardDangerousAt(h, goal, now) then
+                unsafe = true
+                break
+            end
+        end
+        if not unsafe then
+            if (curPos - goal).Magnitude > 2.2 then
+                trialPivot(goal)
+            end
+            if absorbTarget.at - now <= 0.55 then
+                setTrialBlock(t, true, absorbTarget.at + 0.2)
+            end
+            return true
+        end
+    end
+
+    for _, h in pairs(t.hazards) do
+        if blockHazardKinds[h.kind] and h.at and h.at >= now - 0.1 and h.at <= now + 0.52 then
+            if h.kind == "strike" and h.dummy and t.dummies[h.dummy] then
+                local dPos = t.dummies[h.dummy].pos
+                if typeof(dPos) == "Vector3" then
+                    trialPivot(curPos, dPos)
+                end
+            end
+            setTrialBlock(t, true, h.at + 0.22)
+            return true
+        end
+    end
+
+    for _, h in pairs(t.hazards) do
+        if h.kind == "wave" and typeof(h.pos) == "Vector3" and h.at then
+            local spd = math.max(tonumber(h.speed) or 24, 1)
+            local waveR = (now - h.at) * spd
+            local dist = Vector3.new(curPos.X - h.pos.X, 0, curPos.Z - h.pos.Z).Magnitude
+            if waveR >= -4 and math.abs(dist - waveR) <= 6 then
+                local hum = myHumanoid()
+                if hum then
+                    hum.Jump = true
+                end
+            end
+        end
+    end
+
+    local safePos = findSafeTrialPos(t, curPos, now)
+    if safePos then
+        trialPivot(safePos)
+        return true
+    end
+    return false
+end
+
+local function stepTrialDuel(t, curPos, now)
+    local d = t.duel
+    if not d or typeof(d.pos) ~= "Vector3" then
+        return
+    end
+    if d.parryAt and now >= d.parryAt - 0.35 and now <= d.parryAt + 0.15 then
+        trialPivot(curPos, d.pos)
+        setTrialBlock(t, true, d.parryAt + 0.2)
+        return
+    end
+    if t.blocking and now < t.blockUntil then
+        return
+    end
+    local flat = Vector3.new(curPos.X - d.pos.X, 0, curPos.Z - d.pos.Z)
+    local dir = flat.Magnitude > 0.2 and flat.Unit or Vector3.new(0, 0, 1)
+    local goal = Vector3.new(d.pos.X + dir.X * 3.8, curPos.Y, d.pos.Z + dir.Z * 3.8)
+    if (curPos - goal).Magnitude > 1.8 or now - (t.duelPivotAt or 0) >= 0.22 then
+        t.duelPivotAt = now
+        trialPivot(goal, d.pos)
+    end
+    if not d.blocking and now - (t.m1At or 0) >= 0.32 then
+        t.m1At = now
+        sendM1()
+    end
+    if not d.blocking and now - (t.skillAt or 0) >= 0.5 and #S.skillIds > 0 then
+        local standIn = findTrialStandIn()
+        if standIn then
+            local sid, nextCursor = pickReadySkill(S.skillIds, S.skillCooldowns, S.skillCursor, os.clock())
+            if sid and castSkill(sid, standIn) then
+                S.skillCursor = nextCursor
+                t.skillAt = now
+            end
+        end
+    end
+end
+
+local function stepActiveTrial(t)
+    if not t.active or not S.cfg.autoBreakTrial then
+        return
+    end
+    local root = myRoot()
+    if not root then
+        return
+    end
+    local curPos = root.Position
+    local now = workspace:GetServerTimeNow()
+
+    if t.blocking and now >= (t.blockUntil or 0) then
+        setTrialBlock(t, false)
+    end
+
+    if t.engine == "Rebirth" and type(t.shatterMotes) == "table" then
+        if now - (t.stepAt or 0) >= 0.12 then
+            for _, m in ipairs(t.shatterMotes) do
+                if not m.taken and typeof(m.pos) == "Vector3" then
+                    t.stepAt = now
+                    trialPivot(m.pos + Vector3.new(0, 2, 0))
+                    return
+                end
+            end
+        end
+        return
+    end
+
+    if t.engine == "Flight" then
+        local rings = t.layout and t.layout.rings
+        if type(rings) == "table" and rings[t.ringIdx] and typeof(rings[t.ringIdx].p) == "Vector3" then
+            local target = rings[t.ringIdx].p
+            local nextRing = rings[t.ringIdx + 1]
+            local lookAt = (nextRing and typeof(nextRing.p) == "Vector3") and nextRing.p or target
+            local delta = target - curPos
+            local dist = delta.Magnitude
+            local step = dist <= 18 and target or (curPos + delta.Unit * 18)
+            trialPivot(step, lookAt)
+        end
+        return
+    end
+
+    if solveTrialHazards(t, curPos, now) then
+        return
+    end
+
+    if t.duel then
+        stepTrialDuel(t, curPos, now)
+        return
+    end
+
+    if t.engine == "Survive" then
+        if t.trialId == "WoodenMen" and now - (t.m1At or 0) >= 0.25 then
+            for _, dm in pairs(t.dummies) do
+                if not dm.broken and dm.openUntil and now < dm.openUntil and typeof(dm.pos) == "Vector3" then
+                    local anchor = typeof(t.arena) == "Vector3" and t.arena or curPos
+                    local towardCenter = Vector3.new(anchor.X - dm.pos.X, 0, anchor.Z - dm.pos.Z)
+                    local dir = towardCenter.Magnitude > 0.1 and towardCenter.Unit or Vector3.new(0, 0, 1)
+                    local stand = Vector3.new(dm.pos.X + dir.X * 3.5, curPos.Y, dm.pos.Z + dir.Z * 3.5)
+                    trialPivot(stand, dm.pos)
+                    t.m1At = now
+                    sendM1()
+                    return
+                end
+            end
+        end
+    elseif t.engine == "Traverse" then
+        local platforms = t.layout and t.layout.platforms
+        if type(platforms) ~= "table" or #platforms == 0 then
+            return
+        end
+        if now - (t.stepAt or 0) < 0.28 then
+            return
+        end
+        if t.trialId == "SoulBirth" and type(t.layout.motes) == "table" then
+            for moteIdx, platIdx in ipairs(t.layout.motes) do
+                if not t.moteCollected[moteIdx] then
+                    local plat = platforms[platIdx]
+                    if type(plat) == "table" and typeof(plat.p) == "Vector3" then
+                        t.stepAt = now
+                        trialPivot(plat.p + Vector3.new(0, 3.5, 0))
+                        return
+                    end
+                end
+            end
+            local goalPlat = platforms[#platforms]
+            if type(goalPlat) == "table" and typeof(goalPlat.p) == "Vector3" then
+                t.stepAt = now
+                trialPivot(goalPlat.p + Vector3.new(0, 3.5, 0))
+            end
+            return
+        end
+        local idx = math.clamp(t.platformIdx or 1, 1, #platforms)
+        while idx < #platforms and ((type(platforms[idx]) == "table" and platforms[idx].rotten) or t.sunkPlatforms[idx]) do
+            idx = idx + 1
+        end
+        local plat = platforms[idx]
+        if type(plat) == "table" and typeof(plat.p) == "Vector3" then
+            t.stepAt = now
+            trialPivot(plat.p + Vector3.new(0, 3.5, 0))
+            if idx < #platforms then
+                t.platformIdx = idx + 1
+            end
+        end
+    elseif t.engine == "Insight" then
+        if t.askPhase and type(t.layout.circles) == "table" then
+            for _, c in ipairs(t.layout.circles) do
+                if type(c) == "table" and c.phase == t.askPhase and typeof(c.pos) == "Vector3" then
+                    local goal = Vector3.new(c.pos.X, curPos.Y, c.pos.Z)
+                    if (curPos - goal).Magnitude > 1.8 then
+                        trialPivot(goal)
+                    end
+                    return
+                end
+            end
+        end
+    elseif t.engine == "Mountain" then
+        if not t.summitReached and type(t.waypoints) == "table" and #t.waypoints > 0 and now - (t.stepAt or 0) >= 0.35 then
+            local idx = math.clamp(t.waypointIdx or 1, 1, #t.waypoints)
+            local wp = t.waypoints[idx]
+            if typeof(wp) == "Vector3" then
+                t.stepAt = now
+                trialPivot(wp)
+                if idx < #t.waypoints then
+                    t.waypointIdx = idx + 1
+                end
+            end
+        end
+    end
+end
+
+local function clearActiveTrial(expectedId)
+    local t = S.activeTrial
+    if not t then
+        return
+    end
+    if expectedId ~= nil and t.id ~= expectedId then
+        return
+    end
+    setTrialBlock(t, false)
+    S.activeTrial = nil
+end
+
+conn(LP.CharacterAdded:Connect(function()
+    clearActiveTrial()
+end))
+
+local activeTrialRem = remote("ActiveTrial")
+if activeTrialRem and activeTrialRem:IsA("RemoteEvent") then
+    conn(activeTrialRem.OnClientEvent:Connect(function(action, id, data)
+        data = type(data) == "table" and data or {}
+        if action == "Begin" then
+            clearActiveTrial()
+            local trialId = tostring(data.trialId or "")
+            local engine = activeTrialEngines[trialId]
+            if not engine then
+                local ok, mod = pcall(function()
+                    return require(ReplicatedStorage.Modules.BreakthroughTrials)
+                end)
+                local def = ok and type(mod) == "table" and type(mod.get) == "function" and mod.get(trialId) or nil
+                engine = def and def.engine or "Survive"
+            end
+            local layout = type(data.layout) == "table" and data.layout or {}
+            local dummies = {}
+            if type(layout.dummies) == "table" then
+                for k, pos in pairs(layout.dummies) do
+                    if typeof(pos) == "Vector3" then
+                        dummies[k] = { pos = pos, openUntil = 0, broken = false }
+                    end
+                end
+            end
+            local waypoints = nil
+            if engine == "Mountain" and type(layout.route) == "table" and typeof(data.arena) == "Vector3" then
+                waypoints = {}
+                local base = Vector3.new(data.arena.X, tonumber(layout.floorY) or data.arena.Y, data.arena.Z)
+                for _, ledge in ipairs(layout.route.ledges or {}) do
+                    if type(ledge) == "table" and typeof(ledge.at) == "Vector3" then
+                        waypoints[#waypoints + 1] = base + ledge.at + Vector3.new(0, 3.5, 0)
+                    end
+                end
+                if type(layout.route.peak) == "table" and typeof(layout.route.peak.at) == "Vector3" then
+                    waypoints[#waypoints + 1] = base + layout.route.peak.at + Vector3.new(0, 3.5, 0)
+                end
+            end
+            local t = {
+                id = id,
+                trialId = trialId,
+                engine = engine,
+                layout = layout,
+                arena = data.arena,
+                origin = myPos(),
+                active = false,
+                hazards = {},
+                dummies = dummies,
+                ringIdx = 1,
+                moteCollected = {},
+                platformIdx = 1,
+                sunkPlatforms = {},
+                askPhase = nil,
+                duel = nil,
+                shatterMotes = nil,
+                waypoints = waypoints,
+                waypointIdx = 1,
+                summitReached = false,
+                blocking = false,
+                blockUntil = 0,
+            }
+            S.activeTrial = t
+            if S.cfg.autoBreakTrial then
+                toast("ActiveTrial: " .. trialId .. " (" .. engine .. ")")
+            end
+            task.spawn(function()
+                while alive() and S.activeTrial == t do
+                    if S.cfg.autoBreakTrial and t.active then
+                        pcall(stepActiveTrial, t)
+                    elseif t.blocking then
+                        setTrialBlock(t, false)
+                    end
+                    task.wait(0.05)
+                end
+                if t.blocking then
+                    setTrialBlock(t, false)
+                end
+            end)
+            return
+        end
+
+        local t = S.activeTrial
+        if not t or t.id ~= id then
+            return
+        end
+
+        if action == "Go" then
+            t.active = true
+        elseif action == "Ending" or action == "Result" then
+            clearActiveTrial(id)
+        elseif action == "Hazard" and data.id ~= nil then
+            t.hazards[data.id] = data
+        elseif action == "Resolve" and data.hid ~= nil then
+            t.hazards[data.hid] = nil
+        elseif action == "Dummy" and data.index ~= nil then
+            local dm = t.dummies[data.index]
+            if dm then
+                if data.openUntil then
+                    dm.openUntil = data.openUntil
+                end
+                if data.broken then
+                    dm.broken = true
+                end
+            end
+        elseif action == "Ring" then
+            t.ringIdx = (tonumber(data.index) or t.ringIdx) + 1
+        elseif action == "Mote" and data.index ~= nil then
+            t.moteCollected[data.index] = true
+        elseif action == "Sink" or action == "Crumble" then
+            if data.index ~= nil then
+                t.sunkPlatforms[data.index] = true
+            end
+        elseif action == "Restore" and data.index ~= nil then
+            t.sunkPlatforms[data.index] = nil
+        elseif action == "Reached" then
+            local f = tonumber(data.furthest) or tonumber(data.index)
+            if f then
+                t.platformIdx = math.max(t.platformIdx, f + 1)
+            end
+        elseif action == "Ask" then
+            t.askPhase = inkWashAnswer(data.from, data.rel)
+        elseif action == "Answer" then
+            t.askPhase = nil
+        elseif action == "Duel" then
+            local d = t.duel or {}
+            d.pos = typeof(data.position) == "Vector3" and data.position or d.pos
+            d.facing = typeof(data.facing) == "Vector3" and data.facing or d.facing
+            d.blocking = data.blocking == true
+            t.duel = d
+        elseif action == "DuelAction" then
+            local d = t.duel or {}
+            if tonumber(data.parryCueAt) then
+                d.parryAt = tonumber(data.parryCueAt)
+            elseif tonumber(data.at) then
+                d.parryAt = tonumber(data.at) + 0.35
+            end
+            t.duel = d
+        elseif action == "Checkpoint" then
+            local idx = tonumber(data.index)
+            if idx and idx >= t.waypointIdx then
+                t.waypointIdx = idx + 1
+            end
+        elseif action == "Summit" then
+            t.summitReached = true
+        elseif action == "Shatter" and type(data.motes) == "table" then
+            local motes = {}
+            for k, pos in ipairs(data.motes) do
+                motes[k] = { pos = pos, taken = false }
+            end
+            t.shatterMotes = motes
+        elseif action == "Gathered" and t.shatterMotes and data.index ~= nil then
+            if t.shatterMotes[data.index] then
+                t.shatterMotes[data.index].taken = true
+            end
+        elseif action == "Reform" then
+            t.shatterMotes = nil
+        end
     end))
 end
 
@@ -3358,6 +4054,7 @@ S.unload = function()
     end
     S.dead = true
     S.hud = nil
+    pcall(clearActiveTrial)
     pcall(espClear)
     pcall(leaveStation)
     pcall(restoreNoclip)
