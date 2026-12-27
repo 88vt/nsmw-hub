@@ -31,7 +31,7 @@
         {
           "id": 100002,
           "type": 10,
-          "content": "## Tale of Cultivation\n-# `bd69ce6`  •  New Game Support (`v1.5`)"
+          "content": "## Tale of Cultivation\n-# `00c1f34`  •  Trial Solver & Smart Auto Train (`v1.5`)"
         },
         {
           "id": 584853216,
@@ -42,7 +42,7 @@
         {
           "id": 100003,
           "type": 10,
-          "content": "**Cultivation, Breakthroughs & Quests**\n`[+]` **Mini HUD (`TaleHUD`) & AFK Tracker**: Live Qi/Physique meters, Spirit Stones, Jade, HP, station, zone & session gain tracker\n`[+]` **Smart Auto Train**: Auto-picks highest unlocked station, prioritizes incomplete Breakthrough stat in `Auto` mode, auto-upgrades multiplier every `10s` & supports tool fallback\n`[+]` **Breakthrough & Trials**: Auto Qi/Physique Breakthrough, timed `BreakthroughTrial`, walking `SevenEmotions` trial solver, `HeartDemonArena` combat & `SevenStarsAltar`\n`[+]` **Quests & Rewards**: Auto Quest Runner (mob farming & NPC turn-in), Auto Claim Ready Quests, Daily & Playtime rewards"
+          "content": "**Breakthrough Trials (`ActiveTrial` Multi-Mode Solver)**\n`[+]` **All 7 Trial Engines (13 Trials)**: Added full `ActiveTrial` remote solver covering `Survive`, `Traverse`, `Duel`, `Insight`, `Flight`, `Mountain`, and `Rebirth` under `Auto Complete Breakthrough Trial`\n`[+]` **Smart Hazard Handling**: Auto-dodges AoE strikes/bands/rocks/ink, blocks & parries `seeker`/`great`/`shot`/`strike`, absorbs golden thunder (`ThunderTempering`), stands still on `press`, and jumps over shockwaves\n`[+]` **Mode-Specific Solvers**: Five Phases lookup for `InkWash`, ordered ring flight for `GravityFormation`, ledge-to-summit pathing for `StoneSage`, blood mote gathering for `HundredDeaths`, and `TrialStandIn` combat for `HeartDemon` / `WoodenMen`"
         },
         {
           "id": 584853217,
@@ -53,7 +53,7 @@
         {
           "id": 100004,
           "type": 10,
-          "content": "**Combat, World, Progression & AFK**\n`[+]` **Combat & Bosses**: Stabilized Auto Farm hover, Live Boss Farm with `Boss Interrupt`, full owned Skill Rotation, Combat Buffs, Auto Parry/Block, Evasive, Pressure Clash & Safezone Retreat\n`[+]` **World & Market**: Auto Perfect Mine, Mining Veins, Spirit Herbs, Buried Qi/Mounds, Soul Pouches/Reap, World/Inventory Chests & Map Combine, Heaven Stele & Ghost Market Watcher\n`[+]` **Progression**: Smart Pill Cycling (`Any Best` + `ActiveBuffs` check), Auto Cleanse Meridians, Merchant Best Manual Buy, Auto Equip/Refine Manual & Aptitude/Root Auto Roll\n`[+]` **AFK & Utility**: True Anti-AFK (disables `IdleRejoinClient` + `VirtualUser` pulse), AFK Low-VFX mode, Auto Dismiss Popups, Full ESP (Mobs/NPCs/Players/Stations/Herbs/Chests) & Travel/QiArea Teleports"
+          "content": "**Smart Auto Train & Breakthrough Sync**\n`[*]` **Auto Stat Switching**: Automatically switches station when `Qi` or `Physique` hits `100%` (even if the other stat's station has a lower multiplier) and prioritizes whichever stat is blocking the next realm\n`[*]` **Breakthrough Race Fix**: Pauses station re-entry while requesting a breakthrough and immediately refreshes realm info & unlocked stations on `BreakthroughResult`\n`[*]` **Trial Safety Guards**: Pauses Auto Train during `ActiveTrial` and safely clears `Block` / trial state on `Ending`, `Result`, respawn, or unload"
         },
         {
           "id": 741852963,
@@ -75,7 +75,7 @@
               "type": 2,
               "style": 5,
               "label": "View Commit",
-              "url": "https://github.com/88vt/nsmw-hub/commit/bd69ce6",
+              "url": "https://github.com/88vt/nsmw-hub/commit/00c1f34",
               "action_set_id": "369454495"
             }
           ]
