@@ -31,7 +31,7 @@
         {
           "id": 100002,
           "type": 10,
-          "content": "## Evade\n-# `a8f4fca`  •  Shaders Pack, Skybox & Fake SSR (`v2`)"
+          "content": "## Evade\n-# `f0ea247`  •  Manual E-Dash Fix, Auto E-Dash & Hotkey Cleanup (`v2`)"
         },
         {
           "id": 584853216,
@@ -42,7 +42,7 @@
         {
           "id": 100003,
           "type": 10,
-          "content": "**Shaders Pack (`Visuals → Environment → Shaders Pack`)**\n`[+]` **11 Eye-Candy Shader Presets**: `Crystal Clear`, `RTX Glossy`, `Glossy Daylight`, `Anime Crisp`, `Golden Hour`, `Sakura Sunset`, `Glass Pastel`, `Vibrant HD`, `Arctic Ice`, `Cyber Neon`, and `Pro Clear`\n`[+]` **Future Lighting & Custom Skybox Pack**: Toggle `Force Future Lighting (RTX / Ultra)` + 7 skyboxes (`Clear Blue`, `Anime Sky`, `Golden Clouds`, `Pink Sunset`, `Winter Crisp`, `Soft Twilight`, `Starry Night`)\n`[+]` **Fake SSR (Mirror Glass & Glossy Surfaces)**: 4 reflection modes (`Glass Only`, `Glass + Glossy`, `Wet Floors + All`, `Mirror Map (SmoothPlastic)`) with `Reflection Boost` slider — skips character rigs and cleanly restores original materials on off/reset/unload\n`[+]` **Full Fine-Tune & Auto-Reapply**: `Shader Strength`, `Bloom Scale`, `Saturation`, `Contrast`, `Exposure`, `Shadow Softness`, `Time of Day`, `Cinematic Depth of Field`, config save/load, and safe coexistence with `Fullbright` & `No Fog`"
+          "content": "**E-Dash & Emote Fixes (`Movement → E-Dash`)**\n`[*]` **Manual E-Dash & Emote Camera Fix**: Local/Unlock-All emotes now set `DataRegistry:Set(\"Emote\", id)` natively (and remove the `0.05s` startup delay), restoring Evade's real `Emote` camera & `EmotingMoveDir` so manual E-Dash works identically to owned emotes\n`[+]` **Auto E-Dash (Continuous)**: Added continuous E-Dash loop — just steer with `A`/`D` or camera to dodge walls, with smooth air-steering and `B` to stop all macros\n`[*]` **Smooth Jump & Continuous Emote**: Fixed `ShiftMoveDirection` / `Velocity.Y` bug that cancelled jump height mid-dash, tuned default `E-Dash power` to `2300` (`1500–4500` range), and kept emote playing smoothly instead of restarting every bounce"
         },
         {
           "id": 584853217,
@@ -53,7 +53,7 @@
         {
           "id": 100004,
           "type": 10,
-          "content": "**Recommended Shader Combos & Sweet-Spot Settings**\n`[*]` **Bening HD (Daily / Ultra Clear)**: `RTX Glossy` or `Crystal Clear` + Skybox `Clear Blue` + `No Fog` ON (`Fullbright` OFF) • `Strength` `0.95–1.05`, `Bloom Scale` `0.60–0.80`, `Glossy Reflections` ON\n`[*]` **Mirror Map (Sky-Reflective Gloss)**: Enable `Fake SSR` → Mode `Mirror Map (SmoothPlastic)` + `Reflection Boost` `0.60–0.80` + Skybox `Clear Blue` / `Pink Sunset` + `Glass Pastel` or `RTX Glossy`\n`[*]` **Aesthetic Sunset / Anime**: `Sakura Sunset` + `Pink Sunset` (or `Anime Crisp` + `Anime Sky`) + `Force Future Lighting` ON • `Time of Day` `16.2–17.0` (sunset) or `10.5–11.5` (crisp morning)"
+          "content": "**Hotkey & Movement Tips**\n`[*]` **Fly Hotkey Moved (`G` → `K`)**: Pressing `G` no longer hijacks Evade's default Emote wheel to toggle Fly\n`[*]` **Auto E-Dash Sweet Spot**: Set `E-Dash power` around `2000–2500` for easy steering, pick an `Emote flash` slot if you want continuous emote playback, and enable `No Emote Slowdown` (`Movement → Stats`) if using stationary emotes"
         },
         {
           "id": 741852963,
@@ -75,7 +75,7 @@
               "type": 2,
               "style": 5,
               "label": "View Commit",
-              "url": "https://github.com/88vt/nsmw-hub/commit/a8f4fca",
+              "url": "https://github.com/88vt/nsmw-hub/commit/f0ea247",
               "action_set_id": "369454495"
             }
           ]
