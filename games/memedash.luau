@@ -47,6 +47,17 @@ local S = {
     fovConn = nil,
     farmConn = nil,
     origLighting = nil,
+    shaderOrig = nil,
+    shaderTechOrig = nil,
+    shaderObjs = {},
+    shaderMapFxOrig = {},
+    shaderMapAtmOrig = {},
+    shaderSkyOrig = {},
+    shaderReflectOrig = setmetatable({}, { __mode = "k" }),
+    shaderTexOrig = setmetatable({}, { __mode = "k" }),
+    shaderReflectConn = nil,
+    shaderReflectSeq = 0,
+    shaderReflectSpecOrig = nil,
     origEmoteSpeed = nil,
     origFov = nil,
     lastNbAlert = 0,
@@ -73,6 +84,22 @@ local S = {
         fovOn = false,
         fovValue = 90,
         fullbright = false,
+        shader = "Default",
+        shaderSky = "Map Default",
+        shaderFuture = false,
+        shaderDof = false,
+        shaderReflect = false,
+        shaderReflectMode = "Glass + Glossy",
+        shaderReflectAmount = 0.45,
+        shaderStrength = 1.0,
+        shaderBloomScale = 0.75,
+        shaderSatOffset = 0.0,
+        shaderContrastOffset = 0.0,
+        shaderExposure = 0.0,
+        shaderShadowSoftness = 0.2,
+        shaderTimeLock = true,
+        shaderClockTime = 13.5,
+        shaderGlossy = true,
         antiAfk = true,
         headless = false,
         korblox = false,
@@ -892,16 +919,976 @@ local function loadLarpPreset()
     return true, "Preset loaded"
 end
 
+local SHADER_PREFIX = "NSMW_Shader_"
+local shaderOrder = {
+    "Default",
+    "Crystal Clear",
+    "RTX Glossy",
+    "Glossy Daylight",
+    "Anime Crisp",
+    "Golden Hour",
+    "Sakura Sunset",
+    "Glass Pastel",
+    "Vibrant HD",
+    "Arctic Ice",
+    "Cyber Neon",
+    "Pro Clear",
+}
+local skyOrder = {
+    "Map Default",
+    "Clear Blue",
+    "Anime Sky",
+    "Golden Clouds",
+    "Pink Sunset",
+    "Winter Crisp",
+    "Soft Twilight",
+    "Starry Night",
+}
+local reflectOrder = {
+    "Glass Only",
+    "Glass + Glossy",
+    "Wet Floors + All",
+    "Mirror Map (SmoothPlastic)",
+}
+local skyPresets = {
+    ["Map Default"] = nil,
+    ["Clear Blue"] = {
+        bk = "rbxassetid://144933338",
+        dn = "rbxassetid://144931530",
+        ft = "rbxassetid://144933262",
+        lf = "rbxassetid://144933244",
+        rt = "rbxassetid://144933299",
+        up = "rbxassetid://144931564",
+        stars = 1200,
+    },
+    ["Anime Sky"] = {
+        bk = "rbxassetid://600830446",
+        dn = "rbxassetid://600831635",
+        ft = "rbxassetid://600832720",
+        lf = "rbxassetid://600886090",
+        rt = "rbxassetid://600833862",
+        up = "rbxassetid://600835177",
+        stars = 800,
+    },
+    ["Golden Clouds"] = {
+        bk = "rbxassetid://1735468027",
+        dn = "rbxassetid://1735500192",
+        ft = "rbxassetid://1735467260",
+        lf = "rbxassetid://1735467682",
+        rt = "rbxassetid://1735466772",
+        up = "rbxassetid://1735500898",
+        stars = 1000,
+    },
+    ["Pink Sunset"] = {
+        bk = "rbxassetid://271042516",
+        dn = "rbxassetid://271077243",
+        ft = "rbxassetid://271042556",
+        lf = "rbxassetid://271042310",
+        rt = "rbxassetid://271042467",
+        up = "rbxassetid://271077958",
+        stars = 1800,
+    },
+    ["Winter Crisp"] = {
+        bk = "rbxassetid://9457789056",
+        dn = "rbxassetid://9457792251",
+        ft = "rbxassetid://9457784308",
+        lf = "rbxassetid://9457787935",
+        rt = "rbxassetid://9457789800",
+        up = "rbxassetid://9457790985",
+        stars = 1500,
+    },
+    ["Soft Twilight"] = {
+        bk = "rbxassetid://13539706123",
+        dn = "rbxassetid://13539708750",
+        ft = "rbxassetid://13539722246",
+        lf = "rbxassetid://13539714924",
+        rt = "rbxassetid://13539716893",
+        up = "rbxassetid://13539719556",
+        stars = 2200,
+    },
+    ["Starry Night"] = {
+        bk = "rbxassetid://159454299",
+        dn = "rbxassetid://159454296",
+        ft = "rbxassetid://159454293",
+        lf = "rbxassetid://159454286",
+        rt = "rbxassetid://159454300",
+        up = "rbxassetid://159454288",
+        stars = 3500,
+    },
+}
+local shaderPresets = {
+    Default = nil,
+    ["Crystal Clear"] = {
+        tint = Color3.fromRGB(246, 251, 255),
+        sat = 0.22,
+        contrast = 0.14,
+        ccBright = 0.03,
+        bloom = 0.30,
+        bloomSize = 20,
+        bloomThreshold = 1.25,
+        sun = 0.10,
+        sunSpread = 0.65,
+        brightness = 2.6,
+        exposure = 0.15,
+        envDiffuse = 1.0,
+        envSpecular = 1.0,
+        shadowSoftness = 0.2,
+        ambient = Color3.fromRGB(95, 108, 125),
+        outdoorAmbient = Color3.fromRGB(135, 150, 170),
+        colorShiftTop = Color3.fromRGB(215, 235, 255),
+        colorShiftBottom = Color3.fromRGB(165, 185, 205),
+        clockTime = 13.5,
+        globalShadows = true,
+        atmDensity = 0.12,
+        atmHaze = 0,
+        atmGlare = 0.25,
+        atmColor = Color3.fromRGB(205, 228, 255),
+    },
+    ["RTX Glossy"] = {
+        tint = Color3.fromRGB(252, 253, 255),
+        sat = 0.24,
+        contrast = 0.20,
+        ccBright = 0.02,
+        bloom = 0.36,
+        bloomSize = 22,
+        bloomThreshold = 1.20,
+        sun = 0.16,
+        sunSpread = 0.70,
+        brightness = 3.1,
+        exposure = 0.14,
+        envDiffuse = 1.0,
+        envSpecular = 1.0,
+        shadowSoftness = 0.12,
+        ambient = Color3.fromRGB(82, 92, 108),
+        outdoorAmbient = Color3.fromRGB(128, 140, 158),
+        colorShiftTop = Color3.fromRGB(235, 245, 255),
+        colorShiftBottom = Color3.fromRGB(165, 180, 200),
+        clockTime = 15.8,
+        globalShadows = true,
+        wantFuture = true,
+        atmDensity = 0.10,
+        atmHaze = 0,
+        atmGlare = 0.35,
+        atmColor = Color3.fromRGB(215, 235, 255),
+    },
+    ["Glossy Daylight"] = {
+        tint = Color3.fromRGB(255, 252, 245),
+        sat = 0.32,
+        contrast = 0.16,
+        ccBright = 0.04,
+        bloom = 0.38,
+        bloomSize = 24,
+        bloomThreshold = 1.15,
+        sun = 0.18,
+        sunSpread = 0.72,
+        brightness = 3.0,
+        exposure = 0.20,
+        envDiffuse = 1.0,
+        envSpecular = 1.0,
+        shadowSoftness = 0.18,
+        ambient = Color3.fromRGB(105, 112, 125),
+        outdoorAmbient = Color3.fromRGB(150, 162, 180),
+        colorShiftTop = Color3.fromRGB(255, 248, 230),
+        colorShiftBottom = Color3.fromRGB(185, 205, 225),
+        clockTime = 14.5,
+        globalShadows = true,
+        atmDensity = 0.14,
+        atmHaze = 0,
+        atmGlare = 0.35,
+        atmColor = Color3.fromRGB(210, 232, 255),
+    },
+    ["Anime Crisp"] = {
+        tint = Color3.fromRGB(246, 252, 255),
+        sat = 0.40,
+        contrast = 0.16,
+        ccBright = 0.05,
+        bloom = 0.34,
+        bloomSize = 24,
+        bloomThreshold = 1.18,
+        sun = 0.16,
+        sunSpread = 0.75,
+        brightness = 2.9,
+        exposure = 0.18,
+        envDiffuse = 1.0,
+        envSpecular = 0.95,
+        shadowSoftness = 0.15,
+        ambient = Color3.fromRGB(115, 128, 152),
+        outdoorAmbient = Color3.fromRGB(152, 174, 208),
+        colorShiftTop = Color3.fromRGB(205, 235, 255),
+        colorShiftBottom = Color3.fromRGB(185, 215, 245),
+        clockTime = 11.2,
+        globalShadows = true,
+        atmDensity = 0.12,
+        atmHaze = 0,
+        atmGlare = 0.30,
+        atmColor = Color3.fromRGB(185, 225, 255),
+    },
+    ["Golden Hour"] = {
+        tint = Color3.fromRGB(255, 238, 214),
+        sat = 0.26,
+        contrast = 0.15,
+        ccBright = 0.02,
+        bloom = 0.42,
+        bloomSize = 26,
+        bloomThreshold = 1.05,
+        sun = 0.24,
+        sunSpread = 0.85,
+        brightness = 2.5,
+        exposure = 0.12,
+        envDiffuse = 0.9,
+        envSpecular = 1.0,
+        shadowSoftness = 0.25,
+        ambient = Color3.fromRGB(115, 92, 82),
+        outdoorAmbient = Color3.fromRGB(155, 125, 105),
+        colorShiftTop = Color3.fromRGB(255, 205, 155),
+        colorShiftBottom = Color3.fromRGB(145, 110, 130),
+        clockTime = 17.2,
+        globalShadows = true,
+        atmDensity = 0.18,
+        atmHaze = 0.4,
+        atmGlare = 0.5,
+        atmColor = Color3.fromRGB(255, 210, 165),
+    },
+    ["Sakura Sunset"] = {
+        tint = Color3.fromRGB(255, 234, 244),
+        sat = 0.28,
+        contrast = 0.12,
+        ccBright = 0.04,
+        bloom = 0.44,
+        bloomSize = 28,
+        bloomThreshold = 1.05,
+        sun = 0.20,
+        sunSpread = 0.82,
+        brightness = 2.5,
+        exposure = 0.16,
+        envDiffuse = 0.95,
+        envSpecular = 1.0,
+        shadowSoftness = 0.28,
+        ambient = Color3.fromRGB(132, 106, 128),
+        outdoorAmbient = Color3.fromRGB(172, 138, 165),
+        colorShiftTop = Color3.fromRGB(255, 198, 224),
+        colorShiftBottom = Color3.fromRGB(185, 148, 205),
+        clockTime = 16.9,
+        globalShadows = true,
+        atmDensity = 0.16,
+        atmHaze = 0.25,
+        atmGlare = 0.45,
+        atmColor = Color3.fromRGB(255, 196, 222),
+    },
+    ["Glass Pastel"] = {
+        tint = Color3.fromRGB(248, 244, 255),
+        sat = 0.18,
+        contrast = 0.08,
+        ccBright = 0.05,
+        bloom = 0.36,
+        bloomSize = 28,
+        bloomThreshold = 1.1,
+        sun = 0.12,
+        sunSpread = 0.7,
+        brightness = 2.4,
+        exposure = 0.18,
+        envDiffuse = 1.0,
+        envSpecular = 0.95,
+        shadowSoftness = 0.35,
+        ambient = Color3.fromRGB(125, 122, 142),
+        outdoorAmbient = Color3.fromRGB(160, 158, 182),
+        colorShiftTop = Color3.fromRGB(235, 225, 255),
+        colorShiftBottom = Color3.fromRGB(200, 218, 240),
+        clockTime = 10.5,
+        globalShadows = true,
+        atmDensity = 0.15,
+        atmHaze = 0.2,
+        atmGlare = 0.25,
+        atmColor = Color3.fromRGB(225, 220, 255),
+    },
+    ["Vibrant HD"] = {
+        tint = Color3.fromRGB(255, 250, 246),
+        sat = 0.44,
+        contrast = 0.20,
+        ccBright = 0.03,
+        bloom = 0.40,
+        bloomSize = 22,
+        bloomThreshold = 1.15,
+        sun = 0.16,
+        sunSpread = 0.68,
+        brightness = 2.8,
+        exposure = 0.15,
+        envDiffuse = 1.0,
+        envSpecular = 1.0,
+        shadowSoftness = 0.16,
+        ambient = Color3.fromRGB(92, 102, 118),
+        outdoorAmbient = Color3.fromRGB(138, 148, 168),
+        colorShiftTop = Color3.fromRGB(240, 248, 255),
+        colorShiftBottom = Color3.fromRGB(175, 190, 215),
+        clockTime = 13.0,
+        globalShadows = true,
+        atmDensity = 0.12,
+        atmHaze = 0,
+        atmGlare = 0.3,
+        atmColor = Color3.fromRGB(195, 222, 255),
+    },
+    ["Arctic Ice"] = {
+        tint = Color3.fromRGB(228, 244, 255),
+        sat = 0.16,
+        contrast = 0.18,
+        ccBright = 0.03,
+        bloom = 0.34,
+        bloomSize = 22,
+        bloomThreshold = 1.2,
+        sun = 0.10,
+        sunSpread = 0.6,
+        brightness = 2.7,
+        exposure = 0.16,
+        envDiffuse = 1.0,
+        envSpecular = 1.0,
+        shadowSoftness = 0.18,
+        ambient = Color3.fromRGB(95, 120, 145),
+        outdoorAmbient = Color3.fromRGB(135, 165, 195),
+        colorShiftTop = Color3.fromRGB(205, 235, 255),
+        colorShiftBottom = Color3.fromRGB(150, 185, 215),
+        clockTime = 11.5,
+        globalShadows = true,
+        atmDensity = 0.14,
+        atmHaze = 0,
+        atmGlare = 0.3,
+        atmColor = Color3.fromRGB(190, 225, 255),
+    },
+    ["Cyber Neon"] = {
+        tint = Color3.fromRGB(215, 232, 255),
+        sat = 0.38,
+        contrast = 0.22,
+        ccBright = 0.02,
+        bloom = 0.65,
+        bloomSize = 28,
+        bloomThreshold = 0.95,
+        sun = 0.0,
+        sunSpread = 0.5,
+        brightness = 1.8,
+        exposure = 0.22,
+        envDiffuse = 0.85,
+        envSpecular = 1.0,
+        shadowSoftness = 0.22,
+        ambient = Color3.fromRGB(78, 92, 128),
+        outdoorAmbient = Color3.fromRGB(98, 118, 162),
+        colorShiftTop = Color3.fromRGB(135, 175, 255),
+        colorShiftBottom = Color3.fromRGB(175, 115, 225),
+        clockTime = 20.5,
+        globalShadows = true,
+        atmDensity = 0.16,
+        atmHaze = 0.2,
+        atmGlare = 0.15,
+        atmColor = Color3.fromRGB(120, 155, 235),
+    },
+    ["Pro Clear"] = {
+        tint = Color3.fromRGB(252, 254, 255),
+        sat = 0.16,
+        contrast = 0.12,
+        ccBright = 0.04,
+        bloom = 0.12,
+        bloomSize = 14,
+        bloomThreshold = 1.45,
+        sun = 0.0,
+        sunSpread = 0.5,
+        brightness = 2.4,
+        exposure = 0.16,
+        envDiffuse = 0.9,
+        envSpecular = 0.85,
+        shadowSoftness = 0.3,
+        ambient = Color3.fromRGB(152, 158, 168),
+        outdoorAmbient = Color3.fromRGB(168, 174, 184),
+        colorShiftTop = Color3.fromRGB(235, 242, 250),
+        colorShiftBottom = Color3.fromRGB(195, 205, 215),
+        clockTime = 13.5,
+        globalShadows = false,
+        atmDensity = 0.0,
+        atmHaze = 0,
+        atmGlare = 0,
+        atmColor = Color3.fromRGB(215, 230, 245),
+    },
+}
+
+local function isShaderObj(inst)
+    return inst and type(inst.Name) == "string" and inst.Name:sub(1, #SHADER_PREFIX) == SHADER_PREFIX
+end
+
+local function applyFutureTech(wantFuture)
+    if type(sethiddenproperty) ~= "function" then
+        return
+    end
+    if wantFuture then
+        if not S.shaderTechOrig then
+            local ok, cur = pcall(function()
+                return type(gethiddenproperty) == "function"
+                        and gethiddenproperty(Lighting, "Technology")
+                    or Lighting.Technology
+            end)
+            if ok and cur then
+                S.shaderTechOrig = cur
+            end
+        end
+        pcall(sethiddenproperty, Lighting, "Technology", Enum.Technology.Future)
+    elseif S.shaderTechOrig then
+        local orig = S.shaderTechOrig
+        S.shaderTechOrig = nil
+        pcall(sethiddenproperty, Lighting, "Technology", orig)
+    end
+end
+
+local function clearSky()
+    if S.shaderObjs.sky then
+        pcall(function()
+            if S.shaderObjs.sky.Parent then
+                S.shaderObjs.sky:Destroy()
+            end
+        end)
+        S.shaderObjs.sky = nil
+    end
+    for sky, orig in pairs(S.shaderSkyOrig) do
+        if sky and sky.Parent then
+            pcall(function()
+                sky.SkyboxBk = orig.bk
+                sky.SkyboxDn = orig.dn
+                sky.SkyboxFt = orig.ft
+                sky.SkyboxLf = orig.lf
+                sky.SkyboxRt = orig.rt
+                sky.SkyboxUp = orig.up
+                sky.StarCount = orig.stars
+                sky.CelestialBodiesShown = orig.celestial
+            end)
+        end
+        S.shaderSkyOrig[sky] = nil
+    end
+end
+
+local function applySky()
+    local sp = skyPresets[S.cfg.shaderSky]
+    if not sp then
+        clearSky()
+        return
+    end
+    local mapSky = nil
+    for _, d in ipairs(Lighting:GetChildren()) do
+        if d:IsA("Sky") and not isShaderObj(d) then
+            mapSky = d
+            break
+        end
+    end
+    if mapSky then
+        if S.shaderObjs.sky then
+            pcall(function()
+                S.shaderObjs.sky:Destroy()
+            end)
+            S.shaderObjs.sky = nil
+        end
+        if not S.shaderSkyOrig[mapSky] then
+            S.shaderSkyOrig[mapSky] = {
+                bk = mapSky.SkyboxBk,
+                dn = mapSky.SkyboxDn,
+                ft = mapSky.SkyboxFt,
+                lf = mapSky.SkyboxLf,
+                rt = mapSky.SkyboxRt,
+                up = mapSky.SkyboxUp,
+                stars = mapSky.StarCount,
+                celestial = mapSky.CelestialBodiesShown,
+            }
+        end
+        pcall(function()
+            mapSky.SkyboxBk = sp.bk
+            mapSky.SkyboxDn = sp.dn
+            mapSky.SkyboxFt = sp.ft
+            mapSky.SkyboxLf = sp.lf
+            mapSky.SkyboxRt = sp.rt
+            mapSky.SkyboxUp = sp.up
+            mapSky.StarCount = sp.stars or 1500
+            mapSky.CelestialBodiesShown = true
+        end)
+    else
+        local sky = S.shaderObjs.sky
+        if not (sky and sky.Parent == Lighting) then
+            sky = Lighting:FindFirstChild(SHADER_PREFIX .. "Sky")
+            if not (sky and sky:IsA("Sky")) then
+                sky = Instance.new("Sky")
+                sky.Name = SHADER_PREFIX .. "Sky"
+                sky.Parent = Lighting
+            end
+            S.shaderObjs.sky = sky
+        end
+        pcall(function()
+            sky.SkyboxBk = sp.bk
+            sky.SkyboxDn = sp.dn
+            sky.SkyboxFt = sp.ft
+            sky.SkyboxLf = sp.lf
+            sky.SkyboxRt = sp.rt
+            sky.SkyboxUp = sp.up
+            sky.StarCount = sp.stars or 1500
+            sky.CelestialBodiesShown = true
+        end)
+    end
+end
+
+local function applyDof()
+    if S.cfg.shaderDof then
+        local dof = S.shaderObjs.dof
+        if not (dof and dof.Parent == Lighting) then
+            dof = Lighting:FindFirstChild(SHADER_PREFIX .. "DoF")
+            if not (dof and dof:IsA("DepthOfFieldEffect")) then
+                dof = Instance.new("DepthOfFieldEffect")
+                dof.Name = SHADER_PREFIX .. "DoF"
+                dof.Parent = Lighting
+            end
+            S.shaderObjs.dof = dof
+        end
+        dof.Enabled = true
+        dof.FarIntensity = 0.24
+        dof.FocusDistance = 42
+        dof.InFocusRadius = 32
+        dof.NearIntensity = 0.06
+    elseif S.shaderObjs.dof then
+        pcall(function()
+            S.shaderObjs.dof:Destroy()
+        end)
+        S.shaderObjs.dof = nil
+    end
+end
+
+local function reflectSpecFor(part, mode)
+    if not part or not part:IsA("BasePart") or part.Transparency >= 0.98 then
+        return nil, false
+    end
+    local mdl = part:FindFirstAncestorOfClass("Model")
+    if mdl and mdl:FindFirstChildOfClass("Humanoid") then
+        return nil, false
+    end
+    local orig = S.shaderReflectOrig[part]
+    local mat = orig and orig.m or part.Material
+    if mode == "Mirror Map (SmoothPlastic)" then
+        if mat == Enum.Material.Neon or mat == Enum.Material.ForceField then
+            return nil, false
+        end
+        return 1.0, true
+    end
+    if mat == Enum.Material.Glass then
+        return 1.0, false
+    end
+    if mat == Enum.Material.SmoothPlastic and part.Transparency >= 0.2 and part.Transparency <= 0.85 then
+        return 0.85, false
+    end
+    if mode == "Glass Only" then
+        return nil, false
+    end
+    if mat == Enum.Material.Ice then
+        return 0.95, false
+    elseif mat == Enum.Material.Metal or mat == Enum.Material.Foil or mat == Enum.Material.DiamondPlate then
+        return 0.65, false
+    elseif mat == Enum.Material.Marble or mat == Enum.Material.Granite then
+        return 0.45, false
+    end
+    if mode == "Wet Floors + All" then
+        if
+            mat == Enum.Material.SmoothPlastic
+            or mat == Enum.Material.Plastic
+            or mat == Enum.Material.Concrete
+            or mat == Enum.Material.Pavement
+            or mat == Enum.Material.Slate
+            or mat == Enum.Material.Cobblestone
+            or mat == Enum.Material.WoodPlanks
+            or mat == Enum.Material.Wood
+            or mat == Enum.Material.Brick
+        then
+            local sz = part.Size
+            if sz.X >= 4 and sz.Z >= 4 and sz.Y <= 4 then
+                return 0.50, false
+            end
+            return 0.30, false
+        end
+    end
+    return nil, false
+end
+
+local function patchPartTextures(part, hide)
+    for _, child in ipairs(part:GetChildren()) do
+        if child:IsA("Texture") then
+            if hide then
+                if S.shaderTexOrig[child] == nil then
+                    S.shaderTexOrig[child] = child.Transparency
+                end
+                if child.Transparency < 1 then
+                    pcall(function()
+                        child.Transparency = 1
+                    end)
+                end
+            elseif S.shaderTexOrig[child] ~= nil then
+                local origT = S.shaderTexOrig[child]
+                S.shaderTexOrig[child] = nil
+                pcall(function()
+                    child.Transparency = origT
+                end)
+            end
+        end
+    end
+end
+
+local function patchReflectPart(part, mode, amount)
+    local mult, makeSmooth = reflectSpecFor(part, mode)
+    if not mult then
+        local orig = S.shaderReflectOrig[part]
+        if orig ~= nil then
+            S.shaderReflectOrig[part] = nil
+            pcall(function()
+                part.Reflectance = orig.r
+                if part.Material ~= orig.m then
+                    part.Material = orig.m
+                end
+            end)
+        end
+        patchPartTextures(part, false)
+        return
+    end
+    if S.shaderReflectOrig[part] == nil then
+        S.shaderReflectOrig[part] = { r = part.Reflectance, m = part.Material }
+    end
+    local orig = S.shaderReflectOrig[part]
+    local target = math.clamp(math.max(orig.r, amount * mult), 0, 0.92)
+    local wantMat = makeSmooth and Enum.Material.SmoothPlastic or orig.m
+    if part.Material ~= wantMat then
+        pcall(function()
+            part.Material = wantMat
+        end)
+    end
+    if math.abs(part.Reflectance - target) > 0.005 then
+        pcall(function()
+            part.Reflectance = target
+        end)
+    end
+    patchPartTextures(part, makeSmooth)
+end
+
+local function clearReflect()
+    S.shaderReflectSeq = (S.shaderReflectSeq or 0) + 1
+    if S.shaderReflectConn then
+        pcall(function()
+            S.shaderReflectConn:Disconnect()
+        end)
+        S.shaderReflectConn = nil
+    end
+    for part, orig in pairs(S.shaderReflectOrig) do
+        if part and part.Parent then
+            pcall(function()
+                part.Reflectance = orig.r
+                if part.Material ~= orig.m then
+                    part.Material = orig.m
+                end
+            end)
+        end
+        S.shaderReflectOrig[part] = nil
+    end
+    for tex, origT in pairs(S.shaderTexOrig) do
+        if tex and tex.Parent then
+            pcall(function()
+                tex.Transparency = origT
+            end)
+        end
+        S.shaderTexOrig[tex] = nil
+    end
+    if S.shaderReflectSpecOrig ~= nil then
+        local origSpec = S.shaderReflectSpecOrig
+        S.shaderReflectSpecOrig = nil
+        if not shaderPresets[S.cfg.shader] then
+            pcall(function()
+                Lighting.EnvironmentSpecularScale = origSpec
+            end)
+        end
+    end
+end
+
+local function applyReflect(forceRescan)
+    if not S.cfg.shaderReflect then
+        clearReflect()
+        return
+    end
+    if not shaderPresets[S.cfg.shader] then
+        if S.shaderReflectSpecOrig == nil then
+            S.shaderReflectSpecOrig = Lighting.EnvironmentSpecularScale
+        end
+        pcall(function()
+            Lighting.EnvironmentSpecularScale = 1
+        end)
+    end
+    local mode = S.cfg.shaderReflectMode or "Glass + Glossy"
+    local amount = math.clamp(tonumber(S.cfg.shaderReflectAmount) or 0.45, 0.1, 0.85)
+    if not S.shaderReflectConn then
+        S.shaderReflectConn = workspace.DescendantAdded:Connect(function(d)
+            if S.dead or not S.cfg.shaderReflect then
+                return
+            end
+            if d:IsA("BasePart") then
+                patchReflectPart(
+                    d,
+                    S.cfg.shaderReflectMode or "Glass + Glossy",
+                    math.clamp(tonumber(S.cfg.shaderReflectAmount) or 0.45, 0.1, 0.85)
+                )
+            elseif d:IsA("Texture") and S.cfg.shaderReflectMode == "Mirror Map (SmoothPlastic)" then
+                local p = d.Parent
+                if p and p:IsA("BasePart") then
+                    patchPartTextures(p, true)
+                end
+            end
+        end)
+        forceRescan = true
+    end
+    if not forceRescan then
+        return
+    end
+    S.shaderReflectSeq = (S.shaderReflectSeq or 0) + 1
+    local seq = S.shaderReflectSeq
+    task.spawn(function()
+        local list = workspace:GetDescendants()
+        for i = 1, #list do
+            if S.dead or not S.cfg.shaderReflect or S.shaderReflectSeq ~= seq then
+                return
+            end
+            local d = list[i]
+            if d:IsA("BasePart") then
+                patchReflectPart(d, mode, amount)
+            end
+            if i % 400 == 0 then
+                task.wait()
+            end
+        end
+    end)
+end
+
+local function clearShader()
+    for k, o in pairs(S.shaderObjs) do
+        if k ~= "sky" and k ~= "dof" then
+            pcall(function()
+                if o and o.Parent then
+                    o:Destroy()
+                end
+            end)
+            S.shaderObjs[k] = nil
+        end
+    end
+    for _, d in ipairs(Lighting:GetChildren()) do
+        if isShaderObj(d) and d.Name ~= (SHADER_PREFIX .. "Sky") and d.Name ~= (SHADER_PREFIX .. "DoF") then
+            pcall(function()
+                d:Destroy()
+            end)
+        end
+    end
+    for fx, en in pairs(S.shaderMapFxOrig) do
+        if fx and fx.Parent then
+            pcall(function()
+                fx.Enabled = en
+            end)
+        end
+        S.shaderMapFxOrig[fx] = nil
+    end
+    for atm, orig in pairs(S.shaderMapAtmOrig) do
+        if atm and atm.Parent then
+            pcall(function()
+                atm.Density = orig.Density
+                atm.Haze = orig.Haze
+                atm.Glare = orig.Glare
+                atm.Color = orig.Color
+            end)
+        end
+        S.shaderMapAtmOrig[atm] = nil
+    end
+    if S.shaderOrig then
+        local o = S.shaderOrig
+        S.shaderOrig = nil
+        pcall(function()
+            Lighting.Brightness = o.Brightness
+            Lighting.ClockTime = o.ClockTime
+            Lighting.Ambient = o.Ambient
+            Lighting.OutdoorAmbient = o.OutdoorAmbient
+            Lighting.GlobalShadows = o.GlobalShadows
+            Lighting.ExposureCompensation = o.ExposureCompensation
+            Lighting.EnvironmentDiffuseScale = o.EnvironmentDiffuseScale
+            Lighting.EnvironmentSpecularScale = o.EnvironmentSpecularScale
+            Lighting.ShadowSoftness = o.ShadowSoftness
+            Lighting.ColorShift_Top = o.ColorShift_Top
+            Lighting.ColorShift_Bottom = o.ColorShift_Bottom
+            Lighting.FogEnd = o.FogEnd
+            Lighting.FogStart = o.FogStart
+        end)
+    end
+end
+
+local function applyShader()
+    applySky()
+    applyDof()
+    applyReflect(false)
+    local preset = shaderPresets[S.cfg.shader]
+    applyFutureTech(S.cfg.shaderFuture or (preset and preset.wantFuture == true))
+    if not preset then
+        clearShader()
+        return
+    end
+    if not S.shaderOrig then
+        local fbo = S.origLighting
+        S.shaderOrig = {
+            Brightness = fbo and fbo.Brightness or Lighting.Brightness,
+            ClockTime = fbo and fbo.ClockTime or Lighting.ClockTime,
+            Ambient = fbo and fbo.Ambient or Lighting.Ambient,
+            OutdoorAmbient = fbo and fbo.OutdoorAmbient or Lighting.OutdoorAmbient,
+            GlobalShadows = if fbo then fbo.GlobalShadows else Lighting.GlobalShadows,
+            ExposureCompensation = Lighting.ExposureCompensation,
+            EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
+            EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
+            ShadowSoftness = Lighting.ShadowSoftness,
+            ColorShift_Top = Lighting.ColorShift_Top,
+            ColorShift_Bottom = Lighting.ColorShift_Bottom,
+            FogEnd = fbo and fbo.FogEnd or Lighting.FogEnd,
+            FogStart = Lighting.FogStart,
+        }
+    end
+
+    local str = math.clamp(tonumber(S.cfg.shaderStrength) or 1, 0.2, 1.5)
+    local bScale = math.clamp(tonumber(S.cfg.shaderBloomScale) or 0.75, 0, 2)
+    local satOff = math.clamp(tonumber(S.cfg.shaderSatOffset) or 0, -0.5, 0.6)
+    local conOff = math.clamp(tonumber(S.cfg.shaderContrastOffset) or 0, -0.3, 0.5)
+    local expOff = math.clamp(tonumber(S.cfg.shaderExposure) or 0, -0.5, 0.8)
+    local shSoft = math.clamp(tonumber(S.cfg.shaderShadowSoftness) or preset.shadowSoftness, 0, 1)
+
+    for _, d in ipairs(Lighting:GetChildren()) do
+        if not isShaderObj(d) then
+            if d:IsA("ColorCorrectionEffect") or d:IsA("BloomEffect") or d:IsA("SunRaysEffect") then
+                if S.shaderMapFxOrig[d] == nil then
+                    S.shaderMapFxOrig[d] = d.Enabled
+                end
+                pcall(function()
+                    d.Enabled = false
+                end)
+            elseif d:IsA("Atmosphere") then
+                if not S.shaderMapAtmOrig[d] then
+                    S.shaderMapAtmOrig[d] = {
+                        Density = d.Density,
+                        Haze = d.Haze,
+                        Glare = d.Glare,
+                        Color = d.Color,
+                    }
+                end
+                pcall(function()
+                    d.Density = S.cfg.fullbright and 0 or preset.atmDensity
+                    d.Haze = S.cfg.fullbright and 0 or preset.atmHaze
+                    d.Glare = preset.atmGlare
+                    d.Color = preset.atmColor
+                end)
+            end
+        end
+    end
+
+    pcall(function()
+        if not S.cfg.fullbright then
+            Lighting.Brightness = preset.brightness
+            Lighting.Ambient = preset.ambient
+            Lighting.OutdoorAmbient = preset.outdoorAmbient
+            Lighting.GlobalShadows = preset.globalShadows
+            if S.cfg.shaderTimeLock then
+                Lighting.ClockTime = tonumber(S.cfg.shaderClockTime) or preset.clockTime
+            end
+        end
+        Lighting.ExposureCompensation = (preset.exposure * str) + expOff
+        Lighting.ShadowSoftness = shSoft
+        Lighting.ColorShift_Top = preset.colorShiftTop
+        Lighting.ColorShift_Bottom = preset.colorShiftBottom
+        if S.cfg.shaderGlossy then
+            Lighting.EnvironmentDiffuseScale = preset.envDiffuse
+            Lighting.EnvironmentSpecularScale = preset.envSpecular
+        else
+            Lighting.EnvironmentDiffuseScale = S.shaderOrig.EnvironmentDiffuseScale
+            Lighting.EnvironmentSpecularScale = S.shaderOrig.EnvironmentSpecularScale
+        end
+        Lighting.FogEnd = 100000
+        Lighting.FogStart = 0
+    end)
+
+    local function ensureFx(key, className, name)
+        local obj = S.shaderObjs[key]
+        if obj and obj.Parent == Lighting then
+            return obj
+        end
+        local existing = Lighting:FindFirstChild(name)
+        if existing and existing:IsA(className) then
+            S.shaderObjs[key] = existing
+            return existing
+        end
+        obj = Instance.new(className)
+        obj.Name = name
+        obj.Parent = Lighting
+        S.shaderObjs[key] = obj
+        return obj
+    end
+
+    local cc = ensureFx("cc", "ColorCorrectionEffect", SHADER_PREFIX .. "CC")
+    cc.Enabled = true
+    cc.TintColor = Color3.new(1, 1, 1):Lerp(preset.tint, math.clamp(str, 0, 1))
+    cc.Saturation = (preset.sat * str) + satOff
+    cc.Contrast = (preset.contrast * str) + conOff
+    cc.Brightness = preset.ccBright * str
+
+    local bloomVal = preset.bloom * str * bScale
+    if bloomVal > 0.005 then
+        local bl = ensureFx("bloom", "BloomEffect", SHADER_PREFIX .. "Bloom")
+        bl.Enabled = true
+        bl.Intensity = bloomVal
+        bl.Size = preset.bloomSize
+        bl.Threshold = preset.bloomThreshold
+    elseif S.shaderObjs.bloom then
+        pcall(function()
+            S.shaderObjs.bloom:Destroy()
+        end)
+        S.shaderObjs.bloom = nil
+    end
+
+    local sunVal = preset.sun * str
+    if sunVal > 0.005 then
+        local sr = ensureFx("sun", "SunRaysEffect", SHADER_PREFIX .. "SunRays")
+        sr.Enabled = true
+        sr.Intensity = sunVal
+        sr.Spread = preset.sunSpread
+    elseif S.shaderObjs.sun then
+        pcall(function()
+            S.shaderObjs.sun:Destroy()
+        end)
+        S.shaderObjs.sun = nil
+    end
+
+    local hasMapAtm = false
+    for _, d in ipairs(Lighting:GetChildren()) do
+        if d:IsA("Atmosphere") and not isShaderObj(d) then
+            hasMapAtm = true
+            break
+        end
+    end
+    if not hasMapAtm and not S.cfg.fullbright then
+        local atm = ensureFx("atm", "Atmosphere", SHADER_PREFIX .. "Atm")
+        atm.Density = preset.atmDensity
+        atm.Haze = preset.atmHaze
+        atm.Glare = preset.atmGlare
+        atm.Color = preset.atmColor
+    elseif S.shaderObjs.atm then
+        pcall(function()
+            S.shaderObjs.atm:Destroy()
+        end)
+        S.shaderObjs.atm = nil
+    end
+end
+
 local function setFullbright(on)
+    applyShader()
     if on then
         if not S.origLighting then
+            local so = S.shaderOrig
             S.origLighting = {
-                Brightness = Lighting.Brightness,
-                ClockTime = Lighting.ClockTime,
-                FogEnd = Lighting.FogEnd,
-                GlobalShadows = Lighting.GlobalShadows,
-                Ambient = Lighting.Ambient,
-                OutdoorAmbient = Lighting.OutdoorAmbient,
+                Brightness = so and so.Brightness or Lighting.Brightness,
+                ClockTime = so and so.ClockTime or Lighting.ClockTime,
+                FogEnd = so and so.FogEnd or Lighting.FogEnd,
+                GlobalShadows = if so then so.GlobalShadows else Lighting.GlobalShadows,
+                Ambient = so and so.Ambient or Lighting.Ambient,
+                OutdoorAmbient = so and so.OutdoorAmbient or Lighting.OutdoorAmbient,
             }
         end
         Lighting.Brightness = 2
@@ -911,14 +1898,37 @@ local function setFullbright(on)
         Lighting.Ambient = Color3.fromRGB(180, 180, 180)
         Lighting.OutdoorAmbient = Color3.fromRGB(180, 180, 180)
     elseif S.origLighting then
-        for prop, val in pairs(S.origLighting) do
-            pcall(function()
-                Lighting[prop] = val
-            end)
-        end
+        local o = S.origLighting
         S.origLighting = nil
+        if not shaderPresets[S.cfg.shader] then
+            for prop, val in pairs(o) do
+                pcall(function()
+                    Lighting[prop] = val
+                end)
+            end
+        else
+            applyShader()
+        end
     end
 end
+
+task.spawn(function()
+    while not S.dead do
+        task.wait(1)
+        if not S.dead then
+            local c = S.cfg
+            if
+                c.fullbright
+                or (c.shader and c.shader ~= "Default")
+                or (c.shaderSky and c.shaderSky ~= "Map Default")
+                or c.shaderFuture
+                or c.shaderDof
+            then
+                pcall(setFullbright, c.fullbright)
+            end
+        end
+    end
+end)
 
 conn(LP.Idled:Connect(function()
     if not S.dead and S.cfg.antiAfk then
@@ -1352,6 +2362,17 @@ local function teardown()
         S.origFov = nil
     end
     clearEspTags()
+    S.cfg.shader = "Default"
+    S.cfg.shaderSky = "Map Default"
+    S.cfg.shaderFuture = false
+    S.cfg.shaderDof = false
+    S.cfg.shaderReflect = false
+    S.cfg.fullbright = false
+    clearReflect()
+    clearSky()
+    applyDof()
+    applyFutureTech(false)
+    clearShader()
     if S.origLighting then
         setFullbright(false)
     end
@@ -1597,6 +2618,273 @@ gTE:create_button({
         if pickedEmote ~= "" and pickedEmote ~= "(no match)" then
             setVisualEmote(targetSector, pickedEmote)
         end
+    end,
+})
+
+local gShader = vTab:create_group("Shaders Pack", "right")
+local shCtrl = {}
+local function syncShaderWidgets()
+    if shCtrl.shader and shCtrl.shader.set_value then
+        pcall(shCtrl.shader.set_value, shCtrl.shader, S.cfg.shader, true)
+    end
+    if shCtrl.sky and shCtrl.sky.set_value then
+        pcall(shCtrl.sky.set_value, shCtrl.sky, S.cfg.shaderSky, true)
+    end
+    if shCtrl.future and shCtrl.future.set_value then
+        pcall(shCtrl.future.set_value, shCtrl.future, S.cfg.shaderFuture, true)
+    end
+    if shCtrl.glossy and shCtrl.glossy.set_value then
+        pcall(shCtrl.glossy.set_value, shCtrl.glossy, S.cfg.shaderGlossy, true)
+    end
+    if shCtrl.dof and shCtrl.dof.set_value then
+        pcall(shCtrl.dof.set_value, shCtrl.dof, S.cfg.shaderDof, true)
+    end
+    if shCtrl.reflect and shCtrl.reflect.set_value then
+        pcall(shCtrl.reflect.set_value, shCtrl.reflect, S.cfg.shaderReflect, true)
+    end
+    if shCtrl.reflectMode and shCtrl.reflectMode.set_value then
+        pcall(shCtrl.reflectMode.set_value, shCtrl.reflectMode, S.cfg.shaderReflectMode, true)
+    end
+    if shCtrl.reflectAmt and shCtrl.reflectAmt.set_value then
+        pcall(shCtrl.reflectAmt.set_value, shCtrl.reflectAmt, S.cfg.shaderReflectAmount, true)
+    end
+    if shCtrl.str and shCtrl.str.set_value then
+        pcall(shCtrl.str.set_value, shCtrl.str, S.cfg.shaderStrength, true)
+    end
+    if shCtrl.bloom and shCtrl.bloom.set_value then
+        pcall(shCtrl.bloom.set_value, shCtrl.bloom, S.cfg.shaderBloomScale, true)
+    end
+    if shCtrl.sat and shCtrl.sat.set_value then
+        pcall(shCtrl.sat.set_value, shCtrl.sat, S.cfg.shaderSatOffset, true)
+    end
+    if shCtrl.con and shCtrl.con.set_value then
+        pcall(shCtrl.con.set_value, shCtrl.con, S.cfg.shaderContrastOffset, true)
+    end
+    if shCtrl.exp and shCtrl.exp.set_value then
+        pcall(shCtrl.exp.set_value, shCtrl.exp, S.cfg.shaderExposure, true)
+    end
+    if shCtrl.soft and shCtrl.soft.set_value then
+        pcall(shCtrl.soft.set_value, shCtrl.soft, S.cfg.shaderShadowSoftness, true)
+    end
+    if shCtrl.timeLock and shCtrl.timeLock.set_value then
+        pcall(shCtrl.timeLock.set_value, shCtrl.timeLock, S.cfg.shaderTimeLock, true)
+    end
+    if shCtrl.clock and shCtrl.clock.set_value then
+        pcall(shCtrl.clock.set_value, shCtrl.clock, S.cfg.shaderClockTime, true)
+    end
+end
+
+shCtrl.shader = gShader:create_dropdown({
+    title = "Shader Preset",
+    options = shaderOrder,
+    default = S.cfg.shader,
+    callback = function(v)
+        S.cfg.shader = shaderPresets[v] and v or "Default"
+        local p = shaderPresets[S.cfg.shader]
+        if p then
+            S.cfg.shaderClockTime = p.clockTime
+            S.cfg.shaderShadowSoftness = p.shadowSoftness
+            if shCtrl.clock and shCtrl.clock.set_value then
+                pcall(shCtrl.clock.set_value, shCtrl.clock, p.clockTime, true)
+            end
+            if shCtrl.soft and shCtrl.soft.set_value then
+                pcall(shCtrl.soft.set_value, shCtrl.soft, p.shadowSoftness, true)
+            end
+        end
+        setFullbright(S.cfg.fullbright)
+    end,
+})
+shCtrl.sky = gShader:create_dropdown({
+    title = "Skybox",
+    options = skyOrder,
+    default = S.cfg.shaderSky,
+    callback = function(v)
+        S.cfg.shaderSky = skyPresets[v] and v or "Map Default"
+        applyShader()
+    end,
+})
+shCtrl.future = gShader:create_toggle({
+    title = "Force Future Lighting (RTX / Ultra)",
+    default = S.cfg.shaderFuture,
+    callback = function(v)
+        S.cfg.shaderFuture = v and true or false
+        applyShader()
+    end,
+})
+shCtrl.glossy = gShader:create_toggle({
+    title = "Glossy Reflections (Specular HD)",
+    default = S.cfg.shaderGlossy,
+    callback = function(v)
+        S.cfg.shaderGlossy = v and true or false
+        if S.cfg.shader ~= "Default" then
+            applyShader()
+        end
+    end,
+})
+shCtrl.dof = gShader:create_toggle({
+    title = "Cinematic Depth of Field (Soft Background)",
+    default = S.cfg.shaderDof,
+    callback = function(v)
+        S.cfg.shaderDof = v and true or false
+        applyShader()
+    end,
+})
+shCtrl.reflect = gShader:create_toggle({
+    title = "Mirror Glass & Glossy Surfaces (Fake SSR)",
+    default = S.cfg.shaderReflect,
+    callback = function(v)
+        S.cfg.shaderReflect = v and true or false
+        applyReflect(true)
+    end,
+})
+shCtrl.reflectMode = gShader:create_dropdown({
+    title = "Reflection Surface Mode",
+    options = reflectOrder,
+    default = S.cfg.shaderReflectMode,
+    callback = function(v)
+        S.cfg.shaderReflectMode = v
+        if S.cfg.shaderReflect then
+            applyReflect(true)
+        end
+    end,
+})
+shCtrl.reflectAmt = gShader:create_slider({
+    title = "Reflection Boost (Fake SSR)",
+    min = 0.1,
+    max = 0.85,
+    default = S.cfg.shaderReflectAmount,
+    rounding = 2,
+    callback = function(v)
+        S.cfg.shaderReflectAmount = v
+        if S.cfg.shaderReflect then
+            applyReflect(true)
+        end
+    end,
+})
+shCtrl.str = gShader:create_slider({
+    title = "Shader Strength",
+    min = 0.2,
+    max = 1.5,
+    default = S.cfg.shaderStrength,
+    rounding = 2,
+    callback = function(v)
+        S.cfg.shaderStrength = v
+        if S.cfg.shader ~= "Default" then
+            applyShader()
+        end
+    end,
+})
+shCtrl.bloom = gShader:create_slider({
+    title = "Bloom Scale",
+    min = 0,
+    max = 2,
+    default = S.cfg.shaderBloomScale,
+    rounding = 2,
+    callback = function(v)
+        S.cfg.shaderBloomScale = v
+        if S.cfg.shader ~= "Default" then
+            applyShader()
+        end
+    end,
+})
+shCtrl.sat = gShader:create_slider({
+    title = "Saturation Offset",
+    min = -0.5,
+    max = 0.6,
+    default = S.cfg.shaderSatOffset,
+    rounding = 2,
+    callback = function(v)
+        S.cfg.shaderSatOffset = v
+        if S.cfg.shader ~= "Default" then
+            applyShader()
+        end
+    end,
+})
+shCtrl.con = gShader:create_slider({
+    title = "Contrast Offset",
+    min = -0.3,
+    max = 0.5,
+    default = S.cfg.shaderContrastOffset,
+    rounding = 2,
+    callback = function(v)
+        S.cfg.shaderContrastOffset = v
+        if S.cfg.shader ~= "Default" then
+            applyShader()
+        end
+    end,
+})
+shCtrl.exp = gShader:create_slider({
+    title = "Exposure Offset",
+    min = -0.5,
+    max = 0.8,
+    default = S.cfg.shaderExposure,
+    rounding = 2,
+    callback = function(v)
+        S.cfg.shaderExposure = v
+        if S.cfg.shader ~= "Default" then
+            applyShader()
+        end
+    end,
+})
+shCtrl.soft = gShader:create_slider({
+    title = "Shadow Softness",
+    min = 0,
+    max = 1,
+    default = S.cfg.shaderShadowSoftness,
+    rounding = 2,
+    callback = function(v)
+        S.cfg.shaderShadowSoftness = v
+        if S.cfg.shader ~= "Default" then
+            applyShader()
+        end
+    end,
+})
+shCtrl.timeLock = gShader:create_toggle({
+    title = "Override Time of Day",
+    default = S.cfg.shaderTimeLock,
+    callback = function(v)
+        S.cfg.shaderTimeLock = v and true or false
+        if S.cfg.shader ~= "Default" then
+            applyShader()
+        end
+    end,
+})
+shCtrl.clock = gShader:create_slider({
+    title = "Time of Day",
+    min = 0,
+    max = 24,
+    default = S.cfg.shaderClockTime,
+    rounding = 1,
+    callback = function(v)
+        S.cfg.shaderClockTime = v
+        if S.cfg.shader ~= "Default" and S.cfg.shaderTimeLock then
+            applyShader()
+        end
+    end,
+})
+gShader:create_button({
+    title = "Reset Shaders",
+    button_text = "Reset",
+    callback = function()
+        S.cfg.shader = "Default"
+        S.cfg.shaderSky = "Map Default"
+        S.cfg.shaderFuture = false
+        S.cfg.shaderDof = false
+        S.cfg.shaderReflect = false
+        S.cfg.shaderReflectMode = "Glass + Glossy"
+        S.cfg.shaderReflectAmount = 0.45
+        S.cfg.shaderStrength = 1.0
+        S.cfg.shaderBloomScale = 0.75
+        S.cfg.shaderSatOffset = 0.0
+        S.cfg.shaderContrastOffset = 0.0
+        S.cfg.shaderExposure = 0.0
+        S.cfg.shaderShadowSoftness = 0.2
+        S.cfg.shaderTimeLock = true
+        S.cfg.shaderClockTime = 13.5
+        S.cfg.shaderGlossy = true
+        syncShaderWidgets()
+        clearReflect()
+        setFullbright(S.cfg.fullbright)
     end,
 })
 end
