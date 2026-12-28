@@ -31,7 +31,7 @@
         {
           "id": 100002,
           "type": 10,
-          "content": "## Tale of Cultivation\n-# `00c1f34`  •  Trial Solver & Smart Auto Train (`v1.5`)"
+          "content": "## Evade\n-# `a8f4fca`  •  Shaders Pack, Skybox & Fake SSR (`v2`)"
         },
         {
           "id": 584853216,
@@ -42,7 +42,7 @@
         {
           "id": 100003,
           "type": 10,
-          "content": "**Breakthrough Trials (`ActiveTrial` Multi-Mode Solver)**\n`[+]` **All 7 Trial Engines (13 Trials)**: Added full `ActiveTrial` remote solver covering `Survive`, `Traverse`, `Duel`, `Insight`, `Flight`, `Mountain`, and `Rebirth` under `Auto Complete Breakthrough Trial`\n`[+]` **Smart Hazard Handling**: Auto-dodges AoE strikes/bands/rocks/ink, blocks & parries `seeker`/`great`/`shot`/`strike`, absorbs golden thunder (`ThunderTempering`), stands still on `press`, and jumps over shockwaves\n`[+]` **Mode-Specific Solvers**: Five Phases lookup for `InkWash`, ordered ring flight for `GravityFormation`, ledge-to-summit pathing for `StoneSage`, blood mote gathering for `HundredDeaths`, and `TrialStandIn` combat for `HeartDemon` / `WoodenMen`"
+          "content": "**Shaders Pack (`Visuals → Environment → Shaders Pack`)**\n`[+]` **11 Eye-Candy Shader Presets**: `Crystal Clear`, `RTX Glossy`, `Glossy Daylight`, `Anime Crisp`, `Golden Hour`, `Sakura Sunset`, `Glass Pastel`, `Vibrant HD`, `Arctic Ice`, `Cyber Neon`, and `Pro Clear`\n`[+]` **Future Lighting & Custom Skybox Pack**: Toggle `Force Future Lighting (RTX / Ultra)` + 7 skyboxes (`Clear Blue`, `Anime Sky`, `Golden Clouds`, `Pink Sunset`, `Winter Crisp`, `Soft Twilight`, `Starry Night`)\n`[+]` **Fake SSR (Mirror Glass & Glossy Surfaces)**: 4 reflection modes (`Glass Only`, `Glass + Glossy`, `Wet Floors + All`, `Mirror Map (SmoothPlastic)`) with `Reflection Boost` slider — skips character rigs and cleanly restores original materials on off/reset/unload\n`[+]` **Full Fine-Tune & Auto-Reapply**: `Shader Strength`, `Bloom Scale`, `Saturation`, `Contrast`, `Exposure`, `Shadow Softness`, `Time of Day`, `Cinematic Depth of Field`, config save/load, and safe coexistence with `Fullbright` & `No Fog`"
         },
         {
           "id": 584853217,
@@ -53,7 +53,7 @@
         {
           "id": 100004,
           "type": 10,
-          "content": "**Smart Auto Train & Breakthrough Sync**\n`[*]` **Auto Stat Switching**: Automatically switches station when `Qi` or `Physique` hits `100%` (even if the other stat's station has a lower multiplier) and prioritizes whichever stat is blocking the next realm\n`[*]` **Breakthrough Race Fix**: Pauses station re-entry while requesting a breakthrough and immediately refreshes realm info & unlocked stations on `BreakthroughResult`\n`[*]` **Trial Safety Guards**: Pauses Auto Train during `ActiveTrial` and safely clears `Block` / trial state on `Ending`, `Result`, respawn, or unload"
+          "content": "**Recommended Shader Combos & Sweet-Spot Settings**\n`[*]` **Bening HD (Daily / Ultra Clear)**: `RTX Glossy` or `Crystal Clear` + Skybox `Clear Blue` + `No Fog` ON (`Fullbright` OFF) • `Strength` `0.95–1.05`, `Bloom Scale` `0.60–0.80`, `Glossy Reflections` ON\n`[*]` **Mirror Map (Sky-Reflective Gloss)**: Enable `Fake SSR` → Mode `Mirror Map (SmoothPlastic)` + `Reflection Boost` `0.60–0.80` + Skybox `Clear Blue` / `Pink Sunset` + `Glass Pastel` or `RTX Glossy`\n`[*]` **Aesthetic Sunset / Anime**: `Sakura Sunset` + `Pink Sunset` (or `Anime Crisp` + `Anime Sky`) + `Force Future Lighting` ON • `Time of Day` `16.2–17.0` (sunset) or `10.5–11.5` (crisp morning)"
         },
         {
           "id": 741852963,
@@ -75,7 +75,7 @@
               "type": 2,
               "style": 5,
               "label": "View Commit",
-              "url": "https://github.com/88vt/nsmw-hub/commit/00c1f34",
+              "url": "https://github.com/88vt/nsmw-hub/commit/a8f4fca",
               "action_set_id": "369454495"
             }
           ]
