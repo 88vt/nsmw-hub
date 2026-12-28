@@ -1304,7 +1304,7 @@ local function installEquipIntercept()
                     local kind, id = ...
                     if kind == "Emote" and type(id) == "number" then
                         if id == 0 then
-                            if S.current or S.emoteOwner or S.currentAuraCleanup then
+                            if S.current or S.emoteOwner or S.currentAuraCleanup or S.emoteSetReg then
                                 pcall(stopEmote)
                             end
                         elseif not realOwned(id) then
@@ -2146,9 +2146,21 @@ function stopEmote()
         S.emoteUpdConn = nil
     end
     clearEmoteAura()
+    if S.emoteSetReg then
+        S.emoteSetReg = false
+        if lc and type(lc.DataRegistry) == "table" then
+            pcall(function()
+                if (lc.DataRegistry:Get("Emote") or 0) ~= 0 then
+                    lc.DataRegistry:Set("Emote", 0)
+                end
+            end)
+        end
+    end
     if S.current then
         pcall(function()
-            S.current:Deactivate()
+            if S.current.Active ~= false then
+                S.current:Deactivate()
+            end
         end)
     end
     if S.emoteSetNum then
@@ -2306,10 +2318,6 @@ function playEmote(id, quiet)
     end
     local data = need(item)
     local speed = type(data) == "table" and data.EmoteInfo and tonumber(data.EmoteInfo.SpeedMult) or nil
-    task.wait(0.05)
-    if S.emoteToken ~= token then
-        return false, "cancelled"
-    end
     if not alive() or localChar() ~= lc then
         stopEmote()
         return false, "character changed"
@@ -2324,11 +2332,28 @@ function playEmote(id, quiet)
     end
 
     local before = trackSet(an)
-    local okCall, handle = pcall(function()
-        return EmoteService:SetEmote(lc.Model, item, false, lc, nil, rig)
-    end)
+    local nativeHandled = false
+    local okCall, handle = false, nil
+    if type(lc.DataRegistry) == "table" then
+        local okReg = pcall(function()
+            lc.DataRegistry:Set("Emote", id)
+        end)
+        if okReg then
+            S.emoteSetReg = true
+            local animObj = lc.Animations
+            if type(animObj) == "table" and type(animObj.Emote) == "table" then
+                okCall, handle = true, animObj.Emote
+                nativeHandled = true
+            end
+        end
+    end
+    if not okCall then
+        okCall, handle = pcall(function()
+            return EmoteService:SetEmote(lc.Model, item, false, lc, nil, rig)
+        end)
+    end
     if S.emoteToken ~= token then
-        if okCall and handle then
+        if okCall and handle and not nativeHandled then
             pcall(function()
                 handle:Deactivate()
             end)
@@ -2389,7 +2414,7 @@ function playEmote(id, quiet)
     local auraId = skinValue(id) or id
     attachEmoteAura(auraId)
 
-    if type(handle.Update) == "function" then
+    if not nativeHandled and type(handle.Update) == "function" then
         S.emoteUpdConn = RunService.Heartbeat:Connect(function(dt)
             if S.dead or S.current ~= handle or handle.Active == false then
                 if S.emoteUpdConn then
@@ -6945,6 +6970,7 @@ local function buildUI()
                     } or nil,
                     macro = mc and {
                         edash = mc.edash,
+                        edashAuto = mc.edashAuto,
                         edashKeyIdx = mc.edashKeyIdx,
                         edashPower = mc.edashPower,
                         edashHop = mc.edashHop,
@@ -7101,6 +7127,9 @@ local function buildUI()
                     end
                     if mchk.edash then
                         setTicked(mchk.edash, mc.edash)
+                    end
+                    if mchk.edashAuto then
+                        setTicked(mchk.edashAuto, mc.edashAuto)
                     end
                     if mchk.holdBhop then
                         setTicked(mchk.holdBhop, mc.holdBhop)
@@ -7433,11 +7462,13 @@ local function buildUI()
             local MC = {
                 edash = false,
                 edashKeyIdx = 1,
-                edashPower = 3800,
+                edashPower = 2300,
                 edashHop = true,
                 edashSlot = 0,
                 edashLast = 0,
                 edashCount = 0,
+                edashAuto = false,
+                edashAutoEmoted = false,
                 holdBhop = false,
                 bhop = false,
                 slide = false,
@@ -7701,7 +7732,7 @@ local function buildUI()
                 say("movement stats reset")
             end
 
-            local function triggerEDash()
+            local function triggerEDash(isAuto)
                 local now = os.clock()
                 if (now - MC.edashLast) < 0.25 then
                     return false, "cooldown"
@@ -7731,23 +7762,56 @@ local function buildUI()
                     look = Vector3.new(0, 0, -1)
                 end
                 look = look.Unit
+                if not UserInputService:GetFocusedTextBox() then
+                    local steer = 0
+                    if UserInputService:IsKeyDown(Enum.KeyCode.D) then
+                        steer += 1
+                    end
+                    if UserInputService:IsKeyDown(Enum.KeyCode.A) then
+                        steer -= 1
+                    end
+                    if steer ~= 0 then
+                        local right = cam and cam.CFrame.RightVector or hrp.CFrame.RightVector
+                        right = Vector3.new(right.X, 0, right.Z)
+                        if right.Magnitude > 0.01 then
+                            look = (look + right.Unit * (steer * 0.55)).Unit
+                        end
+                    end
+                end
 
                 if MC.edashSlot > 0 then
                     local lo = loadout()
                     local eid = lo and tonumber(lo["EmoteSlot_" .. tostring(MC.edashSlot)])
                     if eid and eid > 0 then
-                        pcall(function()
-                            CharacterTaskRemote:FireServer("Emote", eid)
-                        end)
-                        task.delay(0.09, function()
-                            if alive() then
+                        if isAuto then
+                            if (dr:Get("Emote") or 0) == 0 then
+                                MC.edashAutoEmoted = true
                                 pcall(function()
-                                    CharacterTaskRemote:FireServer("Emote", 0)
+                                    CharacterTaskRemote:FireServer("Emote", eid)
                                 end)
                             end
-                        end)
+                        else
+                            pcall(function()
+                                CharacterTaskRemote:FireServer("Emote", eid)
+                            end)
+                            task.delay(0.09, function()
+                                if alive() then
+                                    pcall(function()
+                                        CharacterTaskRemote:FireServer("Emote", 0)
+                                    end)
+                                end
+                            end)
+                        end
                     end
                 end
+
+                local cur = dr:Get("Velocity")
+                local curY = (typeof(cur) == "Vector3") and cur.Y or 0
+                local curMag = (typeof(cur) == "Vector3") and Vector3.new(cur.X, 0, cur.Z).Magnitude or 0
+                local targetMag = math.max(curMag, MC.edashPower)
+                pcall(function()
+                    dr:Set("Velocity", Vector3.new(look.X * targetMag, curY, look.Z * targetMag))
+                end)
 
                 if MC.edashHop then
                     crouchKey(mv, false)
@@ -7756,14 +7820,6 @@ local function buildUI()
                         mv.JumpHeldDown = false
                     end)
                 end
-
-                local cur = dr:Get("Velocity")
-                local curMag = (typeof(cur) == "Vector3") and Vector3.new(cur.X, 0, cur.Z).Magnitude or 0
-                local targetMag = math.max(curMag, MC.edashPower)
-                pcall(function()
-                    dr:Set("Velocity", look * targetMag)
-                    dr:Set("ShiftMoveDirection", look)
-                end)
                 MC.edashCount = MC.edashCount + 1
                 MC.note = "e-dash"
                 return true, "ok"
@@ -7771,13 +7827,19 @@ local function buildUI()
             S.triggerEDash = triggerEDash
 
             local function anyMacroLoop()
-                return MC.bhop or MC.holdBhop or MC.slide or MC.slideHop or MC.wallhop or MC.spam
+                return MC.bhop or MC.holdBhop or MC.slide or MC.slideHop or MC.wallhop or MC.spam or MC.edashAuto
             end
 
             local function macroStop(reason)
-                MC.bhop, MC.holdBhop, MC.slide, MC.slideHop, MC.wallhop, MC.spam =
-                    false, false, false, false, false, false
+                MC.bhop, MC.holdBhop, MC.slide, MC.slideHop, MC.wallhop, MC.spam, MC.edashAuto =
+                    false, false, false, false, false, false, false
                 MC.edash = false
+                if MC.edashAutoEmoted then
+                    MC.edashAutoEmoted = false
+                    pcall(function()
+                        CharacterTaskRemote:FireServer("Emote", 0)
+                    end)
+                end
                 MC.slideArmed = false
                 MC.crouchHeld = false
                 MC.airJumped = false
@@ -7822,6 +7884,44 @@ local function buildUI()
                 local hs = math.sqrt(v.X * v.X + v.Z * v.Z)
                 if hs > MC.bhopPeak then
                     MC.bhopPeak = hs
+                end
+
+                if MC.edashAuto then
+                    if grounded and (now - MC.edashLast) >= 0.26 then
+                        triggerEDash(true)
+                    elseif not grounded then
+                        local cam = workspace.CurrentCamera
+                        local dir = cam and cam.CFrame.LookVector or hrp.CFrame.LookVector
+                        dir = Vector3.new(dir.X, 0, dir.Z)
+                        if dir.Magnitude > 0.01 then
+                            dir = dir.Unit
+                            if not UserInputService:GetFocusedTextBox() then
+                                local steer = 0
+                                if UserInputService:IsKeyDown(Enum.KeyCode.D) then
+                                    steer += 1
+                                end
+                                if UserInputService:IsKeyDown(Enum.KeyCode.A) then
+                                    steer -= 1
+                                end
+                                if steer ~= 0 then
+                                    local right = cam and cam.CFrame.RightVector or hrp.CFrame.RightVector
+                                    right = Vector3.new(right.X, 0, right.Z)
+                                    if right.Magnitude > 0.01 then
+                                        dir = (dir + right.Unit * (steer * 0.55)).Unit
+                                    end
+                                end
+                            end
+                            local cur = dr:Get("Velocity")
+                            if typeof(cur) == "Vector3" then
+                                local horiz = Vector3.new(cur.X, 0, cur.Z)
+                                local mag = math.min(math.max(horiz.Magnitude, MC.edashPower * 0.9), MC.edashPower * 1.15)
+                                local blended = (horiz.Magnitude > 1 and horiz.Unit:Lerp(dir, 0.16) or dir).Unit
+                                pcall(function()
+                                    dr:Set("Velocity", Vector3.new(blended.X * mag, cur.Y, blended.Z * mag))
+                                end)
+                            end
+                        end
+                    end
                 end
 
                 local wantBhop = MC.bhop
@@ -7980,6 +8080,24 @@ local function buildUI()
 
             local edashBox = movement("E-Dash", "E-Dash · momentum & emote cancel")
             local mcChk = {} :: { [string]: any }
+            local _, edashAutoW = chk(edashBox, {
+                Label = "Auto E-Dash (Continuous · steer with A/D or camera)",
+                Description = "Chains E-Dash hops automatically on land; press B to stop all macros.",
+                Value = MC.edashAuto,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    MC.edashAuto = v and true or false
+                    if not MC.edashAuto and MC.edashAutoEmoted then
+                        MC.edashAutoEmoted = false
+                        pcall(function()
+                            CharacterTaskRemote:FireServer("Emote", 0)
+                        end)
+                    end
+                    say("auto e-dash " .. (MC.edashAuto and "on" or "off"))
+                end,
+            })
             local _, edashW = chk(edashBox, {
                 Label = "Enable E-Dash hotkey",
                 Description = "Redirects momentum toward the camera.",
@@ -8035,8 +8153,8 @@ local function buildUI()
             local powerSlider = sld(edashBox, {
                 Label = "E-Dash power (velocity floor)",
                 Value = MC.edashPower,
-                MinValue = 2400,
-                MaxValue = 5500,
+                MinValue = 1500,
+                MaxValue = 4500,
                 Format = "%.0f",
                 Callback = function(_, v)
                     MC.edashPower = math.floor(v + 0.5)
@@ -8047,8 +8165,16 @@ local function buildUI()
                 Text = "Reset E-Dash",
                 LayoutOrder = 4,
                 Callback = function()
-                    MC.edash, MC.edashKeyIdx, MC.edashSlot, MC.edashHop, MC.edashPower = false, 1, 0, true, 3800
+                    MC.edash, MC.edashAuto, MC.edashKeyIdx, MC.edashSlot, MC.edashHop, MC.edashPower =
+                        false, false, 1, 0, true, 2300
+                    if MC.edashAutoEmoted then
+                        MC.edashAutoEmoted = false
+                        pcall(function()
+                            CharacterTaskRemote:FireServer("Emote", 0)
+                        end)
+                    end
                     setTicked(edashW, false)
+                    setTicked(edashAutoW, false)
                     S.edashSyncBtns()
                 end,
             })
@@ -8178,6 +8304,7 @@ local function buildUI()
                 end,
             })
             mcChk.edash = edashW
+            mcChk.edashAuto = edashAutoW
             mcChk.holdBhop = holdBhopW
             mcChk.bhop = bhopW
             mcChk.slide = slideW
@@ -8240,7 +8367,7 @@ local function buildUI()
                 end,
             })
             local _, chkFly = chk(msBox, {
-                Label = "Fly (hotkey: G, Space/Ctrl for up/down)",
+                Label = "Fly (hotkey: K, Space/Ctrl for up/down)",
                 Value = MS.fly,
                 Callback = function(_, v)
                     if S.muting then
@@ -8424,7 +8551,7 @@ local function buildUI()
                     say("macro slide " .. (MC.slide and "on" or "off"))
                     return
                 end
-                if kc == Enum.KeyCode.G and (not edKey or edKey.code ~= Enum.KeyCode.G) then
+                if kc == Enum.KeyCode.K and (not edKey or edKey.code ~= Enum.KeyCode.K) then
                     MS.fly = not MS.fly
                     setTicked(chkFly, MS.fly)
                     say("fly " .. (MS.fly and "on" or "off"))
