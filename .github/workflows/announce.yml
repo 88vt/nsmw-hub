@@ -1,6 +1,11 @@
 name: Announce to Discord Webhook
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - tools/discord_webhook_template.json
   workflow_dispatch:
     inputs:
       template_path:
@@ -19,7 +24,7 @@ jobs:
       - name: Send Discord Components V2 webhook
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          TEMPLATE_PATH: ${{ inputs.template_path }}
+          TEMPLATE_PATH: ${{ inputs.template_path || 'tools/discord_webhook_template.json' }}
         run: |
           python3 - <<'PY'
           import json, os, sys, urllib.error, urllib.parse, urllib.request
