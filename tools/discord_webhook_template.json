@@ -31,7 +31,7 @@
         {
           "id": 100002,
           "type": 10,
-          "content": "## MemeDash\n-# `346a58b`  •  Shaders Pack, Skybox & Fake SSR"
+          "content": "## Evade\n-# `6ddc476`  •  E-Dash Speed Gain, Trimp / E-Trimp & Infinite Slide Fix"
         },
         {
           "id": 584853216,
@@ -42,7 +42,7 @@
         {
           "id": 100003,
           "type": 10,
-          "content": "**Shaders Pack (`Visuals → Shaders Pack`)**\n`[+]` **11 Eye-Candy Shader Presets**: Ported full Evade Shaders Pack — `Crystal Clear`, `RTX Glossy`, `Glossy Daylight`, `Anime Crisp`, `Golden Hour`, `Sakura Sunset`, `Glass Pastel`, `Vibrant HD`, `Arctic Ice`, `Cyber Neon`, and `Pro Clear`\n`[+]` **Future Lighting & Custom Skybox Pack**: Toggle `Force Future Lighting (RTX / Ultra)` + 7 HD skyboxes (`Clear Blue`, `Anime Sky`, `Golden Clouds`, `Pink Sunset`, `Winter Crisp`, `Soft Twilight`, `Starry Night`)\n`[+]` **Fake SSR (Mirror Glass & Glossy Surfaces)**: 4 modes (`Glass Only`, `Glass + Glossy`, `Wet Floors + All`, `Mirror Map (SmoothPlastic)`) with `Reflection Boost` slider — auto-hides map `Texture` overlays in `Mirror Map` mode for full sky reflections, skips character/NPC humanoids, and cleanly restores materials/textures on reset or unload\n`[+]` **Fine-Tune Sliders & Auto-Reapply**: `Shader Strength`, `Bloom Scale`, `Saturation`, `Contrast`, `Exposure`, `Shadow Softness`, `Time of Day`, `Cinematic Depth of Field`, and full coexistence with `Fullbright / No Fog`"
+          "content": "**Movement Tech Update (`Movement → E-Dash / Trimp / Traversal`)**\n`[+]` **E-Dash Speed Gain**: Chained E-Dash hops now accumulate speed (`+120` default per hop, `0–500` slider) up to a configurable `E-Dash max speed cap` (`2300–6000`, default `4800`), with the old `1.15x` mid-air clamp removed so momentum & air-strafe carry over cleanly\n`[+]` **Trimp / E-Trimp (`Movement → Trimp`)**: Added **Auto Trimp (Slope / Edge)** to detect ramps, slopes, and low edges at speed and launch forward + upward automatically, plus a manual **Trimp Hotkey** (`G / C / R / T / Z`, default `G`) with `Trimp horizontal power` (`1800–5500`) and `Trimp upward boost` (`35–120` studs/s) sliders\n`[*]` **Infinite Slide Fix & Natural Speed (`Movement → Traversal`)**: Fixed `CrouchWalk` stuck-state bug by matching Evade's `RelativeSpeed > 19` gate, pinned horizontal `(X, Z)` velocity cleanly without corrupting `Y`, added `0.16s` slide-hop cooldown, and set default `Slide boost speed` to `0` (natural / keep entry speed)"
         },
         {
           "id": 584853217,
@@ -53,7 +53,7 @@
         {
           "id": 100004,
           "type": 10,
-          "content": "**Recommended Shader Combos & Sweet-Spot Settings**\n`[*]` **Mirror Map (Sky-Reflective Gloss)**: Enable `Fake SSR` → Mode `Mirror Map (SmoothPlastic)` + `Reflection Boost` `0.65–0.80` + Skybox `Clear Blue` / `Pink Sunset` + `Glass Pastel` or `RTX Glossy`\n`[*]` **Bening HD (Daily / Ultra Clear)**: `RTX Glossy` or `Crystal Clear` + Skybox `Clear Blue` (`Fullbright` OFF) • `Strength` `0.95–1.05`, `Bloom Scale` `0.60–0.80`, `Glossy Reflections` ON\n`[*]` **Aesthetic Sunset / Anime**: `Sakura Sunset` + `Pink Sunset` (or `Anime Crisp` + `Anime Sky`) + `Force Future Lighting` ON • `Time of Day` `16.2–17.0` or `10.5–11.5`"
+          "content": "**Recommended Settings & Tips**\n`[*]` **E-Dash Chain**: Keep `E-Dash start power` at `2300`, `speed gain` at `+100`–`+150`, and `max speed cap` around `4500–4800` for smooth ramp-up without flinging\n`[*]` **Trimp / E-Trimp**: Pair with an `Emote flash` slot in `E-Dash` for E-Trimp cancels, or enable `Auto Trimp` when hitting ramps & map props at speed\n`[*]` **Natural Infinite Slide**: Leave `Slide boost speed` at `0` to preserve your natural run / E-Dash / Trimp speed, or raise it whenever you want an extra speed floor"
         },
         {
           "id": 741852963,
@@ -75,7 +75,7 @@
               "type": 2,
               "style": 5,
               "label": "View Commit",
-              "url": "https://github.com/88vt/nsmw-hub/commit/346a58b",
+              "url": "https://github.com/88vt/nsmw-hub/commit/6ddc476",
               "action_set_id": "369454495"
             }
           ]
