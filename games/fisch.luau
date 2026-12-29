@@ -39,6 +39,23 @@ local S = {
         spoofUiName = true,
         unlockBagRods = false,
     },
+    fish = {
+        autoCast = false,
+        perfectCast = true,
+        castInput = "Auto (Trigger)", -- "Auto (Trigger)" | "Mouse" | "Touch"
+        castPower = 96,
+        castDelay = 0.6,
+        autoShake = false,
+        shakeMode = "Key (Enter)", -- "Key (Enter)" | "Tap Button"
+        shakeDelay = 0.09,
+        autoReel = false,
+        reelInput = "Auto (Space)", -- "Auto (Space)" | "Mouse" | "Touch"
+        reelLead = 0.16,
+        fishLead = 0.04,
+        reelDeadzone = 0.012,
+        humanize = true,
+        inputPlatform = "Auto", -- "Auto" | "PC (Mouse)" | "Mobile (Touch)"
+    },
     activeKind = nil, -- "rod" | "skin" | nil
     activeName = nil,
     selectedRod = nil,
@@ -2774,11 +2791,580 @@ do
     end
 end
 
+-- =========================================================================
+-- Auto Fishing Macro (Pure Input — Zero Remotes, PC & Mobile Compatible)
+-- =========================================================================
+local MacroRunService = game:GetService("RunService")
+local MacroUIS = game:GetService("UserInputService")
+local MacroGuiService = game:GetService("GuiService")
+local MacroVIM = nil
+do
+    local okV, vim = pcall(function()
+        return game:GetService("VirtualInputManager")
+    end)
+    if okV then
+        MacroVIM = vim
+    end
+end
+
+local MacroBiteTypes = modules and modules:FindFirstChild("fishing") and need(modules.fishing:FindFirstChild("BiteTypes"))
+local MacroRodState = (type(MacroBiteTypes) == "table" and type(MacroBiteTypes.RodState) == "table") and MacroBiteTypes.RodState
+    or {
+        Destroyed = 0,
+        Unequipped = 1,
+        Equipping = 2,
+        Equipped = 3,
+        Casting = 4,
+        Searching = 5,
+        Luring = 6,
+        PreReel = 7,
+        Reeling = 8,
+        CatchFinished = 9,
+    }
+local MacroReelController = nil
+do
+    local cli = ReplicatedStorage:FindFirstChild("client")
+    local lc = cli and cli:FindFirstChild("legacyControllers")
+    local rc = lc and lc:FindFirstChild("ReelController")
+    if rc then
+        MacroReelController = need(rc)
+    end
+end
+
+local M = {
+    castHeld = false,
+    castMode = nil, -- "Trigger" | "Mouse" | "Touch"
+    castX = 0,
+    castY = 0,
+    castStartAt = 0,
+    castPeak = 0,
+    nextCastAt = 0,
+
+    nextShakeAt = 0,
+
+    reelHeld = false,
+    reelMode = nil, -- "Space" | "Mouse" | "Touch"
+    reelX = 0,
+    reelY = 0,
+    lastFishPos = nil,
+    fishVel = 0,
+    lastBarPos = nil,
+    barVel = 0,
+    wasReeling = false,
+    wasShaking = false,
+    wasBusy = false,
+
+    statusText = "Idle",
+    statusLabel = nil,
+}
+
+local function macroSetStatus(txt)
+    if M.statusText == txt then
+        return
+    end
+    M.statusText = txt
+    if M.statusLabel and M.statusLabel.set_text then
+        pcall(function()
+            M.statusLabel:set_text("Status: " .. txt)
+        end)
+    end
+end
+
+local function isMobileInput()
+    local pref = S.fish.inputPlatform
+    if pref == "Mobile (Touch)" then
+        return true
+    elseif pref == "PC (Mouse)" then
+        return false
+    end
+    return MacroUIS.TouchEnabled and not MacroUIS.KeyboardEnabled
+end
+
+local function getButtonScreenCenter(guiObj)
+    local pos = guiObj.AbsolutePosition
+    local sz = guiObj.AbsoluteSize
+    local inset = MacroGuiService:GetGuiInset()
+    return math.floor(pos.X + sz.X * 0.5 + inset.X), math.floor(pos.Y + sz.Y * 0.5 + inset.Y)
+end
+
+local function getSafeEmptyScreenPoint()
+    local cam = workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+    local inset = MacroGuiService:GetGuiInset()
+    local pg = LP:FindFirstChild("PlayerGui")
+    local candidates = {
+        { 0.05, 0.30 },
+        { 0.95, 0.30 },
+        { 0.50, 0.08 },
+        { 0.08, 0.70 },
+        { 0.92, 0.70 },
+        { 0.50, 0.18 },
+    }
+    for _, c in ipairs(candidates) do
+        local gx = math.floor(vp.X * c[1])
+        local gy = math.floor(vp.Y * c[2])
+        local blocked = false
+        if pg then
+            local okG, objs = pcall(pg.GetGuiObjectsAtPosition, pg, gx, gy)
+            if okG and type(objs) == "table" then
+                for _, o in ipairs(objs) do
+                    if o:IsA("GuiButton") and o.Visible and o.Active then
+                        blocked = true
+                        break
+                    end
+                end
+            end
+        end
+        if not blocked then
+            return gx + math.floor(inset.X), gy + math.floor(inset.Y)
+        end
+    end
+    return math.floor(vp.X * 0.5 + inset.X), math.floor(vp.Y * 0.18 + inset.Y)
+end
+
+local function setCastHold(hold)
+    if not MacroVIM then
+        return
+    end
+    if hold then
+        if M.castHeld then
+            return
+        end
+        local pg = LP:FindFirstChild("PlayerGui")
+        local fbm = pg and pg:FindFirstChild("FishButtonMobile")
+        local fbmBtn = fbm and fbm.Enabled and fbm:FindFirstChild("Frame") and fbm.Frame:FindFirstChild("button")
+        local pref = S.fish.castInput
+        if fbmBtn and fbmBtn:IsA("GuiObject") and fbmBtn.Visible then
+            local x, y = getButtonScreenCenter(fbmBtn)
+            local useTouch = (pref == "Touch") or (pref ~= "Mouse" and isMobileInput())
+            M.castX = x
+            M.castY = y
+            M.castMode = useTouch and "Touch" or "Mouse"
+            M.castHeld = true
+            if useTouch then
+                pcall(MacroVIM.SendTouchEvent, MacroVIM, 90, 0, x, y)
+            else
+                pcall(MacroVIM.SendMouseButtonEvent, MacroVIM, x, y, 0, true, game, 1)
+            end
+        elseif pref == "Auto (Trigger)" then
+            M.castMode = "Trigger"
+            M.castHeld = true
+            pcall(MacroVIM.SendKeyEvent, MacroVIM, true, Enum.KeyCode.ButtonR2, false, game)
+        elseif pref == "Touch" or (pref ~= "Mouse" and isMobileInput()) then
+            local x, y = getSafeEmptyScreenPoint()
+            M.castX = x
+            M.castY = y
+            M.castMode = "Touch"
+            M.castHeld = true
+            pcall(MacroVIM.SendTouchEvent, MacroVIM, 90, 0, x, y)
+        else
+            local x, y = getSafeEmptyScreenPoint()
+            M.castX = x
+            M.castY = y
+            M.castMode = "Mouse"
+            M.castHeld = true
+            pcall(MacroVIM.SendMouseButtonEvent, MacroVIM, x, y, 0, true, game, 1)
+        end
+    else
+        if not M.castHeld then
+            return
+        end
+        local mode = M.castMode
+        local x, y = M.castX, M.castY
+        M.castHeld = false
+        M.castMode = nil
+        if mode == "Trigger" then
+            pcall(MacroVIM.SendKeyEvent, MacroVIM, false, Enum.KeyCode.ButtonR2, false, game)
+        elseif mode == "Touch" then
+            pcall(MacroVIM.SendTouchEvent, MacroVIM, 90, 2, x, y)
+        elseif mode == "Mouse" then
+            pcall(MacroVIM.SendMouseButtonEvent, MacroVIM, x, y, 0, false, game, 1)
+        end
+    end
+end
+
+local function setReelHold(hold)
+    if not MacroVIM then
+        return
+    end
+    if hold then
+        if M.reelHeld then
+            return
+        end
+        local mode = S.fish.reelInput
+        if mode == "Auto (Space)" then
+            M.reelMode = "Space"
+            M.reelHeld = true
+            pcall(MacroVIM.SendKeyEvent, MacroVIM, true, Enum.KeyCode.Space, false, game)
+        elseif mode == "Touch" or (mode ~= "Mouse" and isMobileInput()) then
+            local x, y = getSafeEmptyScreenPoint()
+            M.reelMode = "Touch"
+            M.reelX = x
+            M.reelY = y
+            M.reelHeld = true
+            pcall(MacroVIM.SendTouchEvent, MacroVIM, 92, 0, x, y)
+        else
+            local x, y = getSafeEmptyScreenPoint()
+            M.reelMode = "Mouse"
+            M.reelX = x
+            M.reelY = y
+            M.reelHeld = true
+            pcall(MacroVIM.SendMouseButtonEvent, MacroVIM, x, y, 0, true, game, 1)
+        end
+    else
+        if not M.reelHeld then
+            return
+        end
+        local mode = M.reelMode
+        local x, y = M.reelX, M.reelY
+        M.reelHeld = false
+        M.reelMode = nil
+        if mode == "Space" then
+            pcall(MacroVIM.SendKeyEvent, MacroVIM, false, Enum.KeyCode.Space, false, game)
+        elseif mode == "Touch" then
+            pcall(MacroVIM.SendTouchEvent, MacroVIM, 92, 2, x, y)
+        elseif mode == "Mouse" then
+            pcall(MacroVIM.SendMouseButtonEvent, MacroVIM, x, y, 0, false, game, 1)
+        end
+    end
+end
+
+local function releaseAllMacroInputs()
+    setCastHold(false)
+    setReelHold(false)
+    M.lastFishPos = nil
+    M.lastBarPos = nil
+    M.fishVel = 0
+    M.barVel = 0
+    M.castPeak = 0
+end
+
+local function findShakeButton(shakeGui)
+    local safezone = shakeGui and shakeGui:FindFirstChild("safezone")
+    if not safezone then
+        return nil
+    end
+    for _, ch in ipairs(safezone:GetChildren()) do
+        if ch:IsA("GuiButton") and ch.Visible and ch.Name ~= "shakeProgress" and ch.Name ~= "ripple" then
+            return ch
+        end
+    end
+    for _, desc in ipairs(safezone:GetDescendants()) do
+        if desc:IsA("GuiButton") and desc.Visible and desc.Name ~= "shakeProgress" and desc.Name ~= "ripple" then
+            return desc
+        end
+    end
+    return nil
+end
+
+local function doShakeTap(shakeGui)
+    if not MacroVIM or MacroUIS:GetFocusedTextBox() ~= nil then
+        return
+    end
+    if S.fish.shakeMode == "Tap Button" then
+        local btn = findShakeButton(shakeGui)
+        if btn then
+            local cx, cy = getButtonScreenCenter(btn)
+            if isMobileInput() then
+                pcall(MacroVIM.SendTouchEvent, MacroVIM, 91, 0, cx, cy)
+                task.delay(0.025, function()
+                    if MacroVIM then
+                        pcall(MacroVIM.SendTouchEvent, MacroVIM, 91, 2, cx, cy)
+                    end
+                end)
+            else
+                pcall(MacroVIM.SendMouseMoveEvent, MacroVIM, cx, cy, game)
+                pcall(MacroVIM.SendMouseButtonEvent, MacroVIM, cx, cy, 0, true, game, 1)
+                task.delay(0.025, function()
+                    if MacroVIM then
+                        pcall(MacroVIM.SendMouseButtonEvent, MacroVIM, cx, cy, 0, false, game, 1)
+                    end
+                end)
+            end
+            return
+        end
+    end
+    -- Default & cross-platform fallback: Enter key (bound natively by LureShakeController)
+    pcall(MacroVIM.SendKeyEvent, MacroVIM, true, Enum.KeyCode.Return, false, game)
+    task.delay(0.025, function()
+        if MacroVIM then
+            pcall(MacroVIM.SendKeyEvent, MacroVIM, false, Enum.KeyCode.Return, false, game)
+        end
+    end)
+end
+
+local function getEquippedFishingRod()
+    local char = LP.Character
+    if not char then
+        return nil
+    end
+    for _, ch in ipairs(char:GetChildren()) do
+        if ch:IsA("Tool") and ch:FindFirstChild("values") then
+            return ch
+        end
+    end
+    return nil
+end
+
+local function getActiveReelState()
+    local ar = MacroReelController and MacroReelController.ActiveReel
+    if type(ar) == "table" and ar.active then
+        local rodCore = ar.core and ar.core.rod
+        return {
+            barPos = ar.barPosition,
+            barSize = ar.barSize,
+            fishPos = ar.fishPosition,
+            barVel = rodCore and rodCore.CurrentVelocity or nil,
+        }
+    end
+    local pg = LP:FindFirstChild("PlayerGui")
+    local reelGui = pg and pg:FindFirstChild("reel")
+    if reelGui and reelGui:IsA("ScreenGui") and reelGui.Enabled then
+        local bar = reelGui:FindFirstChild("bar")
+        local playerbar = bar and bar:FindFirstChild("playerbar")
+        local fish = bar and bar:FindFirstChild("fish")
+        if playerbar and fish then
+            return {
+                barPos = playerbar.Position.X.Scale,
+                barSize = playerbar.Size.X.Scale,
+                fishPos = fish.Position.X.Scale,
+                barVel = nil,
+            }
+        end
+    end
+    return nil
+end
+
+conn(MacroRunService.RenderStepped:Connect(function(dt)
+    if not alive() then
+        return
+    end
+    local cfg = S.fish
+    if not cfg.autoCast and not cfg.autoShake and not cfg.autoReel then
+        if M.castHeld or M.reelHeld then
+            releaseAllMacroInputs()
+        end
+        macroSetStatus("Off")
+        return
+    end
+
+    local now = os.clock()
+    local pg = LP:FindFirstChild("PlayerGui")
+
+    -- 1. Auto Reel (Highest priority)
+    local reelState = getActiveReelState()
+    if reelState then
+        if M.castHeld then
+            setCastHold(false)
+        end
+        M.wasReeling = true
+        M.wasBusy = true
+
+        if cfg.autoReel then
+            local barPos = reelState.barPos or 0.5
+            local barSize = math.clamp(reelState.barSize or 0.3, 0.05, 1)
+            local fishPos = reelState.fishPos or 0.5
+            local safeDt = math.clamp(dt, 1 / 240, 0.1)
+
+            if M.lastFishPos ~= nil then
+                local rawFishVel = (fishPos - M.lastFishPos) / safeDt
+                M.fishVel = M.fishVel * 0.65 + math.clamp(rawFishVel, -4, 4) * 0.35
+            else
+                M.fishVel = 0
+            end
+            M.lastFishPos = fishPos
+
+            local barVel = reelState.barVel
+            if barVel == nil then
+                if M.lastBarPos ~= nil then
+                    local rawBarVel = (barPos - M.lastBarPos) / safeDt
+                    M.barVel = M.barVel * 0.55 + math.clamp(rawBarVel, -4, 4) * 0.45
+                else
+                    M.barVel = 0
+                end
+                barVel = M.barVel
+            else
+                M.barVel = barVel
+            end
+            M.lastBarPos = barPos
+
+            local barHalf = barSize * 0.5
+            local wantHold = M.reelHeld
+            if barSize >= 0.99 then
+                wantHold = false
+            elseif fishPos <= barHalf + 0.012 then
+                wantHold = false
+            elseif fishPos >= 1 - barHalf - 0.012 then
+                wantHold = true
+            else
+                local predFish = math.clamp(fishPos + M.fishVel * cfg.fishLead, 0.03, 0.97)
+                local predBar = barPos + barVel * cfg.reelLead
+                local dz = cfg.reelDeadzone
+                if predBar < predFish - dz then
+                    wantHold = true
+                elseif predBar > predFish + dz then
+                    wantHold = false
+                end
+            end
+
+            setReelHold(wantHold)
+            macroSetStatus(wantHold and "Reeling (Hold)" or "Reeling (Coast)")
+        else
+            setReelHold(false)
+            macroSetStatus("Reel Active (Manual)")
+        end
+        return
+    else
+        if M.wasReeling then
+            M.wasReeling = false
+            setReelHold(false)
+            M.lastFishPos = nil
+            M.lastBarPos = nil
+            M.fishVel = 0
+            M.barVel = 0
+            local jitter = cfg.humanize and (math.random(50, 220) * 0.001) or 0
+            M.nextCastAt = math.max(M.nextCastAt, now + cfg.castDelay + jitter)
+        end
+    end
+
+    -- 2. Auto Shake (Tap-Tap)
+    local shakeGui = pg and pg:FindFirstChild("shakeui")
+    if shakeGui and shakeGui:IsA("ScreenGui") and shakeGui.Enabled then
+        if M.castHeld then
+            setCastHold(false)
+        end
+        M.wasShaking = true
+        M.wasBusy = true
+
+        if cfg.autoShake then
+            macroSetStatus("Shaking (" .. tostring(cfg.shakeMode) .. ")")
+            if now >= M.nextShakeAt then
+                doShakeTap(shakeGui)
+                local jitter = cfg.humanize and (math.random(-15, 18) * 0.001) or 0
+                M.nextShakeAt = now + math.max(0.05, cfg.shakeDelay + jitter)
+            end
+        else
+            macroSetStatus("Shake Active (Manual)")
+        end
+        return
+    else
+        if M.wasShaking then
+            M.wasShaking = false
+            M.nextCastAt = math.max(M.nextCastAt, now + 0.35)
+        end
+    end
+
+    -- 3. Auto Cast / Auto Perfect Cast
+    if not cfg.autoCast then
+        if M.castHeld then
+            setCastHold(false)
+        end
+        macroSetStatus("Waiting for Bite / Minigame")
+        return
+    end
+
+    local char = LP.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local rod = getEquippedFishingRod()
+
+    if not rod or not hum or not hrp or hum.Health <= 0 or hum:GetState() == Enum.HumanoidStateType.Swimming then
+        if M.castHeld then
+            setCastHold(false)
+        end
+        macroSetStatus(rod and "Waiting (Swim/Dead)" or "Equip a Fishing Rod")
+        return
+    end
+
+    if LP:GetAttribute("RodEquipInProgress") or LP:GetAttribute("BlockCast") or rod:GetAttribute("BlockCast") or workspace:GetAttribute("ClientCutsceneRunning") then
+        if M.castHeld then
+            setCastHold(false)
+        end
+        macroSetStatus("Waiting (Blocked)")
+        return
+    end
+
+    local vals = rod:FindFirstChild("values")
+    local castedVal = vals and vals:FindFirstChild("casted")
+    local stateVal = vals and vals:FindFirstChild("state")
+    local stateNum = stateVal and stateVal.Value or 0
+    local isCasted = castedVal and castedVal.Value == true
+    local hasBobber = rod:FindFirstChild("bobber") ~= nil
+
+    if M.castHeld then
+        -- Watch power bar on HumanoidRootPart
+        local thunder = hrp:FindFirstChild("thunderpower")
+        if thunder then
+            setCastHold(false)
+            M.nextCastAt = now + 1.2
+            macroSetStatus("Cast Released (Thunder)")
+            return
+        end
+
+        local powerGui = hrp:FindFirstChild("power")
+        local powerBar = powerGui and powerGui:FindFirstChild("powerbar")
+        local barFill = powerBar and powerBar:FindFirstChild("bar")
+        if barFill then
+            local scale = barFill.Size.Y.Scale
+            if scale > M.castPeak then
+                M.castPeak = scale
+            end
+            local target = cfg.perfectCast and (cfg.castPower / 100) or 0.55
+            local peakedEarly = cfg.perfectCast and M.castPeak >= 0.90 and scale < (M.castPeak - 0.005)
+            if scale >= target or peakedEarly or (now - M.castStartAt) > 2.6 then
+                setCastHold(false)
+                M.nextCastAt = now + 1.2
+                macroSetStatus(("Cast Released (%.0f%%)"):format(scale * 100))
+                return
+            end
+            macroSetStatus(("Charging Cast (%.0f%%)"):format(scale * 100))
+            return
+        end
+
+        if isCasted or hasBobber or (now - M.castStartAt) > 1.2 then
+            setCastHold(false)
+            M.nextCastAt = now + math.max(0.4, cfg.castDelay)
+            macroSetStatus("Cast Reset")
+            return
+        end
+        macroSetStatus("Starting Cast...")
+        return
+    end
+
+    if isCasted or hasBobber or stateNum >= MacroRodState.Casting then
+        M.wasBusy = true
+        macroSetStatus("Bobber in Water")
+        return
+    end
+
+    if M.wasBusy then
+        M.wasBusy = false
+        local jitter = cfg.humanize and (math.random(40, 180) * 0.001) or 0
+        M.nextCastAt = math.max(M.nextCastAt, now + cfg.castDelay + jitter)
+    end
+
+    if now < M.nextCastAt then
+        macroSetStatus(("Recast in %.1fs"):format(math.max(0, M.nextCastAt - now)))
+        return
+    end
+
+    if MacroUIS:GetFocusedTextBox() ~= nil then
+        macroSetStatus("Paused (Typing)")
+        return
+    end
+
+    M.castStartAt = now
+    M.castPeak = 0
+    setCastHold(true)
+    macroSetStatus("Starting Cast...")
+end))
+
 function S.unload()
     if S.dead then
         return
     end
     S.dead = true
+    releaseAllMacroInputs()
     disconnectList(S.conns)
     disconnectList(S.charConns)
     disconnectList(S.bpConns)
@@ -3767,6 +4353,185 @@ local function buildVfxTab(ui, toast)
     })
 end
 
+local function buildFishingTab(ui, toast)
+    local fishTab = ui:create_tab("Fishing", "file:fishing", "Macro")
+
+    local gCast = fishTab:create_group("Auto Cast (Pure Input)", "left")
+    M.statusLabel = gCast:create_label("Status: Off")
+    gCast:create_toggle({
+        bind_id = "autoCast",
+        title = "Auto Cast",
+        description = "Holds & releases cast input automatically (zero remotes)",
+        default = S.fish.autoCast,
+        callback = function(v)
+            S.fish.autoCast = v
+            if not v then
+                setCastHold(false)
+            end
+        end,
+    })
+    gCast:create_toggle({
+        bind_id = "perfectCast",
+        title = "Auto Perfect Cast",
+        description = "Releases right in the Perfect Cast power zone",
+        default = S.fish.perfectCast,
+        callback = function(v)
+            S.fish.perfectCast = v
+        end,
+    })
+    gCast:create_dropdown(nil, {
+        title = "Cast Input Mode",
+        options = { "Auto (Trigger)", "Mouse", "Touch" },
+        default = S.fish.castInput,
+        callback = function(v)
+            setCastHold(false)
+            S.fish.castInput = v
+        end,
+    })
+    gCast:create_slider(nil, {
+        title = "Cast Release Power",
+        minimum = 85,
+        maximum = 100,
+        default = S.fish.castPower,
+        increment = 1,
+        rounding = true,
+        suffix = "%",
+        callback = function(v)
+            S.fish.castPower = v
+        end,
+    })
+    gCast:create_slider(nil, {
+        title = "Recast Delay",
+        minimum = 0.2,
+        maximum = 3.0,
+        default = S.fish.castDelay,
+        increment = 0.1,
+        rounding = false,
+        suffix = "s",
+        callback = function(v)
+            S.fish.castDelay = v
+        end,
+    })
+
+    local gShake = fishTab:create_group("Auto Shake (Tap-Tap)", "left")
+    gShake:create_toggle({
+        bind_id = "autoShake",
+        title = "Auto Shake",
+        description = "Automatically taps Shake UI without touching remotes",
+        default = S.fish.autoShake,
+        callback = function(v)
+            S.fish.autoShake = v
+        end,
+    })
+    gShake:create_dropdown(nil, {
+        title = "Shake Input Mode",
+        options = { "Key (Enter)", "Tap Button" },
+        default = S.fish.shakeMode,
+        callback = function(v)
+            S.fish.shakeMode = v
+        end,
+    })
+    gShake:create_slider(nil, {
+        title = "Shake Interval",
+        minimum = 0.05,
+        maximum = 0.35,
+        default = S.fish.shakeDelay,
+        increment = 0.01,
+        rounding = false,
+        suffix = "s",
+        callback = function(v)
+            S.fish.shakeDelay = v
+        end,
+    })
+
+    local gReel = fishTab:create_group("Auto Reel (Slider)", "right")
+    gReel:create_toggle({
+        bind_id = "autoReel",
+        title = "Auto Reel Slider",
+        description = "Tracks fish icon using predictive input control",
+        default = S.fish.autoReel,
+        callback = function(v)
+            S.fish.autoReel = v
+            if not v then
+                setReelHold(false)
+            end
+        end,
+    })
+    gReel:create_dropdown(nil, {
+        title = "Reel Input Mode",
+        options = { "Auto (Space)", "Mouse", "Touch" },
+        default = S.fish.reelInput,
+        callback = function(v)
+            setReelHold(false)
+            S.fish.reelInput = v
+        end,
+    })
+    gReel:create_slider(nil, {
+        title = "Bar Braking (Lead)",
+        minimum = 0.05,
+        maximum = 0.30,
+        default = S.fish.reelLead,
+        increment = 0.01,
+        rounding = false,
+        suffix = "s",
+        callback = function(v)
+            S.fish.reelLead = v
+        end,
+    })
+    gReel:create_slider(nil, {
+        title = "Fish Prediction",
+        minimum = 0.00,
+        maximum = 0.15,
+        default = S.fish.fishLead,
+        increment = 0.01,
+        rounding = false,
+        suffix = "s",
+        callback = function(v)
+            S.fish.fishLead = v
+        end,
+    })
+    gReel:create_slider(nil, {
+        title = "Reel Deadzone",
+        minimum = 0.002,
+        maximum = 0.050,
+        default = S.fish.reelDeadzone,
+        increment = 0.002,
+        rounding = false,
+        suffix = "",
+        callback = function(v)
+            S.fish.reelDeadzone = v
+        end,
+    })
+
+    local gMacro = fishTab:create_group("Platform & Safety", "right")
+    gMacro:create_dropdown(nil, {
+        title = "Input Platform",
+        options = { "Auto", "PC (Mouse)", "Mobile (Touch)" },
+        default = S.fish.inputPlatform,
+        callback = function(v)
+            releaseAllMacroInputs()
+            S.fish.inputPlatform = v
+        end,
+    })
+    gMacro:create_toggle({
+        bind_id = "macroHumanize",
+        title = "Humanize Timing Jitter",
+        description = "Adds small natural variance to shake & recast timing",
+        default = S.fish.humanize,
+        callback = function(v)
+            S.fish.humanize = v
+        end,
+    })
+    gMacro:create_button(nil, {
+        title = "Emergency Release Inputs",
+        button_text = "Release",
+        callback = function()
+            releaseAllMacroInputs()
+            toast("Released all macro inputs")
+        end,
+    })
+end
+
 if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls) == "function" then
     elevate()
     G.NSMW_GUI = guiLib
@@ -3790,6 +4555,7 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
         end
     end
 
+    buildFishingTab(ui, toast)
     buildRodsTab(ui, toast)
     buildCosmeticsTab(ui, toast)
     buildTitlesTab(ui, toast)
