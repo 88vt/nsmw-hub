@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-475569?style=flat-square" alt="MIT License"></a>
-  <a href="#supported-games"><img src="https://img.shields.io/badge/games-11-475569?style=flat-square" alt="11 supported games"></a>
+  <a href="#supported-games"><img src="https://img.shields.io/badge/games-12-475569?style=flat-square" alt="12 supported games"></a>
   <a href="https://luau.org/"><img src="https://img.shields.io/badge/Luau-475569?style=flat-square" alt="Luau"></a>
   <a href="https://discord.gg/nsmw"><img src="https://img.shields.io/badge/Discord-475569?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
 </p>
@@ -35,6 +35,7 @@ The loader uses the universe ID (`game.GameId`) to load the same module across a
 | [Demonology](https://www.roblox.com/games/18199615050) | Ghost identification, wiki, detector HUD | [demonology](games/demonology.luau) |
 | [Evade](https://www.roblox.com/games/9872472334) | Emote loadouts, carry animations, outfits, trackers | [evade](games/evade.luau) |
 | [My Anime Mine](https://www.roblox.com/games/79389059854988) | Mining, crew, collection, alerts | [anime](games/anime.luau) |
+| [RPG Incremental [ALPHA]](https://www.roblox.com/games/96028240754059) | Status HUD, auto train/farm, auto claims, progression, inventory, database, ESP, rewards | [rpgincremental](games/rpgincremental.luau) |
 | [Snipe For Animals](https://www.roblox.com/games/134649509355224) | Auto snipe, upgrades, visuals | [snipeanimals](games/snipeanimals.luau) |
 | [Tale of Cultivation](https://www.roblox.com/games/132149821832641) | Cultivation HUD, auto train, breakthroughs, quests, rewards, combat, ESP, teleports | [taleofcultivation](games/taleofcultivation.luau) |
 | [Violence District](https://www.roblox.com/games/93978595733734) | Radar, survivor and killer tools, emotes | [violencedistrict](games/violencedistrict.luau) |
@@ -94,6 +95,7 @@ Drag the header to move a HUD. Use `−` to collapse it and `+` to expand it.
 | Build an AI | Dashboard → Training HUD → Show training HUD |
 | Cursed Blade, Dance Now! | Show Mini HUD |
 | Demonology | Show Top Detector HUD |
+| RPG Incremental [ALPHA] | Home → HUD & Live Stats → Show Mini HUD |
 | Tale of Cultivation | Cultivation → HUD & Live Stats → Show Mini HUD |
 
 ## Configuration

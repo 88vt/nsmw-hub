@@ -16,6 +16,7 @@ local universes = {
     [5166944221] = "deathball",
     [6739698191] = "violencedistrict",
     [10310616158] = "taleofcultivation",
+    [9710094699] = "rpgincremental",
 }
 
 local function die(msg)
