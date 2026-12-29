@@ -31,7 +31,7 @@
         {
           "id": 100002,
           "type": 10,
-          "content": "## Fisch\n-# `a0e8c20`  •  Pure-Input Auto Fishing Macro (PC & Mobile)"
+          "content": "## RPG Incremental [ALPHA]\n-# `14dec45`  •  New Game Release — Auto Train, Smart Farm, Claims, Inventory & ESP"
         },
         {
           "id": 584853216,
@@ -42,7 +42,7 @@
         {
           "id": 100003,
           "type": 10,
-          "content": "**Auto Fishing Macro (`Fishing` Tab — Zero Remotes, PC & Mobile)**\n`[+]` **Auto Cast & Auto Perfect Cast**: Watches the live power bar (`HumanoidRootPart.power` / `thunderpower`) and releases right in the Perfect Cast zone (`96%` default, `85–100%` slider) with configurable `Recast Delay` (`0.2–3.0s`) — uses `Auto (Trigger)` (`ButtonR2`) so it never collides with open UI windows, and auto-taps `FishButtonMobile` when enabled on Mobile\n`[+]` **Auto Shake (Tap-Tap)**: Detects `shakeui` automatically with two cross-platform modes — `Key (Enter)` (uses Fisch's native `Return` binding, zero cursor movement, auto-pauses while typing in chat) and `Tap Button` (direct screen-center click/touch with `GuiInset` offset) + `Shake Interval` slider (`0.05–0.35s`)\n`[+]` **Auto Reel (Predictive Slider)**: Tracks `fish` vs `playerbar` with velocity-based PD braking (`Bar Braking (Lead)`, `Fish Prediction`, `Reel Deadzone`) to stay locked on target for Perfect Catches — defaults to `Auto (Space)` (cross-platform PC & Mobile) with `Mouse` and `Touch` options\n`[+]` **Platform & Safety**: `Input Platform` (`Auto / PC (Mouse) / Mobile (Touch)`), `Humanize Timing Jitter`, live status indicator, and `Emergency Release Inputs` (with automatic clean release on toggle-off or unload)"
+          "content": "**New Game Support (`games/rpgincremental.luau`)**\n`[+]` **Auto Train & Auto Best XP Zone (`Farm`)**: Official `AutoTrainToggleRequest` & `AutoFarmToggleRequest` switches + `Auto Best XP Zone` that automatically teleports to the highest unlocked XP zone on your island and fires the training `ProximityPrompt` (stops teleporting & exits training cleanly when `Auto Train` is turned off)\n`[+]` **Smart Gold & Mob Farm TP (`Farm`)**: Auto-picks the highest-multiplier unlocked Gold Object (`GoldObjectData`), supports `Nearest Gold` & alive `Mobs` filtering with `Max Mob Level (0=Lv+5)` safety cap, and auto-disables conflicting zone/farm TPs\n`[+]` **Progression, Claims & Inventory (`Progression / Claims / Inventory`)**: Auto Spend Stat Points (`Single / Balanced`), Auto Upgrades (cheapest affordable), fail-closed Auto Race Roll & Auto Rebirth, independent Auto Daily/Playtime/Mail/Tasks/AFK/Quest Chapter claims, Auto Equip Best Weapon, Auto Loot Chests, Auto Open Gifts, and fail-closed Auto Sell Weapons\n`[+]` **HUD, World ESP & Player Utilities (`Home / World & ESP / Player`)**: Floating Mini HUD with live Level, XP %, Gold, Crystal, Power, Race & active training zone multiplier, Billboard ESP (Mobs, Zones, Gold, Islands, Lyfa), Portal Travel, Database Viewer, WalkSpeed, Noclip (with `CanCollide` restore), Fullbright, FPS Cap, Anti-AFK, and Server Hop"
         },
         {
           "id": 584853217,
@@ -53,7 +53,7 @@
         {
           "id": 100004,
           "type": 10,
-          "content": "**Recommended Settings & Tips**\n`[*]` **Best Default Setup (PC & Mobile)**: Keep `Cast Input Mode` on `Auto (Trigger)`, `Shake Input Mode` on `Key (Enter)`, and `Reel Input Mode` on `Auto (Space)` — works identically on both PC and Mobile without moving the cursor\n`[*]` **Perfect Cast Sweet Spot**: Leave `Cast Release Power` at `95–96%` and `Humanize Timing Jitter` ON for consistent Perfect Casts\n`[*]` **Aggressive Fish Tuning**: If a fast/heavy fish overshoots the bar, raise `Bar Braking (Lead)` slightly (`0.18–0.22s`) and `Fish Prediction` (`0.05–0.07s`)"
+          "content": "**Recommended Settings & Tips**\n`[*]` **XP Grinding**: Enable `Auto Train` + `Auto Best XP Zone` in `Farm` — it automatically moves to your best unlocked zone and enters training, and pauses immediately when `Auto Train` is toggled off\n`[*]` **Gold / Mob Farming**: Switch `Farm Target` to `Best Gold Object` (auto-upgrades as you level up) or `Mobs` with `Max Mob Level` at `0` (`Lv+5` auto-cap) to avoid high-level bosses\n`[*]` **Safe Auto Inventory**: `Auto Sell Weapons` is fail-closed (never sells equipped, aura'd, locked, or unknown weapons) — set `Sell Below Rarity` to `Uncommon` or `Rare` as you progress"
         },
         {
           "id": 741852963,
@@ -75,7 +75,7 @@
               "type": 2,
               "style": 5,
               "label": "View Commit",
-              "url": "https://github.com/88vt/nsmw-hub/commit/a0e8c20",
+              "url": "https://github.com/88vt/nsmw-hub/commit/14dec45",
               "action_set_id": "369454495"
             }
           ]
