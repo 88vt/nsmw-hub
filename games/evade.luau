@@ -6973,8 +6973,15 @@ local function buildUI()
                         edashAuto = mc.edashAuto,
                         edashKeyIdx = mc.edashKeyIdx,
                         edashPower = mc.edashPower,
+                        edashGain = mc.edashGain,
+                        edashMaxPower = mc.edashMaxPower,
                         edashHop = mc.edashHop,
                         edashSlot = mc.edashSlot,
+                        trimp = mc.trimp,
+                        trimpAuto = mc.trimpAuto,
+                        trimpKeyIdx = mc.trimpKeyIdx,
+                        trimpPower = mc.trimpPower,
+                        trimpUp = mc.trimpUp,
                         holdBhop = mc.holdBhop,
                         slideAutoSteer = mc.slideAutoSteer,
                         slidePower = mc.slidePower,
@@ -7131,11 +7138,20 @@ local function buildUI()
                     if mchk.edashAuto then
                         setTicked(mchk.edashAuto, mc.edashAuto)
                     end
+                    if mchk.trimp then
+                        setTicked(mchk.trimp, mc.trimp)
+                    end
+                    if mchk.trimpAuto then
+                        setTicked(mchk.trimpAuto, mc.trimpAuto)
+                    end
                     if mchk.holdBhop then
                         setTicked(mchk.holdBhop, mc.holdBhop)
                     end
                     if S.edashSyncBtns then
                         pcall(S.edashSyncBtns)
+                    end
+                    if S.trimpSyncBtns then
+                        pcall(S.trimpSyncBtns)
                     end
                 end
                 if type(data.ms) == "table" and S.moveStats then
@@ -7436,7 +7452,7 @@ local function buildUI()
                 )
             end
 
-            local mvLive, movement = dashboard(tab, "Movement", { "E-Dash", "Traversal", "Stats", "Advanced" })
+            local mvLive, movement = dashboard(tab, "Movement", { "E-Dash", "Trimp", "Traversal", "Stats", "Advanced" })
             local movementMetrics = metrics(mvLive, { "Studs/s", "State", "Macros on" })
             local advanced = movement("Advanced", "Movement diagnostics")
             local _, setMvLive = textLabel(advanced, "waiting for a round", "Character")
@@ -7458,22 +7474,40 @@ local function buildUI()
                 { name = "X", code = Enum.KeyCode.X },
                 { name = "Q", code = Enum.KeyCode.Q },
             }
+            local trimpKeys = {
+                { name = "G", code = Enum.KeyCode.G },
+                { name = "C", code = Enum.KeyCode.C },
+                { name = "R", code = Enum.KeyCode.R },
+                { name = "T", code = Enum.KeyCode.T },
+                { name = "Z", code = Enum.KeyCode.Z },
+            }
 
             local MC = {
                 edash = false,
                 edashKeyIdx = 1,
                 edashPower = 2300,
+                edashGain = 120,
+                edashMaxPower = 4800,
+                edashSpeed = 0,
                 edashHop = true,
                 edashSlot = 0,
                 edashLast = 0,
                 edashCount = 0,
                 edashAuto = false,
                 edashAutoEmoted = false,
+                trimp = false,
+                trimpAuto = false,
+                trimpKeyIdx = 1,
+                trimpPower = 3200,
+                trimpUp = 68,
+                trimpLast = 0,
+                trimpCount = 0,
                 holdBhop = false,
                 bhop = false,
                 slide = false,
                 slideAutoSteer = false,
-                slidePower = 4500,
+                slidePower = 0,
+                slideEntryMag = 0,
                 slideHop = false,
                 wallhop = false,
                 spam = false,
@@ -7751,6 +7785,7 @@ local function buildUI()
                     return false, "downed/ragdolled"
                 end
 
+                local prevLast = MC.edashLast
                 MC.edashLast = now
                 local cam = workspace.CurrentCamera
                 local look = cam and cam.CFrame.LookVector or hrp.CFrame.LookVector
@@ -7808,7 +7843,16 @@ local function buildUI()
                 local cur = dr:Get("Velocity")
                 local curY = (typeof(cur) == "Vector3") and cur.Y or 0
                 local curMag = (typeof(cur) == "Vector3") and Vector3.new(cur.X, 0, cur.Z).Magnitude or 0
-                local targetMag = math.max(curMag, MC.edashPower)
+                local maxCap = math.max(MC.edashPower, MC.edashMaxPower)
+                local chaining = prevLast > 0 and (now - prevLast) <= 1.5 and curMag >= (MC.edashPower * 0.5)
+                local targetMag
+                if chaining then
+                    local base = math.max(curMag, MC.edashSpeed, MC.edashPower)
+                    targetMag = math.min(base + MC.edashGain, maxCap)
+                else
+                    targetMag = math.min(math.max(curMag, MC.edashPower), maxCap)
+                end
+                MC.edashSpeed = targetMag
                 pcall(function()
                     dr:Set("Velocity", Vector3.new(look.X * targetMag, curY, look.Z * targetMag))
                 end)
@@ -7826,14 +7870,119 @@ local function buildUI()
             end
             S.triggerEDash = triggerEDash
 
+            local function detectTrimpSurface(lc, hrp, look)
+                local params = RaycastParams.new()
+                params.FilterType = Enum.RaycastFilterType.Exclude
+                local filter = {}
+                if lc and lc.Model then
+                    filter[#filter + 1] = lc.Model
+                end
+                local cam = workspace.CurrentCamera
+                if cam then
+                    filter[#filter + 1] = cam
+                end
+                local rig = rigModel()
+                if rig then
+                    filter[#filter + 1] = rig
+                end
+                params.FilterDescendantsInstances = filter
+
+                local downHit = workspace:Raycast(hrp.Position, Vector3.new(0, -6, 0), params)
+                if downHit and downHit.Normal.Y < 0.96 and downHit.Normal.Y > 0.25 then
+                    return "slope"
+                end
+
+                local footHit = workspace:Raycast(hrp.Position - Vector3.new(0, 1.5, 0), look * 4.5, params)
+                if footHit then
+                    local headHit = workspace:Raycast(hrp.Position + Vector3.new(0, 0.8, 0), look * 4.5, params)
+                    if not headHit then
+                        return "edge"
+                    end
+                end
+                return nil
+            end
+
+            local function triggerTrimp(reason)
+                local now = os.clock()
+                if (now - MC.trimpLast) < 0.45 then
+                    return false, "cooldown"
+                end
+                local lc, mv, dr, hrp = mvRig()
+                if not (lc and mv and dr and hrp) then
+                    return false, "not in round"
+                end
+                local okAlive, isAlive = pcall(function()
+                    return mv:IsAlive()
+                end)
+                if not okAlive or not isAlive then
+                    return false, "not alive"
+                end
+                if dr:Get("Downed") or dr:Get("Ragdolling") then
+                    return false, "downed/ragdolled"
+                end
+
+                MC.trimpLast = now
+                local cam = workspace.CurrentCamera
+                local look = cam and cam.CFrame.LookVector or hrp.CFrame.LookVector
+                look = Vector3.new(look.X, 0, look.Z)
+                if look.Magnitude < 0.01 then
+                    look = Vector3.new(hrp.CFrame.LookVector.X, 0, hrp.CFrame.LookVector.Z)
+                end
+                if look.Magnitude < 0.01 then
+                    look = Vector3.new(0, 0, -1)
+                end
+                look = look.Unit
+
+                if MC.edashSlot > 0 then
+                    local lo = loadout()
+                    local eid = lo and tonumber(lo["EmoteSlot_" .. tostring(MC.edashSlot)])
+                    if eid and eid > 0 then
+                        pcall(function()
+                            CharacterTaskRemote:FireServer("Emote", eid)
+                        end)
+                        task.delay(0.09, function()
+                            if alive() then
+                                pcall(function()
+                                    CharacterTaskRemote:FireServer("Emote", 0)
+                                end)
+                            end
+                        end)
+                    end
+                end
+
+                crouchKey(mv, false)
+                MC.crouchHeld = false
+                local cur = dr:Get("Velocity")
+                local curMag = (typeof(cur) == "Vector3") and Vector3.new(cur.X, 0, cur.Z).Magnitude or 0
+                local targetMag = math.min(math.max(curMag, MC.trimpPower), 5500)
+                pcall(function()
+                    dr:Set("Velocity", Vector3.new(look.X * targetMag, 0, look.Z * targetMag))
+                end)
+                pcall(function()
+                    mv:JumpReact(true)
+                    mv.JumpHeldDown = false
+                end)
+                pcall(function()
+                    local av = hrp.AssemblyLinearVelocity
+                    hrp.AssemblyLinearVelocity = Vector3.new(av.X, math.max(av.Y, MC.trimpUp), av.Z)
+                end)
+
+                MC.trimpCount = MC.trimpCount + 1
+                MC.note = reason and ("trimp (" .. tostring(reason) .. ")") or "trimp"
+                return true, "ok"
+            end
+            S.triggerTrimp = triggerTrimp
+
             local function anyMacroLoop()
-                return MC.bhop or MC.holdBhop or MC.slide or MC.slideHop or MC.wallhop or MC.spam or MC.edashAuto
+                return MC.bhop or MC.holdBhop or MC.slide or MC.slideHop or MC.wallhop or MC.spam or MC.edashAuto or MC.trimpAuto
             end
 
             local function macroStop(reason)
-                MC.bhop, MC.holdBhop, MC.slide, MC.slideHop, MC.wallhop, MC.spam, MC.edashAuto =
-                    false, false, false, false, false, false, false
+                MC.bhop, MC.holdBhop, MC.slide, MC.slideHop, MC.wallhop, MC.spam, MC.edashAuto, MC.trimpAuto =
+                    false, false, false, false, false, false, false, false
                 MC.edash = false
+                MC.trimp = false
+                MC.edashSpeed = 0
                 if MC.edashAutoEmoted then
                     MC.edashAutoEmoted = false
                     pcall(function()
@@ -7843,7 +7992,7 @@ local function buildUI()
                 MC.slideArmed = false
                 MC.crouchHeld = false
                 MC.airJumped = false
-                MC.slidePin, MC.slideSpeed = 0, 0
+                MC.slidePin, MC.slideSpeed, MC.slideEntryMag = 0, 0, 0
                 local _, mv, _, _, ac = mvRig()
                 if mv then
                     crouchKey(mv, false)
@@ -7914,7 +8063,12 @@ local function buildUI()
                             local cur = dr:Get("Velocity")
                             if typeof(cur) == "Vector3" then
                                 local horiz = Vector3.new(cur.X, 0, cur.Z)
-                                local mag = math.min(math.max(horiz.Magnitude, MC.edashPower * 0.9), MC.edashPower * 1.15)
+                                local maxCap = math.max(MC.edashPower, MC.edashMaxPower)
+                                local floorMag = math.max(MC.edashPower * 0.9, MC.edashSpeed * 0.96)
+                                local mag = math.min(math.max(horiz.Magnitude, floorMag), maxCap)
+                                if mag > MC.edashSpeed then
+                                    MC.edashSpeed = mag
+                                end
                                 local blended = (horiz.Magnitude > 1 and horiz.Unit:Lerp(dir, 0.16) or dir).Unit
                                 pcall(function()
                                     dr:Set("Velocity", Vector3.new(blended.X * mag, cur.Y, blended.Z * mag))
@@ -7949,6 +8103,22 @@ local function buildUI()
                     end
                 end
 
+                if MC.trimpAuto and grounded and (now - MC.trimpLast) >= 0.45 then
+                    local cur = dr:Get("Velocity")
+                    local curMag = (typeof(cur) == "Vector3") and Vector3.new(cur.X, 0, cur.Z).Magnitude or 0
+                    if curMag >= 1400 or hs >= 15 then
+                        local cam = workspace.CurrentCamera
+                        local look = cam and cam.CFrame.LookVector or hrp.CFrame.LookVector
+                        look = Vector3.new(look.X, 0, look.Z)
+                        if look.Magnitude > 0.01 then
+                            local surf = detectTrimpSurface(lc, hrp, look.Unit)
+                            if surf then
+                                triggerTrimp(surf)
+                            end
+                        end
+                    end
+                end
+
                 if MC.slide or MC.slideHop then
                     if MC.slideAutoSteer then
                         if not MC.slideArmed then
@@ -7967,21 +8137,51 @@ local function buildUI()
                         clearDir(ac)
                     end
 
-                    if hs >= 18 then
-                        crouchKey(mv, true)
-                        MC.crouchHeld = true
-                    elseif MC.crouchHeld and hs < 10 then
+                    local relSpeed = tonumber(dr:Get("RelativeSpeed")) or 0
+                    local vel = dr:Get("Velocity")
+                    local horiz = (typeof(vel) == "Vector3") and Vector3.new(vel.X, 0, vel.Z) or Vector3.zero
+                    local inSlide = (state == "Slide" or state == "SlideAir")
+                    local hopCooling = (now - MC.lastSlideHop) < 0.16
+
+                    -- Kickstart slide if running fast enough so we cross Evade's RelativeSpeed > 19 gate cleanly
+                    if not inSlide and grounded and not hopCooling and relSpeed >= 15 and horiz.Magnitude > 1 then
+                        local kick = math.max(horiz.Magnitude, 1850)
+                        pcall(function()
+                            dr:Set("Velocity", horiz.Unit * kick)
+                        end)
+                        relSpeed = math.max(relSpeed, kick / 90)
+                    end
+
+                    if not hopCooling and (inSlide or relSpeed > 19.5) then
+                        if not MC.crouchHeld then
+                            crouchKey(mv, true)
+                            MC.crouchHeld = true
+                        end
+                    elseif MC.crouchHeld then
+                        -- Release crouch immediately if we dropped below slide threshold (prevents CrouchWalk lock)
                         crouchKey(mv, false)
                         MC.crouchHeld = false
                     end
 
-                    if state == "Slide" or state == "SlideAir" then
-                        local vel = dr:Get("Velocity")
-                        if typeof(vel) == "Vector3" and vel.Magnitude > 1 then
-                            local pin = math.max(vel.Magnitude, MC.slidePower)
-                            dr:Set("Velocity", vel.Unit * math.min(pin, 5000))
-                            MC.slidePin = MC.slidePin + 1
+                    if inSlide then
+                        local dir = horiz.Magnitude > 1 and horiz.Unit or nil
+                        if not dir then
+                            local cam = workspace.CurrentCamera
+                            local lk = cam and cam.CFrame.LookVector or hrp.CFrame.LookVector
+                            lk = Vector3.new(lk.X, 0, lk.Z)
+                            dir = lk.Magnitude > 0.01 and lk.Unit or Vector3.new(0, 0, -1)
                         end
+                        if MC.slideEntryMag <= 0 then
+                            MC.slideEntryMag = math.max(horiz.Magnitude, 1800)
+                        elseif horiz.Magnitude > MC.slideEntryMag then
+                            MC.slideEntryMag = math.min(horiz.Magnitude, 5000)
+                        end
+                        local floorMag = MC.slidePower > 0 and math.max(MC.slideEntryMag, MC.slidePower) or MC.slideEntryMag
+                        local pin = math.min(math.max(horiz.Magnitude, floorMag), 5000)
+                        pcall(function()
+                            dr:Set("Velocity", Vector3.new(dir.X * pin, 0, dir.Z * pin))
+                        end)
+                        MC.slidePin = MC.slidePin + 1
                         MC.slideSpeed = hs
 
                         if MC.slideHop and grounded and hs >= 26 and (now - MC.lastSlideHop) > 0.22 then
@@ -7998,10 +8198,13 @@ local function buildUI()
                                 end)
                             end
                         end
+                    else
+                        MC.slideEntryMag = 0
                     end
                 elseif MC.slideArmed or MC.crouchHeld then
                     MC.slideArmed = false
                     MC.crouchHeld = false
+                    MC.slideEntryMag = 0
                     crouchKey(mv, false)
                     clearDir(ac)
                 end
@@ -8051,7 +8254,7 @@ local function buildUI()
                     end
                 end
 
-                if anyMacroLoop() or MC.edash then
+                if anyMacroLoop() or MC.edash or MC.trimp then
                     MC.note = "running"
                 else
                     MC.note = "off"
@@ -8089,6 +8292,9 @@ local function buildUI()
                         return
                     end
                     MC.edashAuto = v and true or false
+                    if not MC.edashAuto then
+                        MC.edashSpeed = 0
+                    end
                     if not MC.edashAuto and MC.edashAutoEmoted then
                         MC.edashAutoEmoted = false
                         pcall(function()
@@ -8151,7 +8357,7 @@ local function buildUI()
                 end,
             })
             local powerSlider = sld(edashBox, {
-                Label = "E-Dash power (velocity floor)",
+                Label = "E-Dash start power (velocity floor)",
                 Value = MC.edashPower,
                 MinValue = 1500,
                 MaxValue = 4500,
@@ -8160,13 +8366,33 @@ local function buildUI()
                     MC.edashPower = math.floor(v + 0.5)
                 end,
             })
+            local gainSlider = sld(edashBox, {
+                Label = "E-Dash speed gain per hop",
+                Value = MC.edashGain,
+                MinValue = 0,
+                MaxValue = 500,
+                Format = "+%.0f",
+                Callback = function(_, v)
+                    MC.edashGain = math.floor(v + 0.5)
+                end,
+            })
+            local maxPowerSlider = sld(edashBox, {
+                Label = "E-Dash max speed cap",
+                Value = MC.edashMaxPower,
+                MinValue = 2300,
+                MaxValue = 6000,
+                Format = "%.0f",
+                Callback = function(_, v)
+                    MC.edashMaxPower = math.floor(v + 0.5)
+                end,
+            })
 
             btnIn(edRow, tab, {
                 Text = "Reset E-Dash",
                 LayoutOrder = 4,
                 Callback = function()
-                    MC.edash, MC.edashAuto, MC.edashKeyIdx, MC.edashSlot, MC.edashHop, MC.edashPower =
-                        false, false, 1, 0, true, 2300
+                    MC.edash, MC.edashAuto, MC.edashKeyIdx, MC.edashSlot, MC.edashHop, MC.edashPower, MC.edashGain, MC.edashMaxPower, MC.edashSpeed =
+                        false, false, 1, 0, true, 2300, 120, 4800, 0
                     if MC.edashAutoEmoted then
                         MC.edashAutoEmoted = false
                         pcall(function()
@@ -8178,6 +8404,84 @@ local function buildUI()
                     S.edashSyncBtns()
                 end,
             })
+            local trimpBox = movement("Trimp", "Trimp · slope & edge E-Trimp launch")
+            local _, trimpAutoW = chk(trimpBox, {
+                Label = "Auto Trimp (Slope / Edge · auto launch on ramps & edges)",
+                Description = "Detects ramps, slopes, and low edges at speed and launches automatically.",
+                Value = MC.trimpAuto,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    MC.trimpAuto = v and true or false
+                    say("auto trimp " .. (MC.trimpAuto and "on" or "off"))
+                end,
+            })
+            local _, trimpW = chk(trimpBox, {
+                Label = "Enable Trimp hotkey",
+                Description = "Instant E-Trimp launch (uses E-Dash emote flash slot if set).",
+                Value = MC.trimp,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    MC.trimp = v and true or false
+                    say("trimp hotkey " .. (MC.trimp and "on" or "off"))
+                end,
+            })
+            local trimpKeyNames = {}
+            for i, key in ipairs(trimpKeys) do
+                trimpKeyNames[i] = key.name
+            end
+            local trKey = trimpBox:create_dropdown({
+                title = "Trimp hotkey",
+                options = trimpKeyNames,
+                default = trimpKeyNames[1],
+                callback = function(v)
+                    MC.trimpKeyIdx = table.find(trimpKeyNames, v) or 1
+                end,
+            })
+            local trPowerSlider = sld(trimpBox, {
+                Label = "Trimp horizontal power",
+                Value = MC.trimpPower,
+                MinValue = 1800,
+                MaxValue = 5500,
+                Format = "%.0f",
+                Callback = function(_, v)
+                    MC.trimpPower = math.floor(v + 0.5)
+                end,
+            })
+            local trUpSlider = sld(trimpBox, {
+                Label = "Trimp upward boost (studs/s)",
+                Value = MC.trimpUp,
+                MinValue = 35,
+                MaxValue = 120,
+                Format = "%.0f",
+                Callback = function(_, v)
+                    MC.trimpUp = math.floor(v + 0.5)
+                end,
+            })
+            local trRow = hbox(trimpBox)
+            btnIn(trRow, tab, {
+                Text = "Trimp now",
+                Size = UDim2.fromOffset(95, 26),
+                LayoutOrder = 1,
+                Callback = function()
+                    local ok, why = triggerTrimp("manual")
+                    say("trimp: " .. tostring(why), ok and "info" or "warn")
+                end,
+            })
+            btnIn(trRow, tab, {
+                Text = "Reset Trimp",
+                LayoutOrder = 2,
+                Callback = function()
+                    MC.trimp, MC.trimpAuto, MC.trimpKeyIdx, MC.trimpPower, MC.trimpUp = false, false, 1, 3200, 68
+                    setTicked(trimpW, false)
+                    setTicked(trimpAutoW, false)
+                    S.trimpSyncBtns()
+                end,
+            })
+
             local macroBox = movement("Traversal", "Traversal macros")
             local _, setMacroStatus = textLabel(macroBox, "-", "Macro status")
             local _, setMacroStat = textLabel(advanced, "-", "Macro stats")
@@ -8266,9 +8570,9 @@ local function buildUI()
                 end,
             })
             sld(macroBox, {
-                Label = "Slide boost speed",
+                Label = "Slide boost speed (0 = natural / keep speed)",
                 Value = MC.slidePower,
-                MinValue = 3000,
+                MinValue = 0,
                 MaxValue = 5000,
                 Format = "%.0f",
                 Callback = function(_, v)
@@ -8305,6 +8609,8 @@ local function buildUI()
             })
             mcChk.edash = edashW
             mcChk.edashAuto = edashAutoW
+            mcChk.trimp = trimpW
+            mcChk.trimpAuto = trimpAutoW
             mcChk.holdBhop = holdBhopW
             mcChk.bhop = bhopW
             mcChk.slide = slideW
@@ -8536,6 +8842,11 @@ local function buildUI()
                     triggerEDash()
                     return
                 end
+                local trKeyDef = trimpKeys[MC.trimpKeyIdx]
+                if MC.trimp and trKeyDef and kc == trKeyDef.code then
+                    triggerTrimp("hotkey")
+                    return
+                end
                 if kc == Enum.KeyCode.X and (not edKey or edKey.code ~= Enum.KeyCode.X) then
                     MC.slide = not MC.slide
                     setTicked(slideW, MC.slide)
@@ -8572,7 +8883,7 @@ local function buildUI()
                     say("freecam " .. (S.vis.freeCam and "on" or "off"))
                     return
                 end
-                if kc == Enum.KeyCode.B and (anyMacroLoop() or MC.edash) then
+                if kc == Enum.KeyCode.B and (anyMacroLoop() or MC.edash or MC.trimp) then
                     macroStop("hotkey B")
                     say("macro: all off")
                 end
@@ -8668,6 +8979,8 @@ local function buildUI()
 
             local macroNames = {
                 edash = "E-Dash",
+                trimp = "Trimp",
+                trimpAuto = "Auto Trimp",
                 bhop = "Bhop",
                 holdBhop = "Hold bhop",
                 slide = "Slide",
@@ -8696,8 +9009,9 @@ local function buildUI()
                     setMacroStat,
                     "stat",
                     string.format(
-                        "edash %dx   bhop %d peak %.0f   slide pin %d @%.0f   jump2 %dx   spam %d",
+                        "edash %dx   trimp %dx   bhop %d peak %.0f   slide pin %d @%.0f   jump2 %dx   spam %d",
                         MC.edashCount,
+                        MC.trimpCount,
                         MC.bhopCount,
                         MC.bhopPeak,
                         MC.slidePin,
@@ -8716,6 +9030,13 @@ local function buildUI()
                 edSlot:set_value(slotNames[MC.edashSlot + 1] or slotNames[1], true)
                 setTicked(hopToggle, MC.edashHop)
                 powerSlider:set_value(MC.edashPower, true)
+                gainSlider:set_value(MC.edashGain, true)
+                maxPowerSlider:set_value(MC.edashMaxPower, true)
+            end
+            S.trimpSyncBtns = function()
+                trKey:set_value(trimpKeyNames[MC.trimpKeyIdx] or trimpKeyNames[1], true)
+                trPowerSlider:set_value(MC.trimpPower, true)
+                trUpSlider:set_value(MC.trimpUp, true)
             end
         end
 
