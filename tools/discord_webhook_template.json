@@ -31,7 +31,7 @@
         {
           "id": 100002,
           "type": 10,
-          "content": "## Evade\n-# `6ddc476`  •  E-Dash Speed Gain, Trimp / E-Trimp & Infinite Slide Fix"
+          "content": "## Fisch\n-# `a0e8c20`  •  Pure-Input Auto Fishing Macro (PC & Mobile)"
         },
         {
           "id": 584853216,
@@ -42,7 +42,7 @@
         {
           "id": 100003,
           "type": 10,
-          "content": "**Movement Tech Update (`Movement → E-Dash / Trimp / Traversal`)**\n`[+]` **E-Dash Speed Gain**: Chained E-Dash hops now accumulate speed (`+120` default per hop, `0–500` slider) up to a configurable `E-Dash max speed cap` (`2300–6000`, default `4800`), with the old `1.15x` mid-air clamp removed so momentum & air-strafe carry over cleanly\n`[+]` **Trimp / E-Trimp (`Movement → Trimp`)**: Added **Auto Trimp (Slope / Edge)** to detect ramps, slopes, and low edges at speed and launch forward + upward automatically, plus a manual **Trimp Hotkey** (`G / C / R / T / Z`, default `G`) with `Trimp horizontal power` (`1800–5500`) and `Trimp upward boost` (`35–120` studs/s) sliders\n`[*]` **Infinite Slide Fix & Natural Speed (`Movement → Traversal`)**: Fixed `CrouchWalk` stuck-state bug by matching Evade's `RelativeSpeed > 19` gate, pinned horizontal `(X, Z)` velocity cleanly without corrupting `Y`, added `0.16s` slide-hop cooldown, and set default `Slide boost speed` to `0` (natural / keep entry speed)"
+          "content": "**Auto Fishing Macro (`Fishing` Tab — Zero Remotes, PC & Mobile)**\n`[+]` **Auto Cast & Auto Perfect Cast**: Watches the live power bar (`HumanoidRootPart.power` / `thunderpower`) and releases right in the Perfect Cast zone (`96%` default, `85–100%` slider) with configurable `Recast Delay` (`0.2–3.0s`) — uses `Auto (Trigger)` (`ButtonR2`) so it never collides with open UI windows, and auto-taps `FishButtonMobile` when enabled on Mobile\n`[+]` **Auto Shake (Tap-Tap)**: Detects `shakeui` automatically with two cross-platform modes — `Key (Enter)` (uses Fisch's native `Return` binding, zero cursor movement, auto-pauses while typing in chat) and `Tap Button` (direct screen-center click/touch with `GuiInset` offset) + `Shake Interval` slider (`0.05–0.35s`)\n`[+]` **Auto Reel (Predictive Slider)**: Tracks `fish` vs `playerbar` with velocity-based PD braking (`Bar Braking (Lead)`, `Fish Prediction`, `Reel Deadzone`) to stay locked on target for Perfect Catches — defaults to `Auto (Space)` (cross-platform PC & Mobile) with `Mouse` and `Touch` options\n`[+]` **Platform & Safety**: `Input Platform` (`Auto / PC (Mouse) / Mobile (Touch)`), `Humanize Timing Jitter`, live status indicator, and `Emergency Release Inputs` (with automatic clean release on toggle-off or unload)"
         },
         {
           "id": 584853217,
@@ -53,7 +53,7 @@
         {
           "id": 100004,
           "type": 10,
-          "content": "**Recommended Settings & Tips**\n`[*]` **E-Dash Chain**: Keep `E-Dash start power` at `2300`, `speed gain` at `+100`–`+150`, and `max speed cap` around `4500–4800` for smooth ramp-up without flinging\n`[*]` **Trimp / E-Trimp**: Pair with an `Emote flash` slot in `E-Dash` for E-Trimp cancels, or enable `Auto Trimp` when hitting ramps & map props at speed\n`[*]` **Natural Infinite Slide**: Leave `Slide boost speed` at `0` to preserve your natural run / E-Dash / Trimp speed, or raise it whenever you want an extra speed floor"
+          "content": "**Recommended Settings & Tips**\n`[*]` **Best Default Setup (PC & Mobile)**: Keep `Cast Input Mode` on `Auto (Trigger)`, `Shake Input Mode` on `Key (Enter)`, and `Reel Input Mode` on `Auto (Space)` — works identically on both PC and Mobile without moving the cursor\n`[*]` **Perfect Cast Sweet Spot**: Leave `Cast Release Power` at `95–96%` and `Humanize Timing Jitter` ON for consistent Perfect Casts\n`[*]` **Aggressive Fish Tuning**: If a fast/heavy fish overshoots the bar, raise `Bar Braking (Lead)` slightly (`0.18–0.22s`) and `Fish Prediction` (`0.05–0.07s`)"
         },
         {
           "id": 741852963,
@@ -75,7 +75,7 @@
               "type": 2,
               "style": 5,
               "label": "View Commit",
-              "url": "https://github.com/88vt/nsmw-hub/commit/6ddc476",
+              "url": "https://github.com/88vt/nsmw-hub/commit/a0e8c20",
               "action_set_id": "369454495"
             }
           ]
