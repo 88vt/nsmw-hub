@@ -31,7 +31,7 @@
         {
           "id": 100002,
           "type": 10,
-          "content": "## RPG Incremental [ALPHA]\n-# `14dec45`  •  New Game Release — Auto Train, Smart Farm, Claims, Inventory & ESP"
+          "content": "## Snipe For Animals & Fish It\n-# `441c997`  •  Pure-Input Legit Overhaul (PC & Mobile) + Rift, Chest & Cleanup"
         },
         {
           "id": 584853216,
@@ -42,18 +42,7 @@
         {
           "id": 100003,
           "type": 10,
-          "content": "**New Game Support (`games/rpgincremental.luau`)**\n`[+]` **Auto Train & Auto Best XP Zone (`Farm`)**: Official `AutoTrainToggleRequest` & `AutoFarmToggleRequest` switches + `Auto Best XP Zone` that automatically teleports to the highest unlocked XP zone on your island and fires the training `ProximityPrompt` (stops teleporting & exits training cleanly when `Auto Train` is turned off)\n`[+]` **Smart Gold & Mob Farm TP (`Farm`)**: Auto-picks the highest-multiplier unlocked Gold Object (`GoldObjectData`), supports `Nearest Gold` & alive `Mobs` filtering with `Max Mob Level (0=Lv+5)` safety cap, and auto-disables conflicting zone/farm TPs\n`[+]` **Progression, Claims & Inventory (`Progression / Claims / Inventory`)**: Auto Spend Stat Points (`Single / Balanced`), Auto Upgrades (cheapest affordable), fail-closed Auto Race Roll & Auto Rebirth, independent Auto Daily/Playtime/Mail/Tasks/AFK/Quest Chapter claims, Auto Equip Best Weapon, Auto Loot Chests, Auto Open Gifts, and fail-closed Auto Sell Weapons\n`[+]` **HUD, World ESP & Player Utilities (`Home / World & ESP / Player`)**: Floating Mini HUD with live Level, XP %, Gold, Crystal, Power, Race & active training zone multiplier, Billboard ESP (Mobs, Zones, Gold, Islands, Lyfa), Portal Travel, Database Viewer, WalkSpeed, Noclip (with `CanCollide` restore), Fullbright, FPS Cap, Anti-AFK, and Server Hop"
-        },
-        {
-          "id": 584853217,
-          "type": 14,
-          "divider": true,
-          "spacing": 1
-        },
-        {
-          "id": 100004,
-          "type": 10,
-          "content": "**Recommended Settings & Tips**\n`[*]` **XP Grinding**: Enable `Auto Train` + `Auto Best XP Zone` in `Farm` — it automatically moves to your best unlocked zone and enters training, and pauses immediately when `Auto Train` is toggled off\n`[*]` **Gold / Mob Farming**: Switch `Farm Target` to `Best Gold Object` (auto-upgrades as you level up) or `Mobs` with `Max Mob Level` at `0` (`Lv+5` auto-cap) to avoid high-level bosses\n`[*]` **Safe Auto Inventory**: `Auto Sell Weapons` is fail-closed (never sells equipped, aura'd, locked, or unknown weapons) — set `Sell Below Rarity` to `Uncommon` or `Rare` as you progress"
+          "content": "**Snipe For Animals (`games/snipeanimals.luau` v3.0)**\n`[+]` **100% Pure-Input Legit Architecture (PC & Mobile)**: Replaced all remote/hook/TP automation with real `VirtualInputManager` / `mousemoverel` / Touch inputs, humanize jitter & `Emergency Release Inputs`\n`[+]` **Snipe Tab**: Smooth Aim + Fire (`Scope` sensitivity-matched), Triggerbot Only, Velocity Lead (Herd + Flyers), Line-of-Sight + 62° cone wall-avoidance, Auto Open Scope, Auto Skip Cutscenes (`ShotCutscene`, `HatchSummary`, `BoostIntro`, `Sleigh`), Rarity/Mutation/Stage filters & Target Log\n`[+]` **Train & Cycle Tab**: 1-Click `Activate OP` preset, Floating Mini-HUD, `Auto Cycle (Legit Walk)` (`PathfindingService` + `Humanoid:MoveTo`), `Prefer Admin Station`, `Path Visualisation`, `Rare Interrupt`, Shoot/Train duration & units, `Auto Click x2 Boost`, `Auto Equip Best (UI Macro)`, `Auto Buy Upgrade Popup` & `Auto Claim Free Chest`\n`[+]` **Rift Tab (Gold Mine Rift 3-Phase)**: Phase 1 `Auto Shoot Goblins`, Phase 2 `Auto Mine Ice (Flamethrower)` with multi-level `L0/L1` pathfinding + jump, cursor-accurate aim & LOS check, Phase 3 `Auto Collect Coin Press` (`CandyPress`), `Auto Hold Disc` & Rift ESP\n`[+]` **Chest, Visuals & Utility Tabs**: `Auto Treasure Chest (Walk + Melee)` + Pile ESP, Animal/World/Event ESP, Locked Target Highlight, Rare & Upgrade Alerts, `AFK Low-Power`, No Fog, Fullbright, Custom FOV, Config Save/Load, Anti-AFK & Server Hop\n\n**Fish It (`games/fishit.luau`)**\n`[*]` Removed legacy Auto Fishing implementation cleanly"
         },
         {
           "id": 741852963,
@@ -75,7 +64,7 @@
               "type": 2,
               "style": 5,
               "label": "View Commit",
-              "url": "https://github.com/88vt/nsmw-hub/commit/14dec45",
+              "url": "https://github.com/88vt/nsmw-hub/commit/441c997",
               "action_set_id": "369454495"
             }
           ]
