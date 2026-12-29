@@ -30,9 +30,6 @@ local S = {
     hiddenBoatConn = nil,
     hiddenBoatBase = nil,
     cfg = {
-        autoFish = false,
-        autoPerfect = false,
-        autoClick = false,
         matchFishTrailToRod = true,
         autoReapply = true,
         autoRodAura = true,
@@ -46,14 +43,6 @@ local S = {
         unlockExtras = false,
         unlockJournal = false,
     },
-    lastAutoCast = 0,
-    lastAutoClick = 0,
-    lastChargePower = 0,
-    autoMouseDown = false,
-    autoHoldStart = 0,
-    autoNextHoldDur = 0.45,
-    autoNextCastDelay = 0.8,
-    autoNextClickDelay = 0.17,
     wasReeling = false,
     lastCaughtAt = 0,
     activeRod = nil,
@@ -184,12 +173,6 @@ local VfxFolder = ReplicatedStorage:FindFirstChild("VFX")
 local RodThrowVFXData = sharedFolder and need(sharedFolder:FindFirstChild("RodThrowVFXData"))
 local AnimationsMod = modulesFolder and need(modulesFolder:FindFirstChild("Animations"))
 local Soundbook = sharedFolder and need(sharedFolder:FindFirstChild("Soundbook"))
---[[ AUTO FISHING DISABLED FOR DETECTION TEST
-local VirtualInputManager = nil
-pcall(function()
-    VirtualInputManager = game:GetService("VirtualInputManager")
-end)
-]]
 
 local rodAnimStates = {
     "EquipIdle",
@@ -2780,162 +2763,24 @@ do
     watchCollection("Baits", rawBaits, function() return baitNames end, function(v) baitNames = v end, function() return baitsByName end, function(v) baitsByName = v end, function() return S.baitDropdown end)
 end
 
---[[ AUTO FISHING DISABLED FOR DETECTION TEST
--- Pure Input Simulation (Zero Remote / Zero Coordinator touch)
-local function getSafeClickPos()
-    local cam = workspace.CurrentCamera
-    local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-    local x = math.floor(vp.X * 0.5 + math.random(-35, 35))
-    local y = math.floor(vp.Y * 0.25 + math.random(-20, 20))
-    local gui = S.window and S.window._gui
-    if gui and gui.Parent then
-        for _, f in ipairs(gui:GetChildren()) do
-            if f:IsA("Frame") and f.Visible and f.AbsoluteSize.X > 200 then
-                local p, sz = f.AbsolutePosition, f.AbsoluteSize
-                if x >= p.X and x <= p.X + sz.X and y >= p.Y and y <= p.Y + sz.Y then
-                    x = (p.X > 120) and math.floor(p.X * 0.5) or math.floor(math.min(vp.X - 40, p.X + sz.X + 60))
-                end
-            end
-        end
-    end
-    return x, y
-end
-
-local function sendMouseDown()
-    S.autoMouseDown = true
-    local x, y = getSafeClickPos()
-    if VirtualInputManager then
-        pcall(function()
-            VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
-        end)
-    elseif mouse1press then
-        pcall(mouse1press)
-    end
-end
-
-local function sendMouseUp()
-    S.autoMouseDown = false
-    local x, y = getSafeClickPos()
-    if VirtualInputManager then
-        pcall(function()
-            VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
-        end)
-    elseif mouse1release then
-        pcall(mouse1release)
-    end
-end
-
-local function sendMouseClick()
-    local x, y = getSafeClickPos()
-    if VirtualInputManager then
-        pcall(function()
-            VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
-        end)
-        task.delay(0.02 + math.random() * 0.02, function()
-            if alive() then
-                pcall(function()
-                    VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
-                end)
-            end
-        end)
-    elseif mouse1click then
-        pcall(mouse1click)
-    end
-end
-
-track(RunService.Heartbeat:Connect(function()
-    if not alive() then
-        return
-    end
+-- Track end of reeling for caught-fish trail recoloring (visual only)
+do
     local pg = LP:FindFirstChild("PlayerGui")
-    local chargeGui = pg and pg:FindFirstChild("Charge")
     local fishingGui = pg and pg:FindFirstChild("Fishing")
-    local isCharging = chargeGui ~= nil and chargeGui.Enabled
-    local isReeling = fishingGui ~= nil and fishingGui.Enabled
-
-    -- Track end of reeling for caught-fish trail recoloring (no Net remote needed)
-    if S.wasReeling and not isReeling then
-        S.lastCaughtAt = os.clock()
-    end
-    S.wasReeling = isReeling
-
-    if not S.cfg.autoFish and not S.cfg.autoPerfect and not S.cfg.autoClick then
-        if S.autoMouseDown then
-            sendMouseUp()
-        end
-        S.lastChargePower = 0
-        return
-    end
-    if LP:GetAttribute("InCutscene") or LP:GetAttribute("IsTrading") or LP:GetAttribute("SellAll") then
-        if S.autoMouseDown then
-            sendMouseUp()
-        end
-        return
-    end
-
-    local now = os.clock()
-
-    -- 1. Charging phase (Auto Perfect or Auto Fish release)
-    if isCharging then
-        local main = chargeGui:FindFirstChild("Main")
-        local cg = main and main:FindFirstChild("CanvasGroup")
-        local bar = cg and cg:FindFirstChild("Bar")
-        local power = bar and bar.Size.Y.Scale or 0
-        local pastPeak = S.lastChargePower >= 0.88 and power < S.lastChargePower
-        S.lastChargePower = power
-
-        if S.cfg.autoPerfect then
-            if power >= 0.94 or pastPeak then
-                S.lastChargePower = 0
-                S.lastAutoCast = now
-                sendMouseUp()
+    if fishingGui then
+        S.wasReeling = fishingGui.Enabled
+        track(fishingGui:GetPropertyChangedSignal("Enabled"):Connect(function()
+            if not alive() then
+                return
             end
-        elseif S.cfg.autoFish and S.autoMouseDown and (now - S.autoHoldStart >= S.autoNextHoldDur) then
-            S.lastChargePower = 0
-            S.lastAutoCast = now
-            sendMouseUp()
-        end
-        return
-    end
-    S.lastChargePower = 0
-
-    -- Safety release if mouse held too long without Charge UI appearing
-    if S.autoMouseDown and (now - S.autoHoldStart >= 2.0) then
-        sendMouseUp()
-        S.lastAutoCast = now
-        S.autoNextCastDelay = 1.2 + math.random() * 0.5
-        return
-    end
-
-    -- 2. Reeling phase (Auto Click / Auto Fish)
-    if isReeling then
-        if S.autoMouseDown then
-            sendMouseUp()
-        end
-        if S.cfg.autoClick or S.cfg.autoFish then
-            if now - S.lastAutoClick >= S.autoNextClickDelay then
-                S.lastAutoClick = now
-                S.autoNextClickDelay = 0.155 + math.random() * 0.045
-                sendMouseClick()
+            local isReeling = fishingGui.Enabled
+            if S.wasReeling and not isReeling then
+                S.lastCaughtAt = os.clock()
             end
-        end
-        return
+            S.wasReeling = isReeling
+        end))
     end
-
-    -- 3. Idle phase (Auto Fish starts a new cast via pure mouse press)
-    if S.cfg.autoFish and not S.autoMouseDown then
-        local char = LP.Character
-        local hasRod = char and char:FindFirstChild("!!!EQUIPPED_TOOL!!!") ~= nil
-        local isCast = S.castBaitRef ~= nil and S.castBaitRef.Parent ~= nil
-        if hasRod and not isCast and (now - S.lastAutoCast >= S.autoNextCastDelay) then
-            S.autoHoldStart = now
-            S.autoNextHoldDur = 0.35 + math.random() * 0.35
-            S.autoNextCastDelay = 0.75 + math.random() * 0.45
-            sendMouseDown()
-        end
-    end
-end))
-]]
+end
 
 local function findSplashOwner(pos)
     local cosmeticFolder = workspace:FindFirstChild("CosmeticFolder")
@@ -3087,7 +2932,6 @@ function S.unload()
     table.clear(S.playerOverrides)
 
     pcall(resetRodVisual)
-    -- if S.autoMouseDown then pcall(sendMouseUp) end
     pcall(resetHaloVisual)
     pcall(resetLanternVisual)
     pcall(resetBaitVisual)
@@ -3690,52 +3534,6 @@ local function buildBoatsTab(ui, toast)
     })
 end
 
-local function buildFishingTab(ui, toast)
-    local tab = ui:create_tab("Fishing", "file:bolt", "Main")
-
-    local gAuto = tab:create_group("Auto Fishing (Input-Only)", "left")
-    gAuto:create_toggle({
-        bind_id = "autoFish",
-        title = "Auto Fish",
-        description = "Simulates real mouse press/release/click (no remote calls)",
-        default = S.cfg.autoFish,
-        callback = function(v)
-            S.cfg.autoFish = v
-            if not v and S.autoMouseDown then
-                sendMouseUp()
-            end
-        end,
-    })
-    gAuto:create_toggle({
-        bind_id = "autoPerfect",
-        title = "Auto Perfect Cast",
-        description = "Releases mouse when Charge bar hits >=94% (Perfect)",
-        default = S.cfg.autoPerfect,
-        callback = function(v)
-            S.cfg.autoPerfect = v
-        end,
-    })
-    gAuto:create_toggle({
-        bind_id = "autoClick",
-        title = "Auto Click (Reeling)",
-        description = "Humanized auto-clicks while Fishing minigame is open",
-        default = S.cfg.autoClick,
-        callback = function(v)
-            S.cfg.autoClick = v
-        end,
-    })
-
-    local gCtrl = tab:create_group("Actions", "right")
-    gCtrl:create_button(nil, {
-        title = "Release Stuck Mouse Input",
-        button_text = "Release",
-        callback = function()
-            sendMouseUp()
-            toast("Released mouse input")
-        end,
-    })
-end
-
 local function buildFxTab(ui, toast)
     local tab = ui:create_tab("VFX & Fish", "file:visual", "Visuals")
 
@@ -3821,7 +3619,6 @@ local function buildFxTab(ui, toast)
         button_text = "Reset All",
         callback = function()
             pcall(resetRodVisual)
-    -- if S.autoMouseDown then pcall(sendMouseUp) end
             pcall(resetHaloVisual)
             pcall(resetLanternVisual)
             pcall(resetBaitVisual)
@@ -3911,7 +3708,6 @@ if type(guiLib) == "table" and guiLib.version == 2 and type(guiLib.syncControls)
         end
     end
 
-    -- buildFishingTab(ui, toast) -- disabled for detection test
     buildRodsTab(ui, toast)
     buildCosmeticsTab(ui, toast)
     buildBoatsTab(ui, toast)
