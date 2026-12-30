@@ -17,9 +17,10 @@ return function(S, char)
     local Players = game:GetService("Players")
     local api = {}
     S.addedAccs, S.accBase = {}, {}
-    local rig, rigType, label, copied, leg, pending, head
+    local rig, rigType, label, copied, leg, legLeft, pending, head
     local extras, hidden, moved, colors, created = {}, {}, {}, {}, {}
     local revision = 0
+    local accXf = { x = 0, y = 0, z = 0, scale = 1, yaw = 0 }
 
     local function positiveId(text)
         local n = text and text:match("^%d+$") and tonumber(text)
@@ -138,10 +139,11 @@ return function(S, char)
         end
     end
 
-    local function showLeg(model)
+    local function showLeg(model, isLeft)
         if rigType == Enum.HumanoidRigType.R6 then
+            local wantPart = isLeft and Enum.BodyPart.LeftLeg or Enum.BodyPart.RightLeg
             for _, mesh in ipairs(model:GetChildren()) do
-                if mesh:IsA("CharacterMesh") and mesh.BodyPart == Enum.BodyPart.RightLeg then
+                if mesh:IsA("CharacterMesh") and mesh.BodyPart == wantPart then
                     for _, old in ipairs(rig:GetChildren()) do
                         if old:IsA("CharacterMesh") and old.BodyPart == mesh.BodyPart then
                             moved[old], old.Parent = rig, nil
@@ -151,9 +153,11 @@ return function(S, char)
                     return
                 end
             end
-            error("Korblox R6 mesh unavailable", 0)
+            error((isLeft and "Left " or "") .. "Korblox R6 mesh unavailable", 0)
         end
-        for _, name in ipairs({ "RightUpperLeg", "RightLowerLeg", "RightFoot" }) do
+        local limbs = isLeft and { "LeftUpperLeg", "LeftLowerLeg", "LeftFoot" }
+            or { "RightUpperLeg", "RightLowerLeg", "RightFoot" }
+        for _, name in ipairs(limbs) do
             local original = rig:FindFirstChild(name)
             assert(original and model:FindFirstChild(name), "Missing " .. name)
             local part = model[name]:Clone()
@@ -170,6 +174,39 @@ return function(S, char)
             add(part, rig)
             hide(original)
         end
+    end
+
+    local function applyAccTransform(targetObj)
+        local obj = targetObj or S.addedAccs[#S.addedAccs]
+        if not obj or not obj.Parent then
+            return
+        end
+        local base = S.accBase[obj]
+        local handle = obj:FindFirstChild("Handle")
+        if not base or not handle then
+            return
+        end
+        local weld = handle:FindFirstChild("AccessoryWeld")
+        if weld and weld:IsA("Weld") and base.c1 then
+            local rot = CFrame.Angles and CFrame.Angles(0, math.rad(accXf.yaw or 0), 0) or CFrame.new(0, 0, 0)
+            pcall(function()
+                weld.C1 = base.c1 * CFrame.new(accXf.x or 0, accXf.y or 0, accXf.z or 0) * rot
+            end)
+        end
+        local sc = math.clamp(tonumber(accXf.scale) or 1, 0.3, 3.0)
+        local mesh = handle:FindFirstChildOfClass("SpecialMesh")
+        if mesh and base.meshScale then
+            pcall(function()
+                mesh.Scale = base.meshScale * sc
+            end)
+        elseif base.partSize then
+            pcall(function()
+                handle.Size = base.partSize * sc
+            end)
+        end
+    end
+    S.applyLastAccOffset = function()
+        applyAccTransform()
     end
 
     local function hideHead()
@@ -189,7 +226,10 @@ return function(S, char)
             copyLook(copied.model)
         end
         if S.cfg.korblox and leg and leg.kind == rigType then
-            showLeg(leg.model)
+            showLeg(leg.model, false)
+        end
+        if S.cfg.korbloxLeft and legLeft and legLeft.kind == rigType then
+            showLeg(legLeft.model, true)
         end
         for _, item in ipairs(extras) do
             attach(item.obj, true)
@@ -261,6 +301,13 @@ return function(S, char)
             end
             ready = prepare(leg) and ready
         end
+        if S.cfg.korbloxLeft then
+            if not legLeft then
+                legLeft = { desc = Instance.new("HumanoidDescription") }
+                legLeft.desc.LeftLeg = 139607673
+            end
+            ready = prepare(legLeft) and ready
+        end
         if ticket ~= revision or current ~= char() or S.dead then
             return false, "Cancelled"
         end
@@ -275,6 +322,10 @@ return function(S, char)
 
     local function applyKorblox(on)
         S.cfg.korblox = on
+        return api.refresh(true)
+    end
+    local function applyKorbloxLeft(on)
+        S.cfg.korbloxLeft = on
         return api.refresh(true)
     end
     local function applyHeadless(on)
@@ -341,6 +392,37 @@ return function(S, char)
         api.refresh(true)
         return count
     end
+    local function removeLastAccessory()
+        if #extras == 0 then
+            return false, "No equipped accessories"
+        end
+        local item = table.remove(extras, #extras)
+        if item and item.obj then
+            item.obj:Destroy()
+        end
+        api.refresh(true)
+        return true, "Removed last accessory"
+    end
+    local function cloneLastAccessory()
+        if #extras == 0 then
+            return false, "No accessory to clone"
+        end
+        if #extras >= 12 then
+            return false, "Max 12 accessories reached"
+        end
+        local last = extras[#extras]
+        if not (last and last.obj) then
+            return false, "Accessory unavailable"
+        end
+        local copy = last.obj:Clone()
+        if rig and attach(copy, true) then
+            table.insert(extras, { id = last.id, obj = copy })
+            applyAccTransform()
+            return true, "Cloned accessory #" .. tostring(#extras)
+        end
+        copy:Destroy()
+        return false, "Could not clone accessory"
+    end
     local function discard(entry)
         if entry then
             entry.desc:Destroy()
@@ -393,12 +475,14 @@ return function(S, char)
         undo()
         discard(copied)
         discard(leg)
+        discard(legLeft)
         for _, item in ipairs(extras) do
             item.obj:Destroy()
         end
     end
-    api.applyKorblox, api.applyHeadless = applyKorblox, applyHeadless
+    api.applyKorblox, api.applyKorbloxLeft, api.applyHeadless = applyKorblox, applyKorbloxLeft, applyHeadless
     api.equipAssetId, api.clearAddedAccessories = equipAssetId, clearAddedAccessories
+    api.removeLastAccessory, api.cloneLastAccessory = removeLastAccessory, cloneLastAccessory
     api.morphToUser, api.restoreAvatar = morphToUser, restoreAvatar
     function api.controls(avatarTab, toast)
         local gBody = avatarTab:create_group("Body Cosmetics", "left")
@@ -418,12 +502,61 @@ return function(S, char)
             })
         end
         bodyToggle("korblox", "Korblox Right Leg", applyKorblox)
+        bodyToggle("korbloxLeft", "Korblox Left Leg", applyKorbloxLeft)
         bodyToggle("headless", "Headless Head", applyHeadless)
 
         local gMorph = avatarTab:create_group("Avatar Morph", "left")
         gMorph:create_label({
             title = "Local preview",
             text = "Classic clothing, face decals, skin colors and rigid accessories. Keeps your rig.",
+        })
+        local serverList = {}
+        local function serverPlayerNames()
+            table.clear(serverList)
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= Players.LocalPlayer then
+                    serverList[#serverList + 1] = p.Name
+                end
+            end
+            if #serverList == 0 then
+                serverList[1] = "(No other players)"
+            end
+            return serverList
+        end
+        local selPlayer = serverPlayerNames()[1]
+        local ddSrv = gMorph:create_dropdown(nil, {
+            title = "In-Server Player",
+            options = serverList,
+            default = selPlayer,
+            callback = function(v)
+                selPlayer = v
+            end,
+        })
+        gMorph:create_button(nil, {
+            title = "Copy In-Server Player",
+            button_text = "Copy",
+            callback = function()
+                if not selPlayer or selPlayer == "(No other players)" then
+                    toast("No player selected")
+                    return
+                end
+                local _, m = morphToUser(selPlayer)
+                toast(m)
+            end,
+        })
+        gMorph:create_button(nil, {
+            title = "Refresh Server Players",
+            button_text = "Refresh",
+            callback = function()
+                local names = serverPlayerNames()
+                selPlayer = names[1]
+                if ddSrv and ddSrv.set_options then
+                    pcall(function()
+                        ddSrv:set_options(names)
+                    end)
+                end
+                toast("Found " .. tostring(#names) .. " entries")
+            end,
         })
         local morphInput = ""
         gMorph:create_textbox(nil, {
@@ -489,10 +622,55 @@ return function(S, char)
             end,
         })
         gAcc:create_button(nil, {
+            title = "Clone Last Accessory",
+            button_text = "+Clone",
+            callback = function()
+                local _, m = cloneLastAccessory()
+                toast(m)
+            end,
+        })
+        gAcc:create_button(nil, {
+            title = "Remove Last Accessory",
+            button_text = "Undo",
+            callback = function()
+                local _, m = removeLastAccessory()
+                toast(m)
+            end,
+        })
+        gAcc:create_button(nil, {
             title = "Remove Added",
             button_text = "Clear",
             callback = function()
                 toast("removed " .. tostring(clearAddedAccessories()) .. " accessories")
+            end,
+        })
+
+        local gXf = avatarTab:create_group("Accessory Transform (Last)", "right")
+        local function xfSlider(title, key, minV, maxV, defV)
+            gXf:create_slider(nil, {
+                title = title,
+                min = minV,
+                max = maxV,
+                default = defV,
+                decimals = 2,
+                callback = function(v)
+                    accXf[key] = v
+                    applyAccTransform()
+                end,
+            })
+        end
+        xfSlider("Offset X", "x", -2, 2, 0)
+        xfSlider("Offset Y", "y", -2, 2, 0)
+        xfSlider("Offset Z", "z", -2, 2, 0)
+        xfSlider("Scale", "scale", 0.3, 3.0, 1.0)
+        xfSlider("Yaw Rotation", "yaw", -180, 180, 0)
+        gXf:create_button(nil, {
+            title = "Reset Transform",
+            button_text = "Reset",
+            callback = function()
+                accXf.x, accXf.y, accXf.z, accXf.scale, accXf.yaw = 0, 0, 0, 1, 0
+                applyAccTransform()
+                toast("Accessory transform reset")
             end,
         })
         return gMorph, gAcc

@@ -6,6 +6,8 @@ local Lighting = game:GetService("Lighting")
 local CollectionService = game:GetService("CollectionService")
 local RunService = game:GetService("RunService")
 local TeleportService = game:GetService("TeleportService")
+local SoundService = game:GetService("SoundService")
+local Stats = game:GetService("Stats")
 
 local LP = Players.LocalPlayer
 if not LP then
@@ -225,6 +227,16 @@ S.carryRegOn = true
 S.carryRegOrig = nil
 S.carryRegId = nil
 S.stopEmoteOnState = true
+S.emoteAnimSpeed = 1.0
+S.multiUnusual = false
+S.multiUnusualIds = {}
+S.hideOwnedUnusual = false
+S.allBodyMod = {
+    headless = false,
+    korbloxRight = false,
+    korbloxLeft = false,
+}
+S.allBodyHidden = setmetatable({}, { __mode = "k" })
 
 local function localChar()
     if not CharacterService then
@@ -1917,20 +1929,42 @@ do
     end
 
     function S.syncUnusual()
-        local id = S.unusualId
-        local rig = id ~= nil and rigModel() or nil
-        if active and active.rig == rig and active.id == id then
-            originalEffects(rig, active.original, active.preview)
-            if not id then
-                return
+        local ids = {}
+        local seen = {}
+        if S.multiUnusual then
+            for _, uid in ipairs(S.multiUnusualIds) do
+                if uid and not seen[uid] then
+                    seen[uid] = true
+                    ids[#ids + 1] = uid
+                end
             end
-            local parts = S.cosWorn[id]
-            if parts and parts[1]:IsDescendantOf(rig) then
+        end
+        if S.unusualId and not seen[S.unusualId] then
+            seen[S.unusualId] = true
+            ids[#ids + 1] = S.unusualId
+        end
+        local wantAny = #ids > 0 or S.hideOwnedUnusual or S.unusualId == false
+        local rig = wantAny and rigModel() or nil
+        local sig = table.concat(ids, ",") .. "|" .. (S.hideOwnedUnusual and "H" or "") .. "|" .. tostring(S.unusualId)
+
+        if active and active.rig == rig and active.sig == sig then
+            originalEffects(rig, active.original, active.preview)
+            local allIntact = true
+            for _, uid in ipairs(ids) do
+                local parts = S.cosWorn[uid]
+                if not (parts and parts[1] and parts[1]:IsDescendantOf(rig)) then
+                    allIntact = false
+                    break
+                end
+            end
+            if allIntact then
                 return
             end
         end
-        if active and active.id then
-            cosRemove(active.id)
+        if active and active.ids then
+            for _, oldId in ipairs(active.ids) do
+                cosRemove(oldId)
+            end
         end
         active = nil
         for fx in pairs(hidden) do
@@ -1946,29 +1980,36 @@ do
         if original == nil then
             original = slotValue("UnusualSlot")
         end
-        originalEffects(rig, original)
-        active = { rig = rig, id = id, original = original }
-        if not id then
-            return
+        if S.hideOwnedUnusual or #ids > 0 or S.unusualId == false then
+            originalEffects(rig, original)
         end
-        local created, err = cosApply(id, rig)
-        if not created then
-            local entry = Registry.TryGetById(id)
-            if entry and (requestedId ~= id or requestedRig ~= rig) then
-                requestedId, requestedRig = id, rig
-                ItemContent.Request(entry.Module, rig:FindFirstChildOfClass("Humanoid").RigType)
+        local preview = {}
+        local appliedIds = {}
+        for _, uid in ipairs(ids) do
+            local created, err = cosApply(uid, rig)
+            if not created then
+                local entry = Registry.TryGetById(uid)
+                if entry and (requestedId ~= uid or requestedRig ~= rig) then
+                    requestedId, requestedRig = uid, rig
+                    ItemContent.Request(entry.Module, rig:FindFirstChildOfClass("Humanoid").RigType)
+                end
+                S.cosError = tostring(err)
+            else
+                S.cosWorn[uid] = created
+                for _, part in ipairs(created) do
+                    preview[part] = true
+                end
+                appliedIds[#appliedIds + 1] = uid
+                if not table.find(S.cosWornOrder, uid) then
+                    table.insert(S.cosWornOrder, uid)
+                end
             end
-            S.cosError = tostring(err)
-            return
         end
-        S.cosWorn[id] = created
-        active.preview = {}
-        for _, part in ipairs(created) do
-            active.preview[part] = true
+        active = { rig = rig, ids = appliedIds, sig = sig, original = original, preview = preview }
+        if #appliedIds == #ids then
+            requestedId, requestedRig = nil, nil
+            S.cosError = ""
         end
-        requestedId, requestedRig = nil, nil
-        table.insert(S.cosWornOrder, id)
-        S.cosError = ""
     end
 end
 
@@ -1992,6 +2033,24 @@ local function cosToggle(id)
         end
     end
     if slotKey == "UnusualSlot" then
+        if S.multiUnusual then
+            local idx = table.find(S.multiUnusualIds, id)
+            if idx then
+                table.remove(S.multiUnusualIds, idx)
+                if S.unusualId == id then
+                    S.unusualId = S.multiUnusualIds[1]
+                end
+                S.syncUnusual()
+                return true, "removed from stack"
+            else
+                if S.unusualId and not table.find(S.multiUnusualIds, S.unusualId) then
+                    table.insert(S.multiUnusualIds, S.unusualId)
+                end
+                table.insert(S.multiUnusualIds, id)
+                S.syncUnusual()
+                return true, "stacked (" .. tostring(#S.multiUnusualIds) .. ")"
+            end
+        end
         local remove = S.unusualId == id
         if remove and S.equipOrig[slotKey] ~= nil then
             restoreSlot(slotKey)
@@ -2230,6 +2289,99 @@ function poseStateWatch()
     return did, state
 end
 
+local function applyEmoteAnimSpeed()
+    local mult = math.clamp(tonumber(S.emoteAnimSpeed) or 1.0, 0.25, 3.0)
+    local handle = S.current
+    if type(handle) == "table" and type(handle.Animations) == "table" then
+        for _, tr in pairs(handle.Animations) do
+            if typeof(tr) == "Instance" and tr:IsA("AnimationTrack") then
+                pcall(function()
+                    tr:AdjustSpeed(mult)
+                end)
+            end
+        end
+    end
+    local an = animator()
+    if an and S.currentId ~= 0 then
+        for _, tr in ipairs(an:GetPlayingAnimationTracks()) do
+            if tr.Priority ~= Enum.AnimationPriority.Core and tr.Priority ~= Enum.AnimationPriority.Idle then
+                pcall(function()
+                    tr:AdjustSpeed(mult)
+                end)
+            end
+        end
+    end
+end
+S.applyEmoteAnimSpeed = applyEmoteAnimSpeed
+
+local function syncAllBodyMods()
+    local m = S.allBodyMod
+    local anyOn = m.headless or m.korbloxRight or m.korbloxLeft
+    local keep = {}
+    if anyOn then
+        local rigs = workspace:FindFirstChild("Rigs")
+        local myRig = rigModel()
+        if rigs then
+            for _, r in ipairs(rigs:GetChildren()) do
+                if r:IsA("Model") and r ~= myRig and Players:FindFirstChild(r.Name) then
+                    local function hideOne(inst)
+                        if not inst then
+                            return
+                        end
+                        keep[inst] = true
+                        if S.allBodyHidden[inst] == nil then
+                            S.allBodyHidden[inst] = inst.Transparency
+                        end
+                        if inst.Transparency ~= 1 then
+                            pcall(function()
+                                inst.Transparency = 1
+                            end)
+                        end
+                    end
+                    if m.headless then
+                        local hd = r:FindFirstChild("Head")
+                        if hd and hd:IsA("BasePart") then
+                            hideOne(hd)
+                            for _, c in ipairs(hd:GetChildren()) do
+                                if c:IsA("Decal") then
+                                    hideOne(c)
+                                end
+                            end
+                        end
+                    end
+                    if m.korbloxRight then
+                        for _, n in ipairs({ "Right Leg", "RightUpperLeg", "RightLowerLeg", "RightFoot" }) do
+                            local p = r:FindFirstChild(n)
+                            if p and p:IsA("BasePart") then
+                                hideOne(p)
+                            end
+                        end
+                    end
+                    if m.korbloxLeft then
+                        for _, n in ipairs({ "Left Leg", "LeftUpperLeg", "LeftLowerLeg", "LeftFoot" }) do
+                            local p = r:FindFirstChild(n)
+                            if p and p:IsA("BasePart") then
+                                hideOne(p)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    for inst, origT in pairs(S.allBodyHidden) do
+        if not keep[inst] then
+            if inst and inst.Parent then
+                pcall(function()
+                    inst.Transparency = origT
+                end)
+            end
+            S.allBodyHidden[inst] = nil
+        end
+    end
+end
+S.syncAllBodyMods = syncAllBodyMods
+
 local function pickSelectionNum(item)
     local sel = nil
     if ItemContent and type(ItemContent.Peek) == "function" then
@@ -2413,6 +2565,9 @@ function playEmote(id, quiet)
 
     local auraId = skinValue(id) or id
     attachEmoteAura(auraId)
+    if (tonumber(S.emoteAnimSpeed) or 1) ~= 1 then
+        pcall(applyEmoteAnimSpeed)
+    end
 
     if not nativeHandled and type(handle.Update) == "function" then
         S.emoteUpdConn = RunService.Heartbeat:Connect(function(dt)
@@ -2745,6 +2900,40 @@ local function buildUI()
         end)
     else
         T.Avatar:create_group("Avatar"):create_label({ title = "Unavailable", text = tostring(avatar) })
+    end
+    do
+        local gAllBody = T.Avatar:create_group("Body Modifiers (All Players)", "left")
+        S.allBodyChk = {}
+        S.allBodyChk.headless = gAllBody:create_toggle({
+            title = "Headless (All Players)",
+            default = S.allBodyMod.headless,
+            callback = function(on)
+                S.allBodyMod.headless = on and true or false
+                if S.syncAllBodyMods then
+                    pcall(S.syncAllBodyMods)
+                end
+            end,
+        })
+        S.allBodyChk.korbloxRight = gAllBody:create_toggle({
+            title = "Right Korblox (All Players)",
+            default = S.allBodyMod.korbloxRight,
+            callback = function(on)
+                S.allBodyMod.korbloxRight = on and true or false
+                if S.syncAllBodyMods then
+                    pcall(S.syncAllBodyMods)
+                end
+            end,
+        })
+        S.allBodyChk.korbloxLeft = gAllBody:create_toggle({
+            title = "Left Korblox (All Players)",
+            default = S.allBodyMod.korbloxLeft,
+            callback = function(on)
+                S.allBodyMod.korbloxLeft = on and true or false
+                if S.syncAllBodyMods then
+                    pcall(S.syncAllBodyMods)
+                end
+            end,
+        })
     end
     T.Inv = gui:create_tab("Inventory", "file:bag", "COSMETICS")
     T.Vis = gui:create_tab("Visuals", "file:visual", "GAMEPLAY")
@@ -3570,6 +3759,19 @@ local function buildUI()
                 S.stopEmoteOnState = v
             end,
         })
+        sld(controls, {
+            Label = "Emote animation speed",
+            Value = S.emoteAnimSpeed,
+            MinValue = 0.25,
+            MaxValue = 3.0,
+            Format = "%.2fx",
+            Callback = function(_, v)
+                S.emoteAnimSpeed = v
+                if S.applyEmoteAnimSpeed then
+                    pcall(S.applyEmoteAnimSpeed)
+                end
+            end,
+        })
 
         return function(lo)
             local active = S.currentId ~= 0 and S.currentId or nil
@@ -3644,6 +3846,43 @@ local function buildUI()
             S.refreshSoon()
         end,
     })
+
+    do
+        local gUn = T.Cos:create_group({ title = "Unusual options", fold_below = 600 })
+        S.unusualChk = {}
+        S.unusualChk.multi = chk(gUn, {
+            Label = "Multi-Unusuals (stack multiple unusuals)",
+            Value = S.multiUnusual,
+            Callback = function(_, v)
+                S.multiUnusual = v and true or false
+                if not S.multiUnusual then
+                    table.clear(S.multiUnusualIds)
+                end
+                S.syncUnusual()
+                S.refreshSoon()
+            end,
+        })
+        S.unusualChk.hideOwned = chk(gUn, {
+            Label = "Hide Owned Unusual (suppress server unusual)",
+            Value = S.hideOwnedUnusual,
+            Callback = function(_, v)
+                S.hideOwnedUnusual = v and true or false
+                S.syncUnusual()
+                S.refreshSoon()
+            end,
+        })
+        gUn:create_button({
+            title = "Clear stacked / preview Unusuals",
+            button_text = "Clear",
+            callback = function()
+                table.clear(S.multiUnusualIds)
+                S.unusualId = nil
+                S.syncUnusual()
+                say("unusuals cleared")
+                S.refreshSoon()
+            end,
+        })
+    end
 
     do
         local group = section(T.Cos, "Outfit presets · local visuals")
@@ -3885,6 +4124,68 @@ local function buildUI()
                 shaderTimeLock = true,
                 shaderClockTime = 13.5,
                 shaderGlossy = true,
+                weatherMode = "Off",
+                weatherDensity = 1.0,
+                weatherSpeed = 1.0,
+                weatherSize = 1.0,
+                weatherSound = false,
+                weatherSoundVol = 0.35,
+                weatherPart = nil,
+                weatherEmitter = nil,
+                weatherConn = nil,
+                weatherSndObj = nil,
+                worldLightsBoost = false,
+                worldLightsScale = 1.6,
+                worldLightsRange = 1.35,
+                worldLightsOrig = setmetatable({}, { __mode = "k" }),
+                worldLightsConn = nil,
+                worldLightsSeq = 0,
+                neonBoost = false,
+                neonIntensity = 0.45,
+                neonOrig = setmetatable({}, { __mode = "k" }),
+                neonConn = nil,
+                neonSeq = 0,
+                cloudsEnabled = false,
+                cloudsCover = 0.55,
+                cloudsDensity = 0.65,
+                cloudsOrig = nil,
+                cloudsObj = nil,
+                skyMotion = false,
+                skyMotionSpeed = 0.25,
+                skyMotionConn = nil,
+                waterOptics = false,
+                waterReflect = 0.85,
+                waterTrans = 0.45,
+                waterWave = 0.22,
+                waterOrig = nil,
+                charGlow = false,
+                charGlowBright = 1.4,
+                charGlowRange = 16,
+                charGlowTint = "Warm White",
+                charGlowObj = nil,
+                charCelMode = "Off",
+                charCelColor = "Ink Black",
+                charCelObjs = setmetatable({}, { __mode = "k" }),
+                charReflect = false,
+                charReflectAmt = 0.45,
+                charReflectOrig = setmetatable({}, { __mode = "k" }),
+                camSway = false,
+                camSwayAmount = 1.0,
+                camSwayRoll = 0,
+                camSwayBound = false,
+                hideGameGui = false,
+                hideGuiOrig = setmetatable({}, { __mode = "k" }),
+                hideGuiConn = nil,
+                cinematicBars = false,
+                cinematicBarHeight = 10,
+                cinematicGui = nil,
+                fpsPingHud = false,
+                fpsPingGui = nil,
+                fpsPingLbl = nil,
+                fpsPingConn = nil,
+                fpsSmooth = 60,
+                fpsCap = 0,
+                perfBudget = false,
                 shaderOrig = nil,
                 shaderTechOrig = nil,
                 shaderObjs = {},
@@ -5764,6 +6065,967 @@ local function buildUI()
                 setWidgetValue(visCtrl.shaderClockTime, visState.shaderClockTime)
                 setTicked(visCtrl.shaderTimeLock, visState.shaderTimeLock)
                 setTicked(visCtrl.shaderGlossy, visState.shaderGlossy)
+                setWidgetValue(visCtrl.weatherMode, visState.weatherMode)
+                setWidgetValue(visCtrl.weatherDensity, visState.weatherDensity)
+                setWidgetValue(visCtrl.weatherSpeed, visState.weatherSpeed)
+                setWidgetValue(visCtrl.weatherSize, visState.weatherSize)
+                setTicked(visCtrl.weatherSound, visState.weatherSound)
+                setWidgetValue(visCtrl.weatherSoundVol, visState.weatherSoundVol)
+                setTicked(visCtrl.worldLightsBoost, visState.worldLightsBoost)
+                setWidgetValue(visCtrl.worldLightsScale, visState.worldLightsScale)
+                setWidgetValue(visCtrl.worldLightsRange, visState.worldLightsRange)
+                setTicked(visCtrl.neonBoost, visState.neonBoost)
+                setWidgetValue(visCtrl.neonIntensity, visState.neonIntensity)
+                setTicked(visCtrl.cloudsEnabled, visState.cloudsEnabled)
+                setWidgetValue(visCtrl.cloudsCover, visState.cloudsCover)
+                setWidgetValue(visCtrl.cloudsDensity, visState.cloudsDensity)
+                setTicked(visCtrl.skyMotion, visState.skyMotion)
+                setWidgetValue(visCtrl.skyMotionSpeed, visState.skyMotionSpeed)
+                setTicked(visCtrl.waterOptics, visState.waterOptics)
+                setWidgetValue(visCtrl.waterReflect, visState.waterReflect)
+                setWidgetValue(visCtrl.waterTrans, visState.waterTrans)
+                setTicked(visCtrl.charGlow, visState.charGlow)
+                setWidgetValue(visCtrl.charGlowBright, visState.charGlowBright)
+                setWidgetValue(visCtrl.charGlowRange, visState.charGlowRange)
+                setWidgetValue(visCtrl.charGlowTint, visState.charGlowTint)
+                setWidgetValue(visCtrl.charCelMode, visState.charCelMode)
+                setWidgetValue(visCtrl.charCelColor, visState.charCelColor)
+                setTicked(visCtrl.charReflect, visState.charReflect)
+                setWidgetValue(visCtrl.charReflectAmt, visState.charReflectAmt)
+                setTicked(visCtrl.camSway, visState.camSway)
+                setWidgetValue(visCtrl.camSwayAmount, visState.camSwayAmount)
+                setTicked(visCtrl.hideGameGui, visState.hideGameGui)
+                setTicked(visCtrl.cinematicBars, visState.cinematicBars)
+                setWidgetValue(visCtrl.cinematicBarHeight, visState.cinematicBarHeight)
+                setTicked(visCtrl.fpsPingHud, visState.fpsPingHud)
+                setWidgetValue(visCtrl.fpsCap, visState.fpsCap)
+                setTicked(visCtrl.perfBudget, visState.perfBudget)
+            end
+
+            local weatherOrder = {
+                "Off",
+                "Sakura Petals",
+                "Snowflakes",
+                "Rain",
+                "Fireflies",
+                "Embers",
+            }
+            local weatherPresets = {
+                ["Sakura Petals"] = {
+                    color = ColorSequence.new({
+                        ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 195, 226)),
+                        ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 225, 240)),
+                        ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 175, 215)),
+                    }),
+                    size = 0.42,
+                    rate = 65,
+                    speed = NumberRange.new(4, 9),
+                    life = NumberRange.new(5, 9),
+                    accel = Vector3.new(4.5, -2.2, 2.5),
+                    rot = NumberRange.new(-110, 110),
+                    squash = 0.48,
+                    lightEmit = 0.25,
+                    trans = 0.08,
+                    height = 28,
+                    box = Vector3.new(95, 4, 95),
+                    dir = Enum.NormalId.Bottom,
+                    orient = Enum.ParticleOrientation.FacingCamera,
+                    sound = "rbxassetid://9112854440",
+                },
+                ["Snowflakes"] = {
+                    color = ColorSequence.new(Color3.fromRGB(242, 249, 255)),
+                    size = 0.34,
+                    rate = 95,
+                    speed = NumberRange.new(5, 11),
+                    life = NumberRange.new(5, 9),
+                    accel = Vector3.new(2.2, -1.8, 1.4),
+                    rot = NumberRange.new(-45, 45),
+                    squash = 0,
+                    lightEmit = 0.35,
+                    trans = 0.12,
+                    height = 30,
+                    box = Vector3.new(95, 4, 95),
+                    dir = Enum.NormalId.Bottom,
+                    orient = Enum.ParticleOrientation.FacingCamera,
+                    sound = "rbxassetid://9112854440",
+                },
+                ["Rain"] = {
+                    color = ColorSequence.new(Color3.fromRGB(185, 220, 255)),
+                    size = 0.22,
+                    rate = 180,
+                    speed = NumberRange.new(58, 78),
+                    life = NumberRange.new(0.8, 1.5),
+                    accel = Vector3.new(3, -30, 1),
+                    rot = NumberRange.new(0, 0),
+                    squash = 2.4,
+                    lightEmit = 0.15,
+                    trans = 0.35,
+                    height = 38,
+                    box = Vector3.new(85, 2, 85),
+                    dir = Enum.NormalId.Bottom,
+                    orient = Enum.ParticleOrientation.VelocityParallel,
+                    sound = "rbxassetid://9112759482",
+                },
+                ["Fireflies"] = {
+                    color = ColorSequence.new({
+                        ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 245, 155)),
+                        ColorSequenceKeypoint.new(0.5, Color3.fromRGB(175, 255, 185)),
+                        ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 230, 130)),
+                    }),
+                    size = 0.28,
+                    rate = 40,
+                    speed = NumberRange.new(1.5, 4),
+                    life = NumberRange.new(4, 8),
+                    accel = Vector3.new(0.6, 0.9, -0.6),
+                    rot = NumberRange.new(0, 0),
+                    squash = 0,
+                    lightEmit = 1,
+                    trans = 0.1,
+                    height = 5,
+                    box = Vector3.new(70, 22, 70),
+                    dir = Enum.NormalId.Top,
+                    orient = Enum.ParticleOrientation.FacingCamera,
+                    sound = "rbxassetid://9112854440",
+                },
+                ["Embers"] = {
+                    color = ColorSequence.new({
+                        ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 195, 75)),
+                        ColorSequenceKeypoint.new(0.6, Color3.fromRGB(255, 105, 45)),
+                        ColorSequenceKeypoint.new(1, Color3.fromRGB(185, 45, 20)),
+                    }),
+                    size = 0.26,
+                    rate = 65,
+                    speed = NumberRange.new(4, 10),
+                    life = NumberRange.new(2.5, 5.5),
+                    accel = Vector3.new(4, 8, 2),
+                    rot = NumberRange.new(-90, 90),
+                    squash = 0.35,
+                    lightEmit = 1,
+                    trans = 0.05,
+                    height = -4,
+                    box = Vector3.new(75, 8, 75),
+                    dir = Enum.NormalId.Top,
+                    orient = Enum.ParticleOrientation.FacingCamera,
+                    sound = "rbxassetid://9112854440",
+                },
+            }
+
+            local charTintMap = {
+                ["Warm White"] = Color3.fromRGB(255, 240, 215),
+                ["Ice Cyan"] = Color3.fromRGB(145, 235, 255),
+                ["Sakura Pink"] = Color3.fromRGB(255, 175, 220),
+                ["Golden"] = Color3.fromRGB(255, 215, 120),
+                ["Violet"] = Color3.fromRGB(205, 155, 255),
+            }
+            local charTintOrder = { "Warm White", "Ice Cyan", "Sakura Pink", "Golden", "Violet" }
+            local charCelModeOrder = { "Off", "Self", "All Players" }
+            local charCelColorMap = {
+                ["Ink Black"] = Color3.fromRGB(15, 15, 20),
+                ["Pure White"] = Color3.fromRGB(248, 248, 255),
+                ["Sakura Pink"] = Color3.fromRGB(255, 160, 215),
+                ["Neon Cyan"] = Color3.fromRGB(100, 240, 255),
+                ["Gold"] = Color3.fromRGB(255, 215, 95),
+            }
+            local charCelColorOrder = { "Ink Black", "Pure White", "Sakura Pink", "Neon Cyan", "Gold" }
+
+            local function visClearWeather()
+                if visState.weatherConn then
+                    pcall(function()
+                        visState.weatherConn:Disconnect()
+                    end)
+                    visState.weatherConn = nil
+                end
+                if visState.weatherPart then
+                    pcall(function()
+                        visState.weatherPart:Destroy()
+                    end)
+                    visState.weatherPart = nil
+                    visState.weatherEmitter = nil
+                end
+                if visState.weatherSndObj then
+                    pcall(function()
+                        visState.weatherSndObj:Stop()
+                        visState.weatherSndObj:Destroy()
+                    end)
+                    visState.weatherSndObj = nil
+                end
+            end
+
+            local function visApplyWeather()
+                local wp = weatherPresets[visState.weatherMode]
+                if not wp then
+                    visClearWeather()
+                    return
+                end
+                local part = visState.weatherPart
+                if not (part and part.Parent) then
+                    part = Instance.new("Part")
+                    part.Name = SHADER_PREFIX .. "Weather"
+                    part.Anchored = true
+                    part.CanCollide = false
+                    part.CanTouch = false
+                    part.CanQuery = false
+                    part.Transparency = 1
+                    part.CastShadow = false
+                    part.Parent = workspace
+                    visState.weatherPart = part
+                end
+                part.Size = wp.box
+                local em = visState.weatherEmitter
+                if not (em and em.Parent == part) then
+                    em = Instance.new("ParticleEmitter")
+                    em.Name = SHADER_PREFIX .. "WeatherEmitter"
+                    em.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+                    em.Parent = part
+                    visState.weatherEmitter = em
+                end
+                local dens = math.clamp(tonumber(visState.weatherDensity) or 1, 0.2, 2.0)
+                local spd = math.clamp(tonumber(visState.weatherSpeed) or 1, 0.3, 2.0)
+                local sz = math.clamp(tonumber(visState.weatherSize) or 1, 0.5, 2.0)
+                local budgetMult = (visState.perfBudget and (visState.fpsSmooth or 60) < 45) and 0.35 or 1.0
+                pcall(function()
+                    em.Color = wp.color
+                    em.Size = NumberSequence.new({
+                        NumberSequenceKeypoint.new(0, wp.size * sz * 0.75),
+                        NumberSequenceKeypoint.new(0.25, wp.size * sz),
+                        NumberSequenceKeypoint.new(0.85, wp.size * sz * 0.9),
+                        NumberSequenceKeypoint.new(1, 0),
+                    })
+                    em.Rate = math.max(5, math.floor(wp.rate * dens * budgetMult))
+                    em.Speed = NumberRange.new(wp.speed.Min * spd, wp.speed.Max * spd)
+                    em.Lifetime = wp.life
+                    em.Acceleration = wp.accel * spd
+                    em.RotSpeed = wp.rot
+                    em.Rotation = NumberRange.new(0, 360)
+                    em.Squash = NumberSequence.new(wp.squash)
+                    em.LightEmission = wp.lightEmit
+                    em.LightInfluence = wp.lightEmit >= 0.9 and 0 or 0.65
+                    em.Transparency = NumberSequence.new({
+                        NumberSequenceKeypoint.new(0, 1),
+                        NumberSequenceKeypoint.new(0.12, wp.trans),
+                        NumberSequenceKeypoint.new(0.85, wp.trans),
+                        NumberSequenceKeypoint.new(1, 1),
+                    })
+                    em.EmissionDirection = wp.dir
+                    em.Orientation = wp.orient
+                    em.SpreadAngle = Vector2.new(20, 20)
+                    em.Enabled = true
+                end)
+
+                if not visState.weatherConn then
+                    visState.weatherConn = RunService.Heartbeat:Connect(function()
+                        if S.dead or not weatherPresets[visState.weatherMode] then
+                            visClearWeather()
+                            return
+                        end
+                        local p = visState.weatherPart
+                        local cam = workspace.CurrentCamera
+                        local curWp = weatherPresets[visState.weatherMode]
+                        if p and p.Parent and cam and curWp then
+                            p.CFrame = CFrame.new(cam.CFrame.Position + Vector3.new(0, curWp.height, 0))
+                        end
+                    end)
+                end
+
+                if visState.weatherSound and wp.sound then
+                    local snd = visState.weatherSndObj
+                    if not (snd and snd.Parent) then
+                        snd = Instance.new("Sound")
+                        snd.Name = SHADER_PREFIX .. "WeatherSound"
+                        snd.Looped = true
+                        snd.Parent = SoundService
+                        visState.weatherSndObj = snd
+                    end
+                    pcall(function()
+                        if snd.SoundId ~= wp.sound then
+                            snd:Stop()
+                            snd.SoundId = wp.sound
+                        end
+                        snd.Volume = math.clamp(tonumber(visState.weatherSoundVol) or 0.35, 0, 1)
+                        if not snd.IsPlaying then
+                            snd:Play()
+                        end
+                    end)
+                elseif visState.weatherSndObj then
+                    pcall(function()
+                        visState.weatherSndObj:Stop()
+                        visState.weatherSndObj:Destroy()
+                    end)
+                    visState.weatherSndObj = nil
+                end
+            end
+
+            local function patchWorldLight(l, scale, rangeScale)
+                if not l or not l:IsA("Light") or l.Name == (SHADER_PREFIX .. "CharGlow") then
+                    return
+                end
+                local rigs = workspace:FindFirstChild("Rigs")
+                if rigs and l:IsDescendantOf(rigs) then
+                    return
+                end
+                local orig = visState.worldLightsOrig[l]
+                if not orig then
+                    orig = {
+                        b = l.Brightness,
+                        r = (l:IsA("PointLight") or l:IsA("SpotLight")) and l.Range or nil,
+                    }
+                    visState.worldLightsOrig[l] = orig
+                end
+                pcall(function()
+                    l.Brightness = math.clamp(orig.b * scale, 0, 12)
+                    if orig.r then
+                        l.Range = math.clamp(orig.r * rangeScale, 2, 60)
+                    end
+                end)
+            end
+
+            local function visClearWorldLights()
+                visState.worldLightsSeq = (visState.worldLightsSeq or 0) + 1
+                if visState.worldLightsConn then
+                    pcall(function()
+                        visState.worldLightsConn:Disconnect()
+                    end)
+                    visState.worldLightsConn = nil
+                end
+                for l, orig in pairs(visState.worldLightsOrig) do
+                    if l and l.Parent then
+                        pcall(function()
+                            l.Brightness = orig.b
+                            if orig.r then
+                                l.Range = orig.r
+                            end
+                        end)
+                    end
+                    visState.worldLightsOrig[l] = nil
+                end
+            end
+
+            local function visApplyWorldLights(forceRescan)
+                if not visState.worldLightsBoost then
+                    visClearWorldLights()
+                    return
+                end
+                local scale = math.clamp(tonumber(visState.worldLightsScale) or 1.6, 0.5, 3.0)
+                local rScale = math.clamp(tonumber(visState.worldLightsRange) or 1.35, 0.5, 2.5)
+                if not visState.worldLightsConn then
+                    visState.worldLightsConn = workspace.DescendantAdded:Connect(function(d)
+                        if S.dead or not visState.worldLightsBoost then
+                            return
+                        end
+                        if d:IsA("Light") then
+                            patchWorldLight(
+                                d,
+                                math.clamp(tonumber(visState.worldLightsScale) or 1.6, 0.5, 3.0),
+                                math.clamp(tonumber(visState.worldLightsRange) or 1.35, 0.5, 2.5)
+                            )
+                        end
+                    end)
+                    forceRescan = true
+                end
+                if not forceRescan then
+                    return
+                end
+                visState.worldLightsSeq = (visState.worldLightsSeq or 0) + 1
+                local seq = visState.worldLightsSeq
+                task.spawn(function()
+                    local list = workspace:GetDescendants()
+                    for i = 1, #list do
+                        if S.dead or not visState.worldLightsBoost or visState.worldLightsSeq ~= seq then
+                            return
+                        end
+                        local d = list[i]
+                        if d:IsA("Light") then
+                            patchWorldLight(d, scale, rScale)
+                        end
+                        if i % 400 == 0 then
+                            task.wait()
+                        end
+                    end
+                end)
+            end
+
+            local function patchNeonPart(p, amt)
+                if not p or not p:IsA("BasePart") or p.Material ~= Enum.Material.Neon then
+                    return
+                end
+                local rigs = workspace:FindFirstChild("Rigs")
+                if rigs and p:IsDescendantOf(rigs) then
+                    return
+                end
+                local orig = visState.neonOrig[p]
+                if not orig then
+                    orig = p.Color
+                    visState.neonOrig[p] = orig
+                end
+                pcall(function()
+                    local h, s, v = orig:ToHSV()
+                    p.Color = Color3.fromHSV(h, math.clamp(s + amt * 0.25, 0, 1), math.clamp(v + amt * 0.45, 0, 1))
+                end)
+            end
+
+            local function visClearNeon()
+                visState.neonSeq = (visState.neonSeq or 0) + 1
+                if visState.neonConn then
+                    pcall(function()
+                        visState.neonConn:Disconnect()
+                    end)
+                    visState.neonConn = nil
+                end
+                for p, orig in pairs(visState.neonOrig) do
+                    if p and p.Parent then
+                        pcall(function()
+                            p.Color = orig
+                        end)
+                    end
+                    visState.neonOrig[p] = nil
+                end
+            end
+
+            local function visApplyNeon(forceRescan)
+                if not visState.neonBoost then
+                    visClearNeon()
+                    return
+                end
+                local amt = math.clamp(tonumber(visState.neonIntensity) or 0.45, 0.1, 1.0)
+                if not visState.neonConn then
+                    visState.neonConn = workspace.DescendantAdded:Connect(function(d)
+                        if S.dead or not visState.neonBoost then
+                            return
+                        end
+                        if d:IsA("BasePart") and d.Material == Enum.Material.Neon then
+                            patchNeonPart(d, math.clamp(tonumber(visState.neonIntensity) or 0.45, 0.1, 1.0))
+                        end
+                    end)
+                    forceRescan = true
+                end
+                if not forceRescan then
+                    return
+                end
+                visState.neonSeq = (visState.neonSeq or 0) + 1
+                local seq = visState.neonSeq
+                task.spawn(function()
+                    local list = workspace:GetDescendants()
+                    for i = 1, #list do
+                        if S.dead or not visState.neonBoost or visState.neonSeq ~= seq then
+                            return
+                        end
+                        local d = list[i]
+                        if d:IsA("BasePart") and d.Material == Enum.Material.Neon then
+                            patchNeonPart(d, amt)
+                        end
+                        if i % 400 == 0 then
+                            task.wait()
+                        end
+                    end
+                end)
+            end
+
+            local function visApplyClouds()
+                local ter = workspace:FindFirstChildOfClass("Terrain")
+                if not ter then
+                    return
+                end
+                if not visState.cloudsEnabled then
+                    if visState.cloudsObj then
+                        pcall(function()
+                            visState.cloudsObj:Destroy()
+                        end)
+                        visState.cloudsObj = nil
+                    end
+                    if visState.cloudsOrig then
+                        local o = visState.cloudsOrig
+                        visState.cloudsOrig = nil
+                        if o.inst and o.inst.Parent then
+                            pcall(function()
+                                o.inst.Enabled = o.enabled
+                                o.inst.Cover = o.cover
+                                o.inst.Density = o.density
+                                o.inst.Color = o.color
+                            end)
+                        end
+                    end
+                    return
+                end
+                local existing = ter:FindFirstChildOfClass("Clouds")
+                local target = visState.cloudsObj
+                if existing and existing ~= target then
+                    if not visState.cloudsOrig then
+                        visState.cloudsOrig = {
+                            inst = existing,
+                            enabled = existing.Enabled,
+                            cover = existing.Cover,
+                            density = existing.Density,
+                            color = existing.Color,
+                        }
+                    end
+                    target = existing
+                elseif not (target and target.Parent == ter) then
+                    local okC, c = pcall(function()
+                        local cl = Instance.new("Clouds")
+                        cl.Name = SHADER_PREFIX .. "Clouds"
+                        cl.Parent = ter
+                        return cl
+                    end)
+                    if okC then
+                        visState.cloudsObj = c
+                        target = c
+                    end
+                end
+                if target then
+                    local preset = shaderPresets[visState.shader]
+                    pcall(function()
+                        target.Enabled = true
+                        target.Cover = math.clamp(tonumber(visState.cloudsCover) or 0.55, 0, 1)
+                        target.Density = math.clamp(tonumber(visState.cloudsDensity) or 0.65, 0, 1)
+                        target.Color = preset and preset.tint or Color3.fromRGB(245, 248, 255)
+                    end)
+                end
+            end
+
+            local function visSyncSkyMotion()
+                if not visState.skyMotion then
+                    if visState.skyMotionConn then
+                        pcall(function()
+                            visState.skyMotionConn:Disconnect()
+                        end)
+                        visState.skyMotionConn = nil
+                    end
+                    return
+                end
+                if visState.skyMotionConn then
+                    return
+                end
+                visState.skyMotionConn = RunService.Heartbeat:Connect(function(dt)
+                    if S.dead or not visState.skyMotion then
+                        visSyncSkyMotion()
+                        return
+                    end
+                    local spd = math.clamp(tonumber(visState.skyMotionSpeed) or 0.25, 0.05, 2.0)
+                    local nxt = (Lighting.ClockTime + dt * spd) % 24
+                    Lighting.ClockTime = nxt
+                    visState.shaderClockTime = nxt
+                end)
+            end
+
+            local function visApplyWater()
+                local ter = workspace:FindFirstChildOfClass("Terrain")
+                if not ter then
+                    return
+                end
+                if not visState.waterOptics then
+                    if visState.waterOrig then
+                        local o = visState.waterOrig
+                        visState.waterOrig = nil
+                        pcall(function()
+                            ter.WaterReflectance = o.r
+                            ter.WaterTransparency = o.t
+                            ter.WaterWaveSize = o.ws
+                            ter.WaterWaveSpeed = o.wsp
+                            ter.WaterColor = o.c
+                        end)
+                    end
+                    return
+                end
+                if not visState.waterOrig then
+                    visState.waterOrig = {
+                        r = ter.WaterReflectance,
+                        t = ter.WaterTransparency,
+                        ws = ter.WaterWaveSize,
+                        wsp = ter.WaterWaveSpeed,
+                        c = ter.WaterColor,
+                    }
+                end
+                pcall(function()
+                    ter.WaterReflectance = math.clamp(tonumber(visState.waterReflect) or 0.85, 0, 1)
+                    ter.WaterTransparency = math.clamp(tonumber(visState.waterTrans) or 0.45, 0, 1)
+                    ter.WaterWaveSize = math.clamp(tonumber(visState.waterWave) or 0.22, 0, 1)
+                    ter.WaterWaveSpeed = 14
+                    ter.WaterColor = Color3.fromRGB(35, 135, 175)
+                end)
+            end
+
+            local function visClearCharFx()
+                if visState.charGlowObj then
+                    pcall(function()
+                        visState.charGlowObj:Destroy()
+                    end)
+                    visState.charGlowObj = nil
+                end
+                for m, hl in pairs(visState.charCelObjs) do
+                    if hl and hl.Parent then
+                        pcall(function()
+                            hl:Destroy()
+                        end)
+                    end
+                    visState.charCelObjs[m] = nil
+                end
+                for p, orig in pairs(visState.charReflectOrig) do
+                    if p and p.Parent then
+                        pcall(function()
+                            p.Reflectance = orig
+                        end)
+                    end
+                    visState.charReflectOrig[p] = nil
+                end
+            end
+
+            local function visApplyCharFx()
+                local myRig = rigModel()
+                if visState.charGlow and myRig then
+                    local host = myRig:FindFirstChild("HumanoidRootPart")
+                        or myRig:FindFirstChild("Torso")
+                        or myRig:FindFirstChild("UpperTorso")
+                        or myRig.PrimaryPart
+                    if host then
+                        local gl = visState.charGlowObj
+                        if not (gl and gl.Parent == host) then
+                            if gl then
+                                pcall(function()
+                                    gl:Destroy()
+                                end)
+                            end
+                            gl = Instance.new("PointLight")
+                            gl.Name = SHADER_PREFIX .. "CharGlow"
+                            gl.Shadows = false
+                            gl.Parent = host
+                            visState.charGlowObj = gl
+                        end
+                        pcall(function()
+                            gl.Brightness = math.clamp(tonumber(visState.charGlowBright) or 1.4, 0.2, 4.0)
+                            gl.Range = math.clamp(tonumber(visState.charGlowRange) or 16, 6, 30)
+                            gl.Color = charTintMap[visState.charGlowTint] or Color3.fromRGB(255, 240, 215)
+                            gl.Enabled = true
+                        end)
+                    end
+                elseif visState.charGlowObj then
+                    pcall(function()
+                        visState.charGlowObj:Destroy()
+                    end)
+                    visState.charGlowObj = nil
+                end
+
+                local celMode = visState.charCelMode or "Off"
+                local celCol = charCelColorMap[visState.charCelColor] or Color3.fromRGB(15, 15, 20)
+                local keepCel = {}
+                if celMode ~= "Off" then
+                    local rigs = workspace:FindFirstChild("Rigs")
+                    local targets = {}
+                    if celMode == "Self" then
+                        if myRig then
+                            targets[1] = myRig
+                        end
+                    elseif rigs then
+                        for _, r in ipairs(rigs:GetChildren()) do
+                            if r:IsA("Model") and Players:FindFirstChild(r.Name) then
+                                targets[#targets + 1] = r
+                            end
+                        end
+                    end
+                    for _, r in ipairs(targets) do
+                        keepCel[r] = true
+                        local hl = visState.charCelObjs[r]
+                        if not (hl and hl.Parent) then
+                            local okH, hObj = pcall(function()
+                                local h = Instance.new("Highlight")
+                                h.Name = SHADER_PREFIX .. "Cel"
+                                h.FillTransparency = 1
+                                h.OutlineTransparency = 0.08
+                                h.DepthMode = Enum.HighlightDepthMode.Occluded
+                                h.Adornee = r
+                                h.Parent = r
+                                return h
+                            end)
+                            if okH then
+                                visState.charCelObjs[r] = hObj
+                                hl = hObj
+                            end
+                        end
+                        if hl then
+                            pcall(function()
+                                hl.OutlineColor = celCol
+                                hl.Enabled = true
+                            end)
+                        end
+                    end
+                end
+                for r, hl in pairs(visState.charCelObjs) do
+                    if not keepCel[r] or not r.Parent then
+                        if hl and hl.Parent then
+                            pcall(function()
+                                hl:Destroy()
+                            end)
+                        end
+                        visState.charCelObjs[r] = nil
+                    end
+                end
+
+                if visState.charReflect and myRig then
+                    local amt = math.clamp(tonumber(visState.charReflectAmt) or 0.45, 0.1, 0.85)
+                    local keepP = {}
+                    for _, d in ipairs(myRig:GetDescendants()) do
+                        if d:IsA("BasePart") and d.Transparency < 0.95 and d.Name ~= "HumanoidRootPart" then
+                            keepP[d] = true
+                            if visState.charReflectOrig[d] == nil then
+                                visState.charReflectOrig[d] = d.Reflectance
+                            end
+                            pcall(function()
+                                d.Reflectance = amt
+                            end)
+                        end
+                    end
+                    for p, orig in pairs(visState.charReflectOrig) do
+                        if not keepP[p] then
+                            if p and p.Parent then
+                                pcall(function()
+                                    p.Reflectance = orig
+                                end)
+                            end
+                            visState.charReflectOrig[p] = nil
+                        end
+                    end
+                else
+                    for p, orig in pairs(visState.charReflectOrig) do
+                        if p and p.Parent then
+                            pcall(function()
+                                p.Reflectance = orig
+                            end)
+                        end
+                        visState.charReflectOrig[p] = nil
+                    end
+                end
+            end
+
+            local function visSyncCamSway()
+                if not visState.camSway then
+                    if visState.camSwayBound then
+                        pcall(function()
+                            RunService:UnbindFromRenderStep("NSMW_CamSway")
+                        end)
+                        visState.camSwayBound = false
+                        visState.camSwayRoll = 0
+                    end
+                    return
+                end
+                if visState.camSwayBound then
+                    return
+                end
+                visState.camSwayBound = true
+                RunService:BindToRenderStep("NSMW_CamSway", Enum.RenderPriority.Camera.Value + 2, function(dt)
+                    if S.dead or not visState.camSway or visState.freeCam then
+                        visState.camSwayRoll = 0
+                        return
+                    end
+                    local cam = workspace.CurrentCamera
+                    if not cam then
+                        return
+                    end
+                    local targetRoll = 0
+                    local lc = localChar()
+                    if lc and lc.PrimaryPart then
+                        local vel = lc.PrimaryPart.AssemblyLinearVelocity
+                        local side = vel:Dot(cam.CFrame.RightVector)
+                        targetRoll += math.clamp(-side * 0.0018, -0.08, 0.08)
+                    end
+                    local delta = UserInputService:GetMouseDelta()
+                    targetRoll += math.clamp(-delta.X * 0.0016, -0.05, 0.05)
+                    local amt = math.clamp(tonumber(visState.camSwayAmount) or 1, 0.2, 2.5)
+                    targetRoll = math.clamp(targetRoll * amt, -0.18, 0.18)
+                    local alpha = math.clamp(dt * 10, 0, 1)
+                    visState.camSwayRoll = visState.camSwayRoll + (targetRoll - visState.camSwayRoll) * alpha
+                    if math.abs(visState.camSwayRoll) > 0.0005 then
+                        cam.CFrame = cam.CFrame * CFrame.Angles(0, 0, visState.camSwayRoll)
+                    end
+                end)
+            end
+
+            local function visApplyHideGui()
+                local pg = LP:FindFirstChildOfClass("PlayerGui")
+                if not visState.hideGameGui then
+                    if visState.hideGuiConn then
+                        pcall(function()
+                            visState.hideGuiConn:Disconnect()
+                        end)
+                        visState.hideGuiConn = nil
+                    end
+                    for g, wasEnabled in pairs(visState.hideGuiOrig) do
+                        if g and g.Parent then
+                            pcall(function()
+                                g.Enabled = wasEnabled
+                            end)
+                        end
+                        visState.hideGuiOrig[g] = nil
+                    end
+                    return
+                end
+                if not pg then
+                    return
+                end
+                local function hideOne(g)
+                    if not g or not g:IsA("ScreenGui") then
+                        return
+                    end
+                    if g.Name:sub(1, 4) == "NSMW" then
+                        return
+                    end
+                    if visState.hideGuiOrig[g] == nil then
+                        visState.hideGuiOrig[g] = g.Enabled
+                    end
+                    pcall(function()
+                        g.Enabled = false
+                    end)
+                end
+                for _, g in ipairs(pg:GetChildren()) do
+                    hideOne(g)
+                end
+                if not visState.hideGuiConn then
+                    visState.hideGuiConn = pg.ChildAdded:Connect(function(c)
+                        if not S.dead and visState.hideGameGui then
+                            hideOne(c)
+                        end
+                    end)
+                end
+            end
+
+            local function visApplyCinematicBars()
+                if not visState.cinematicBars then
+                    if visState.cinematicGui then
+                        pcall(function()
+                            visState.cinematicGui:Destroy()
+                        end)
+                        visState.cinematicGui = nil
+                    end
+                    return
+                end
+                local pg = LP:FindFirstChildOfClass("PlayerGui")
+                if not pg then
+                    return
+                end
+                local g = visState.cinematicGui
+                if not (g and g.Parent) then
+                    g = Instance.new("ScreenGui")
+                    g.Name = "NSMW_CinematicGui"
+                    g.IgnoreGuiInset = true
+                    g.ResetOnSpawn = false
+                    g.DisplayOrder = 50
+                    g.Parent = pg
+                    local top = Instance.new("Frame")
+                    top.Name = "TopBar"
+                    top.BackgroundColor3 = Color3.new(0, 0, 0)
+                    top.BorderSizePixel = 0
+                    top.Position = UDim2.new(0, 0, 0, 0)
+                    top.Parent = g
+                    local bot = Instance.new("Frame")
+                    bot.Name = "BottomBar"
+                    bot.BackgroundColor3 = Color3.new(0, 0, 0)
+                    bot.BorderSizePixel = 0
+                    bot.AnchorPoint = Vector2.new(0, 1)
+                    bot.Position = UDim2.new(0, 0, 1, 0)
+                    bot.Parent = g
+                    visState.cinematicGui = g
+                end
+                local pct = math.clamp(tonumber(visState.cinematicBarHeight) or 10, 4, 18) / 100
+                local top = g:FindFirstChild("TopBar")
+                local bot = g:FindFirstChild("BottomBar")
+                if top then
+                    top.Size = UDim2.new(1, 0, pct, 0)
+                end
+                if bot then
+                    bot.Size = UDim2.new(1, 0, pct, 0)
+                end
+            end
+
+            local function visApplyFpsCap()
+                local cap = math.floor(tonumber(visState.fpsCap) or 0)
+                if type(setfpscap) == "function" then
+                    pcall(setfpscap, cap)
+                end
+            end
+
+            local function visSyncFpsPing()
+                if not visState.fpsPingHud and not visState.perfBudget then
+                    if visState.fpsPingConn then
+                        pcall(function()
+                            visState.fpsPingConn:Disconnect()
+                        end)
+                        visState.fpsPingConn = nil
+                    end
+                    if visState.fpsPingGui then
+                        pcall(function()
+                            visState.fpsPingGui:Destroy()
+                        end)
+                        visState.fpsPingGui = nil
+                        visState.fpsPingLbl = nil
+                    end
+                    return
+                end
+                if visState.fpsPingHud then
+                    local pg = LP:FindFirstChildOfClass("PlayerGui")
+                    if pg and not (visState.fpsPingGui and visState.fpsPingGui.Parent) then
+                        local g = Instance.new("ScreenGui")
+                        g.Name = "NSMW_PerfHud"
+                        g.ResetOnSpawn = false
+                        g.DisplayOrder = 100
+                        g.Parent = pg
+                        local lbl = Instance.new("TextLabel")
+                        lbl.Name = "Pill"
+                        lbl.AnchorPoint = Vector2.new(1, 0)
+                        lbl.Position = UDim2.new(1, -14, 0, 12)
+                        lbl.Size = UDim2.fromOffset(156, 26)
+                        lbl.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+                        lbl.BackgroundTransparency = 0.22
+                        lbl.TextColor3 = Color3.fromRGB(235, 240, 250)
+                        lbl.Font = Enum.Font.GothamMedium
+                        lbl.TextSize = 12
+                        lbl.Text = "60 FPS  ·  -- ms"
+                        lbl.Parent = g
+                        local cor = Instance.new("UICorner")
+                        cor.CornerRadius = UDim.new(0, 7)
+                        cor.Parent = lbl
+                        local stk = Instance.new("UIStroke")
+                        stk.Color = Color3.fromRGB(70, 82, 105)
+                        stk.Transparency = 0.45
+                        stk.Parent = lbl
+                        visState.fpsPingGui = g
+                        visState.fpsPingLbl = lbl
+                    end
+                elseif visState.fpsPingGui then
+                    pcall(function()
+                        visState.fpsPingGui:Destroy()
+                    end)
+                    visState.fpsPingGui = nil
+                    visState.fpsPingLbl = nil
+                end
+
+                if not visState.fpsPingConn then
+                    local lastUpd = 0
+                    visState.fpsPingConn = RunService.RenderStepped:Connect(function(dt)
+                        if S.dead or (not visState.fpsPingHud and not visState.perfBudget) then
+                            visSyncFpsPing()
+                            return
+                        end
+                        if dt > 0.0005 then
+                            local instFps = 1 / dt
+                            visState.fpsSmooth = visState.fpsSmooth * 0.9 + instFps * 0.1
+                        end
+                        local now = os.clock()
+                        if now - lastUpd < 0.35 then
+                            return
+                        end
+                        lastUpd = now
+                        if visState.fpsPingLbl and visState.fpsPingLbl.Parent then
+                            local okP, ping = pcall(function()
+                                return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+                            end)
+                            local fpsStr = tostring(math.floor(visState.fpsSmooth + 0.5))
+                            local pingStr = (okP and type(ping) == "number") and tostring(math.floor(ping + 0.5))
+                                or "--"
+                            visState.fpsPingLbl.Text = string.format("%s FPS  ·  %s ms", fpsStr, pingStr)
+                        end
+                        if visState.perfBudget and visState.weatherEmitter and weatherPresets[visState.weatherMode] then
+                            visApplyWeather()
+                        end
+                    end)
+                end
             end
 
             local function visSetShader(name)
@@ -5782,32 +7044,6 @@ local function buildUI()
                 return true, "shader: " .. name
             end
 
-            local function visReset()
-                visState.espNextbots = false
-                visState.espDowned = false
-                visState.espPlayers = false
-                visState.espCollectables = false
-                visState.espTracers = false
-                visState.dangerAlert = false
-                visState.fullbright = false
-                visState.noFog = false
-                visState.shader = "Default"
-                visState.shaderSky = "Map Default"
-                visState.shaderFuture = false
-                visState.shaderDof = false
-                visState.shaderReflect = false
-                visState.shaderReflectMode = "Glass + Glossy"
-                visState.shaderReflectAmount = 0.45
-                visState.shaderStrength = 1.0
-                visState.shaderBloomScale = 0.75
-                visState.shaderSatOffset = 0.0
-                visState.shaderContrastOffset = 0.0
-                visState.shaderExposure = 0.0
-                visState.shaderShadowSoftness = 0.2
-                visState.shaderTimeLock = true
-                visState.shaderClockTime = 13.5
-                visState.shaderGlossy = true
-                visState.fovEnabled = false
             local function visApplyZoom()
                 if visState.unlockZoom then
                     if not visState.zoomOrig then
@@ -5862,12 +7098,24 @@ local function buildUI()
                     end
                     c.CameraType = Enum.CameraType.Scriptable
                     local move = Vector3.zero
-                    if UserInputService:IsKeyDown(Enum.KeyCode.W) then move += cf.LookVector end
-                    if UserInputService:IsKeyDown(Enum.KeyCode.S) then move -= cf.LookVector end
-                    if UserInputService:IsKeyDown(Enum.KeyCode.D) then move += cf.RightVector end
-                    if UserInputService:IsKeyDown(Enum.KeyCode.A) then move -= cf.RightVector end
-                    if UserInputService:IsKeyDown(Enum.KeyCode.E) then move += Vector3.new(0, 1, 0) end
-                    if UserInputService:IsKeyDown(Enum.KeyCode.Q) then move -= Vector3.new(0, 1, 0) end
+                    if UserInputService:IsKeyDown(Enum.KeyCode.W) then
+                        move += cf.LookVector
+                    end
+                    if UserInputService:IsKeyDown(Enum.KeyCode.S) then
+                        move -= cf.LookVector
+                    end
+                    if UserInputService:IsKeyDown(Enum.KeyCode.D) then
+                        move += cf.RightVector
+                    end
+                    if UserInputService:IsKeyDown(Enum.KeyCode.A) then
+                        move -= cf.RightVector
+                    end
+                    if UserInputService:IsKeyDown(Enum.KeyCode.E) then
+                        move += Vector3.new(0, 1, 0)
+                    end
+                    if UserInputService:IsKeyDown(Enum.KeyCode.Q) then
+                        move -= Vector3.new(0, 1, 0)
+                    end
                     local delta = UserInputService:GetMouseDelta()
                     if UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
                         local yaw = CFrame.Angles(0, -delta.X * 0.004, 0)
@@ -5882,6 +7130,50 @@ local function buildUI()
                 end)
             end
 
+            local function visReset()
+                visState.espNextbots = false
+                visState.espDowned = false
+                visState.espPlayers = false
+                visState.espCollectables = false
+                visState.espStars = false
+                visState.espBoosts = false
+                visState.espElf = false
+                visState.espTracers = false
+                visState.dangerAlert = false
+                visState.fullbright = false
+                visState.noFog = false
+                visState.shader = "Default"
+                visState.shaderSky = "Map Default"
+                visState.shaderFuture = false
+                visState.shaderDof = false
+                visState.shaderReflect = false
+                visState.shaderReflectMode = "Glass + Glossy"
+                visState.shaderReflectAmount = 0.45
+                visState.shaderStrength = 1.0
+                visState.shaderBloomScale = 0.75
+                visState.shaderSatOffset = 0.0
+                visState.shaderContrastOffset = 0.0
+                visState.shaderExposure = 0.0
+                visState.shaderShadowSoftness = 0.2
+                visState.shaderTimeLock = true
+                visState.shaderClockTime = 13.5
+                visState.shaderGlossy = true
+                visState.weatherMode = "Off"
+                visState.weatherSound = false
+                visState.worldLightsBoost = false
+                visState.neonBoost = false
+                visState.cloudsEnabled = false
+                visState.skyMotion = false
+                visState.waterOptics = false
+                visState.charGlow = false
+                visState.charCelMode = "Off"
+                visState.charReflect = false
+                visState.camSway = false
+                visState.hideGameGui = false
+                visState.cinematicBars = false
+                visState.fpsPingHud = false
+                visState.perfBudget = false
+                visState.fovEnabled = false
                 visState.noShake = false
                 visState.unlockZoom = false
                 visState.freeCam = false
@@ -5895,6 +7187,17 @@ local function buildUI()
                 visSyncShaderControls()
                 visClearShake()
                 visClearReflect()
+                visClearWeather()
+                visClearWorldLights()
+                visClearNeon()
+                visApplyClouds()
+                visSyncSkyMotion()
+                visApplyWater()
+                visClearCharFx()
+                visSyncCamSway()
+                visApplyHideGui()
+                visApplyCinematicBars()
+                visSyncFpsPing()
                 visSyncFreeCam()
                 visApplyZoom()
                 visDropGui()
@@ -5902,7 +7205,8 @@ local function buildUI()
                 visApplyFov()
             end
 
-            local visTop, visual = dashboard(tab, "Visuals", { "ESP", "Appearance", "Camera", "Environment", "HUD" })
+            local visTop, visual =
+                dashboard(tab, "Visuals", { "ESP", "Appearance", "Environment", "Weather & FX", "Camera", "HUD" })
             local _, setVisStatus = textLabel(visTop, "all visuals off", "Overlays")
             local _, setVisStatus2 = textLabel(visTop, "fullbright off   no fog off   fov default", "Camera & lighting")
 
@@ -6315,6 +7619,449 @@ local function buildUI()
             visCtrl.shaderGlossy = chkShaderGlossy
             visCtrl.shaderTimeLock = chkShaderTime
             visCtrl.shaderClockTime = sldShaderTime
+
+            local vWorldFx = visual("Environment", "World Lights, Clouds & Water")
+            local _, chkWL = chk(vWorldFx, {
+                Label = "World Lights Boost (Lanterns & Lamps)",
+                Value = visState.worldLightsBoost,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.worldLightsBoost = v and true or false
+                    visApplyWorldLights(true)
+                end,
+            })
+            local _, sldWLScale = sld(vWorldFx, {
+                Label = "World Lights Brightness",
+                Value = visState.worldLightsScale,
+                MinValue = 0.5,
+                MaxValue = 3.0,
+                Format = "%.2fx",
+                Callback = function(_, v)
+                    visState.worldLightsScale = v
+                    if visState.worldLightsBoost then
+                        visApplyWorldLights(true)
+                    end
+                end,
+            })
+            local _, sldWLRange = sld(vWorldFx, {
+                Label = "World Lights Range",
+                Value = visState.worldLightsRange,
+                MinValue = 0.5,
+                MaxValue = 2.5,
+                Format = "%.2fx",
+                Callback = function(_, v)
+                    visState.worldLightsRange = v
+                    if visState.worldLightsBoost then
+                        visApplyWorldLights(true)
+                    end
+                end,
+            })
+            local _, chkNeon = chk(vWorldFx, {
+                Label = "World Neon Boost (Emissive Lift)",
+                Value = visState.neonBoost,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.neonBoost = v and true or false
+                    visApplyNeon(true)
+                end,
+            })
+            local _, sldNeonInt = sld(vWorldFx, {
+                Label = "Neon Intensity",
+                Value = visState.neonIntensity,
+                MinValue = 0.1,
+                MaxValue = 1.0,
+                Format = "%.2f",
+                Callback = function(_, v)
+                    visState.neonIntensity = v
+                    if visState.neonBoost then
+                        visApplyNeon(true)
+                    end
+                end,
+            })
+            local _, chkClouds = chk(vWorldFx, {
+                Label = "Dynamic 3D Clouds",
+                Value = visState.cloudsEnabled,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.cloudsEnabled = v and true or false
+                    visApplyClouds()
+                end,
+            })
+            local _, sldCloudsCover = sld(vWorldFx, {
+                Label = "Clouds Cover",
+                Value = visState.cloudsCover,
+                MinValue = 0,
+                MaxValue = 1,
+                Format = "%.2f",
+                Callback = function(_, v)
+                    visState.cloudsCover = v
+                    if visState.cloudsEnabled then
+                        visApplyClouds()
+                    end
+                end,
+            })
+            local _, sldCloudsDensity = sld(vWorldFx, {
+                Label = "Clouds Density",
+                Value = visState.cloudsDensity,
+                MinValue = 0,
+                MaxValue = 1,
+                Format = "%.2f",
+                Callback = function(_, v)
+                    visState.cloudsDensity = v
+                    if visState.cloudsEnabled then
+                        visApplyClouds()
+                    end
+                end,
+            })
+            local _, chkSkyMotion = chk(vWorldFx, {
+                Label = "Sky Motion (Auto Day / Night Cycle)",
+                Value = visState.skyMotion,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.skyMotion = v and true or false
+                    visSyncSkyMotion()
+                end,
+            })
+            local _, sldSkyMotionSpd = sld(vWorldFx, {
+                Label = "Sky Motion Speed",
+                Value = visState.skyMotionSpeed,
+                MinValue = 0.05,
+                MaxValue = 2.0,
+                Format = "%.2f hr/s",
+                Callback = function(_, v)
+                    visState.skyMotionSpeed = v
+                end,
+            })
+            local _, chkWater = chk(vWorldFx, {
+                Label = "Water Optics (Reflective Clear Water)",
+                Value = visState.waterOptics,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.waterOptics = v and true or false
+                    visApplyWater()
+                end,
+            })
+            local _, sldWaterRef = sld(vWorldFx, {
+                Label = "Water Reflectance",
+                Value = visState.waterReflect,
+                MinValue = 0,
+                MaxValue = 1,
+                Format = "%.2f",
+                Callback = function(_, v)
+                    visState.waterReflect = v
+                    if visState.waterOptics then
+                        visApplyWater()
+                    end
+                end,
+            })
+            local _, sldWaterTrans = sld(vWorldFx, {
+                Label = "Water Transparency",
+                Value = visState.waterTrans,
+                MinValue = 0,
+                MaxValue = 1,
+                Format = "%.2f",
+                Callback = function(_, v)
+                    visState.waterTrans = v
+                    if visState.waterOptics then
+                        visApplyWater()
+                    end
+                end,
+            })
+
+            visCtrl.worldLightsBoost = chkWL
+            visCtrl.worldLightsScale = sldWLScale
+            visCtrl.worldLightsRange = sldWLRange
+            visCtrl.neonBoost = chkNeon
+            visCtrl.neonIntensity = sldNeonInt
+            visCtrl.cloudsEnabled = chkClouds
+            visCtrl.cloudsCover = sldCloudsCover
+            visCtrl.cloudsDensity = sldCloudsDensity
+            visCtrl.skyMotion = chkSkyMotion
+            visCtrl.skyMotionSpeed = sldSkyMotionSpd
+            visCtrl.waterOptics = chkWater
+            visCtrl.waterReflect = sldWaterRef
+            visCtrl.waterTrans = sldWaterTrans
+
+            local vWeather = visual("Weather & FX", "World Weather & Soundscapes")
+            local ddWeather = vWeather:create_dropdown({
+                title = "Weather Effect",
+                options = weatherOrder,
+                default = visState.weatherMode,
+                callback = function(v)
+                    if S.muting then
+                        return
+                    end
+                    visState.weatherMode = weatherPresets[v] and v or "Off"
+                    visApplyWeather()
+                    S.refreshSoon()
+                end,
+            })
+            local _, sldWDens = sld(vWeather, {
+                Label = "Weather Density",
+                Value = visState.weatherDensity,
+                MinValue = 0.2,
+                MaxValue = 2.0,
+                Format = "%.2fx",
+                Callback = function(_, v)
+                    visState.weatherDensity = v
+                    if visState.weatherMode ~= "Off" then
+                        visApplyWeather()
+                    end
+                end,
+            })
+            local _, sldWSpd = sld(vWeather, {
+                Label = "Weather Speed",
+                Value = visState.weatherSpeed,
+                MinValue = 0.3,
+                MaxValue = 2.0,
+                Format = "%.2fx",
+                Callback = function(_, v)
+                    visState.weatherSpeed = v
+                    if visState.weatherMode ~= "Off" then
+                        visApplyWeather()
+                    end
+                end,
+            })
+            local _, sldWSize = sld(vWeather, {
+                Label = "Particle Size",
+                Value = visState.weatherSize,
+                MinValue = 0.5,
+                MaxValue = 2.0,
+                Format = "%.2fx",
+                Callback = function(_, v)
+                    visState.weatherSize = v
+                    if visState.weatherMode ~= "Off" then
+                        visApplyWeather()
+                    end
+                end,
+            })
+            local _, chkWSnd = chk(vWeather, {
+                Label = "Ambient Soundscape",
+                Value = visState.weatherSound,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.weatherSound = v and true or false
+                    visApplyWeather()
+                end,
+            })
+            local _, sldWSndVol = sld(vWeather, {
+                Label = "Soundscape Volume",
+                Value = visState.weatherSoundVol,
+                MinValue = 0,
+                MaxValue = 1,
+                Format = "%.2f",
+                Callback = function(_, v)
+                    visState.weatherSoundVol = v
+                    if visState.weatherSound and visState.weatherMode ~= "Off" then
+                        visApplyWeather()
+                    end
+                end,
+            })
+            visCtrl.weatherMode = ddWeather
+            visCtrl.weatherDensity = sldWDens
+            visCtrl.weatherSpeed = sldWSpd
+            visCtrl.weatherSize = sldWSize
+            visCtrl.weatherSound = chkWSnd
+            visCtrl.weatherSoundVol = sldWSndVol
+
+            local vCharFx = visual("Weather & FX", "Character Visual FX")
+            local _, chkCharGlow = chk(vCharFx, {
+                Label = "Character Glow & Rim Light (Self)",
+                Value = visState.charGlow,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.charGlow = v and true or false
+                    visApplyCharFx()
+                end,
+            })
+            local ddCharTint = vCharFx:create_dropdown({
+                title = "Glow Tint",
+                options = charTintOrder,
+                default = visState.charGlowTint,
+                callback = function(v)
+                    if S.muting then
+                        return
+                    end
+                    visState.charGlowTint = charTintMap[v] and v or "Warm White"
+                    if visState.charGlow then
+                        visApplyCharFx()
+                    end
+                end,
+            })
+            local _, sldCharBright = sld(vCharFx, {
+                Label = "Glow Brightness",
+                Value = visState.charGlowBright,
+                MinValue = 0.2,
+                MaxValue = 4.0,
+                Format = "%.2f",
+                Callback = function(_, v)
+                    visState.charGlowBright = v
+                    if visState.charGlow then
+                        visApplyCharFx()
+                    end
+                end,
+            })
+            local _, sldCharRange = sld(vCharFx, {
+                Label = "Glow Range (studs)",
+                Value = visState.charGlowRange,
+                MinValue = 6,
+                MaxValue = 30,
+                Format = "%.0f",
+                Callback = function(_, v)
+                    visState.charGlowRange = math.floor(v + 0.5)
+                    if visState.charGlow then
+                        visApplyCharFx()
+                    end
+                end,
+            })
+            local ddCharCel = vCharFx:create_dropdown({
+                title = "Character Cel Shading (Outline)",
+                options = charCelModeOrder,
+                default = visState.charCelMode,
+                callback = function(v)
+                    if S.muting then
+                        return
+                    end
+                    visState.charCelMode = v
+                    visApplyCharFx()
+                end,
+            })
+            local ddCharCelCol = vCharFx:create_dropdown({
+                title = "Cel Outline Color",
+                options = charCelColorOrder,
+                default = visState.charCelColor,
+                callback = function(v)
+                    if S.muting then
+                        return
+                    end
+                    visState.charCelColor = charCelColorMap[v] and v or "Ink Black"
+                    if visState.charCelMode ~= "Off" then
+                        visApplyCharFx()
+                    end
+                end,
+            })
+            local _, chkCharRef = chk(vCharFx, {
+                Label = "Character Reflection (Glossy Rig)",
+                Value = visState.charReflect,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.charReflect = v and true or false
+                    visApplyCharFx()
+                end,
+            })
+            local _, sldCharRefAmt = sld(vCharFx, {
+                Label = "Character Reflectance",
+                Value = visState.charReflectAmt,
+                MinValue = 0.1,
+                MaxValue = 0.85,
+                Format = "%.2f",
+                Callback = function(_, v)
+                    visState.charReflectAmt = v
+                    if visState.charReflect then
+                        visApplyCharFx()
+                    end
+                end,
+            })
+            visCtrl.charGlow = chkCharGlow
+            visCtrl.charGlowTint = ddCharTint
+            visCtrl.charGlowBright = sldCharBright
+            visCtrl.charGlowRange = sldCharRange
+            visCtrl.charCelMode = ddCharCel
+            visCtrl.charCelColor = ddCharCelCol
+            visCtrl.charReflect = chkCharRef
+            visCtrl.charReflectAmt = sldCharRefAmt
+
+            local vCine = visual("HUD", "Cinematic & Performance")
+            local _, chkHideGui = chk(vCine, {
+                Label = "Hide Game GUI (Clean Screenshot / Record)",
+                Value = visState.hideGameGui,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.hideGameGui = v and true or false
+                    visApplyHideGui()
+                end,
+            })
+            local _, chkCineBars = chk(vCine, {
+                Label = "Cinematic Mode (Letterbox Bars)",
+                Value = visState.cinematicBars,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.cinematicBars = v and true or false
+                    visApplyCinematicBars()
+                end,
+            })
+            local _, sldCineH = sld(vCine, {
+                Label = "Letterbox Bar Height (%)",
+                Value = visState.cinematicBarHeight,
+                MinValue = 4,
+                MaxValue = 18,
+                Format = "%.0f%%",
+                Callback = function(_, v)
+                    visState.cinematicBarHeight = math.floor(v + 0.5)
+                    if visState.cinematicBars then
+                        visApplyCinematicBars()
+                    end
+                end,
+            })
+            local _, chkFpsPing = chk(vCine, {
+                Label = "FPS & Ping Counter Pill",
+                Value = visState.fpsPingHud,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.fpsPingHud = v and true or false
+                    visSyncFpsPing()
+                end,
+            })
+            local _, sldFpsCap = sld(vCine, {
+                Label = "FPS Limit (0 = Default / Uncapped)",
+                Value = visState.fpsCap,
+                MinValue = 0,
+                MaxValue = 240,
+                Format = "%.0f",
+                Callback = function(_, v)
+                    visState.fpsCap = math.floor(v + 0.5)
+                    visApplyFpsCap()
+                end,
+            })
+            local _, chkPerfBudget = chk(vCine, {
+                Label = "Performance Budget (Auto-scale FX < 45 FPS)",
+                Value = visState.perfBudget,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.perfBudget = v and true or false
+                    visSyncFpsPing()
+                end,
+            })
+            visCtrl.hideGameGui = chkHideGui
+            visCtrl.cinematicBars = chkCineBars
+            visCtrl.cinematicBarHeight = sldCineH
+            visCtrl.fpsPingHud = chkFpsPing
+            visCtrl.fpsCap = sldFpsCap
+            visCtrl.perfBudget = chkPerfBudget
             local camera = visual("Camera")
             local _, chkFov = chk(camera, {
                 Label = "Override Base FOV",
@@ -6412,6 +8159,29 @@ local function buildUI()
                     S.refreshSoon()
                 end,
             })
+            local _, chkCamSway = chk(camera, {
+                Label = "Camera Sway & Bank (Cinematic Strafe Tilt)",
+                Value = visState.camSway,
+                Callback = function(_, v)
+                    if S.muting then
+                        return
+                    end
+                    visState.camSway = v and true or false
+                    visSyncCamSway()
+                end,
+            })
+            local _, sldCamSway = sld(camera, {
+                Label = "Camera Sway Strength",
+                Value = visState.camSwayAmount,
+                MinValue = 0.2,
+                MaxValue = 2.5,
+                Format = "%.2fx",
+                Callback = function(_, v)
+                    visState.camSwayAmount = v
+                end,
+            })
+            visCtrl.camSway = chkCamSway
+            visCtrl.camSwayAmount = sldCamSway
             btn(visTop, {
                 Text = "Reset visuals",
                 Size = UDim2.fromOffset(130, 26),
@@ -6443,6 +8213,18 @@ local function buildUI()
             S.visSyncShake = visSyncShake
             S.visApplyZoom = visApplyZoom
             S.visSyncFreeCam = visSyncFreeCam
+            S.visApplyWeather = visApplyWeather
+            S.visApplyWorldLights = visApplyWorldLights
+            S.visApplyNeon = visApplyNeon
+            S.visApplyClouds = visApplyClouds
+            S.visSyncSkyMotion = visSyncSkyMotion
+            S.visApplyWater = visApplyWater
+            S.visApplyCharFx = visApplyCharFx
+            S.visSyncCamSway = visSyncCamSway
+            S.visApplyHideGui = visApplyHideGui
+            S.visApplyCinematicBars = visApplyCinematicBars
+            S.visSyncFpsPing = visSyncFpsPing
+            S.visApplyFpsCap = visApplyFpsCap
 
             local visFrame = visTop.page.group
             local visSeen = {}
@@ -6923,12 +8705,11 @@ local function buildUI()
             local _, setCfgStatus =
                 textLabel(aCfg, (type(writefile) == "function") and "ready" or "file api unavailable")
 
-            local function saveConfig()
-                if type(writefile) ~= "function" then
-                    return false, "writefile unavailable"
-                end
+            local cfgProfilesFile = "nsmw_evade_profiles.json"
+
+            local function buildConfigData()
                 local vis, mc, ms = S.vis, S.macro, S.moveStats
-                local data = {
+                return {
                     vis = vis and {
                         espNextbots = vis.espNextbots,
                         espDowned = vis.espDowned,
@@ -6960,6 +8741,41 @@ local function buildUI()
                         shaderTimeLock = vis.shaderTimeLock,
                         shaderClockTime = vis.shaderClockTime,
                         shaderGlossy = vis.shaderGlossy,
+                        weatherMode = vis.weatherMode,
+                        weatherDensity = vis.weatherDensity,
+                        weatherSpeed = vis.weatherSpeed,
+                        weatherSize = vis.weatherSize,
+                        weatherSound = vis.weatherSound,
+                        weatherSoundVol = vis.weatherSoundVol,
+                        worldLightsBoost = vis.worldLightsBoost,
+                        worldLightsScale = vis.worldLightsScale,
+                        worldLightsRange = vis.worldLightsRange,
+                        neonBoost = vis.neonBoost,
+                        neonIntensity = vis.neonIntensity,
+                        cloudsEnabled = vis.cloudsEnabled,
+                        cloudsCover = vis.cloudsCover,
+                        cloudsDensity = vis.cloudsDensity,
+                        skyMotion = vis.skyMotion,
+                        skyMotionSpeed = vis.skyMotionSpeed,
+                        waterOptics = vis.waterOptics,
+                        waterReflect = vis.waterReflect,
+                        waterTrans = vis.waterTrans,
+                        charGlow = vis.charGlow,
+                        charGlowBright = vis.charGlowBright,
+                        charGlowRange = vis.charGlowRange,
+                        charGlowTint = vis.charGlowTint,
+                        charCelMode = vis.charCelMode,
+                        charCelColor = vis.charCelColor,
+                        charReflect = vis.charReflect,
+                        charReflectAmt = vis.charReflectAmt,
+                        camSway = vis.camSway,
+                        camSwayAmount = vis.camSwayAmount,
+                        hideGameGui = vis.hideGameGui,
+                        cinematicBars = vis.cinematicBars,
+                        cinematicBarHeight = vis.cinematicBarHeight,
+                        fpsPingHud = vis.fpsPingHud,
+                        fpsCap = vis.fpsCap,
+                        perfBudget = vis.perfBudget,
                         fovEnabled = vis.fovEnabled,
                         fovValue = vis.fovValue,
                         noShake = vis.noShake,
@@ -7017,39 +8833,21 @@ local function buildUI()
                         autoSpawnRespawn = S.autoSpawnRespawn,
                         autoWatchAd = S.autoWatchAd,
                     },
+                    drip = {
+                        emoteAnimSpeed = S.emoteAnimSpeed,
+                        multiUnusual = S.multiUnusual,
+                        hideOwnedUnusual = S.hideOwnedUnusual,
+                        allHeadless = S.allBodyMod.headless,
+                        allKorbloxRight = S.allBodyMod.korbloxRight,
+                        allKorbloxLeft = S.allBodyMod.korbloxLeft,
+                    },
                 }
-                local ok, encoded = pcall(function()
-                    return HttpService:JSONEncode(data)
-                end)
-                if not ok then
-                    return false, "encode failed"
-                end
-                local okW, err = pcall(writefile, cfgFile, encoded)
-                if not okW then
-                    return false, tostring(err)
-                end
-                setCfgStatus("saved to " .. cfgFile)
-                return true, "saved"
             end
 
-            local function loadConfig(silent)
-                if type(readfile) ~= "function" or type(isfile) ~= "function" then
-                    return false, "readfile unavailable"
+            local function applyConfigData(data, silent, label)
+                if type(data) ~= "table" then
+                    return false, "invalid config"
                 end
-                if not isfile(cfgFile) then
-                    return false, "no saved config"
-                end
-                local okR, raw = pcall(readfile, cfgFile)
-                if not okR or type(raw) ~= "string" then
-                    return false, "read failed"
-                end
-                local okD, data = pcall(function()
-                    return HttpService:JSONDecode(raw)
-                end)
-                if not okD or type(data) ~= "table" then
-                    return false, "invalid json"
-                end
-
                 S.muting = true
                 if type(data.vis) == "table" and S.vis then
                     local v, vc = S.vis, S.visChk or {}
@@ -7111,6 +8909,42 @@ local function buildUI()
                     end
                     if S.visApplyReflect then
                         pcall(S.visApplyReflect, true)
+                    end
+                    if S.visApplyWeather then
+                        pcall(S.visApplyWeather)
+                    end
+                    if S.visApplyWorldLights then
+                        pcall(S.visApplyWorldLights, true)
+                    end
+                    if S.visApplyNeon then
+                        pcall(S.visApplyNeon, true)
+                    end
+                    if S.visApplyClouds then
+                        pcall(S.visApplyClouds)
+                    end
+                    if S.visSyncSkyMotion then
+                        pcall(S.visSyncSkyMotion)
+                    end
+                    if S.visApplyWater then
+                        pcall(S.visApplyWater)
+                    end
+                    if S.visApplyCharFx then
+                        pcall(S.visApplyCharFx)
+                    end
+                    if S.visSyncCamSway then
+                        pcall(S.visSyncCamSway)
+                    end
+                    if S.visApplyHideGui then
+                        pcall(S.visApplyHideGui)
+                    end
+                    if S.visApplyCinematicBars then
+                        pcall(S.visApplyCinematicBars)
+                    end
+                    if S.visSyncFpsPing then
+                        pcall(S.visSyncFpsPing)
+                    end
+                    if S.visApplyFpsCap then
+                        pcall(S.visApplyFpsCap)
                     end
                     if S.visApplyFov then
                         pcall(S.visApplyFov)
@@ -7249,45 +9083,347 @@ local function buildUI()
                         pcall(S.survivalSync)
                     end
                 end
+                if type(data.drip) == "table" then
+                    local dr = data.drip
+                    if type(dr.emoteAnimSpeed) == "number" then
+                        S.emoteAnimSpeed = math.clamp(dr.emoteAnimSpeed, 0.25, 3.0)
+                    end
+                    if type(dr.multiUnusual) == "boolean" then
+                        S.multiUnusual = dr.multiUnusual
+                        if S.unusualChk and S.unusualChk.multi then
+                            setTicked(S.unusualChk.multi, S.multiUnusual)
+                        end
+                    end
+                    if type(dr.hideOwnedUnusual) == "boolean" then
+                        S.hideOwnedUnusual = dr.hideOwnedUnusual
+                        if S.unusualChk and S.unusualChk.hideOwned then
+                            setTicked(S.unusualChk.hideOwned, S.hideOwnedUnusual)
+                        end
+                    end
+                    if type(dr.allHeadless) == "boolean" then
+                        S.allBodyMod.headless = dr.allHeadless
+                        if S.allBodyChk and S.allBodyChk.headless then
+                            setTicked(S.allBodyChk.headless, dr.allHeadless)
+                        end
+                    end
+                    if type(dr.allKorbloxRight) == "boolean" then
+                        S.allBodyMod.korbloxRight = dr.allKorbloxRight
+                        if S.allBodyChk and S.allBodyChk.korbloxRight then
+                            setTicked(S.allBodyChk.korbloxRight, dr.allKorbloxRight)
+                        end
+                    end
+                    if type(dr.allKorbloxLeft) == "boolean" then
+                        S.allBodyMod.korbloxLeft = dr.allKorbloxLeft
+                        if S.allBodyChk and S.allBodyChk.korbloxLeft then
+                            setTicked(S.allBodyChk.korbloxLeft, dr.allKorbloxLeft)
+                        end
+                    end
+                    if S.syncAllBodyMods then
+                        pcall(S.syncAllBodyMods)
+                    end
+                    pcall(S.syncUnusual)
+                end
                 S.muting = false
-                setCfgStatus("loaded " .. cfgFile)
+                setCfgStatus("loaded " .. tostring(label or cfgFile))
                 if not silent then
                     S.refreshSoon()
                 end
                 return true, "loaded"
             end
 
+            local profileStore = { active = "Default", autoLoad = true, profiles = {} }
+            local function readProfiles()
+                if type(readfile) == "function" and type(isfile) == "function" and isfile(cfgProfilesFile) then
+                    local okR, raw = pcall(readfile, cfgProfilesFile)
+                    if okR and type(raw) == "string" then
+                        local okD, parsed = pcall(function()
+                            return HttpService:JSONDecode(raw)
+                        end)
+                        if okD and type(parsed) == "table" then
+                            if type(parsed.profiles) == "table" then
+                                profileStore.profiles = parsed.profiles
+                            end
+                            if type(parsed.active) == "string" and parsed.active ~= "" then
+                                profileStore.active = parsed.active
+                            end
+                            if type(parsed.autoLoad) == "boolean" then
+                                profileStore.autoLoad = parsed.autoLoad
+                            end
+                        end
+                    end
+                end
+            end
+            local function writeProfiles()
+                if type(writefile) ~= "function" then
+                    return false, "writefile unavailable"
+                end
+                local okE, enc = pcall(function()
+                    return HttpService:JSONEncode(profileStore)
+                end)
+                if not okE then
+                    return false, "encode failed"
+                end
+                local okW, err = pcall(writefile, cfgProfilesFile, enc)
+                return okW, okW and "saved" or tostring(err)
+            end
+            readProfiles()
+
+            local function profileNames()
+                local names = {}
+                local seen = {}
+                for k in pairs(profileStore.profiles) do
+                    names[#names + 1] = k
+                    seen[k] = true
+                end
+                if not seen["Default"] then
+                    table.insert(names, 1, "Default")
+                end
+                table.sort(names)
+                return names
+            end
+
+            local selectedProfile = profileStore.active or "Default"
+            local profileNameInput = selectedProfile
+            local ddProfile = aCfg:create_dropdown({
+                title = "Saved Profile",
+                options = profileNames(),
+                default = selectedProfile,
+                callback = function(v)
+                    selectedProfile = tostring(v)
+                    profileNameInput = selectedProfile
+                end,
+            })
+            local function refreshProfileDropdown()
+                if ddProfile and ddProfile.set_options then
+                    pcall(function()
+                        ddProfile:set_options(profileNames())
+                    end)
+                end
+            end
+            inputIn(aCfg, tab, {
+                PlaceHolder = "Profile name (e.g. Sakura Night)",
+                Value = profileNameInput,
+                Size = UDim2.new(1, 0, 0, 28),
+                Callback = function(_, v)
+                    profileNameInput = tostring(v or ""):match("^%s*(.-)%s*$") or ""
+                end,
+            })
+            chk(aCfg, {
+                Label = "Auto-load active profile on startup",
+                Value = profileStore.autoLoad,
+                Callback = function(_, v)
+                    profileStore.autoLoad = v and true or false
+                    writeProfiles()
+                end,
+            })
+
+            local function saveConfig(name)
+                local target = (name and name ~= "" and name) or (profileNameInput ~= "" and profileNameInput) or selectedProfile or "Default"
+                local data = buildConfigData()
+                profileStore.profiles[target] = data
+                profileStore.active = target
+                selectedProfile = target
+                local okP, errP = writeProfiles()
+                local okE, encoded = pcall(function()
+                    return HttpService:JSONEncode(data)
+                end)
+                if okE and type(writefile) == "function" then
+                    pcall(writefile, cfgFile, encoded)
+                end
+                refreshProfileDropdown()
+                if not okP then
+                    return false, errP
+                end
+                setCfgStatus("saved profile: " .. target)
+                return true, "saved " .. target
+            end
+
+            local function loadConfig(silent, name)
+                readProfiles()
+                if silent and profileStore.autoLoad == false then
+                    return false, "auto-load disabled"
+                end
+                local target = (name and name ~= "" and name) or (silent and profileStore.active) or selectedProfile or "Default"
+                local pData = profileStore.profiles[target]
+                if type(pData) == "table" then
+                    profileStore.active = target
+                    selectedProfile = target
+                    if not silent then
+                        writeProfiles()
+                    end
+                    return applyConfigData(pData, silent, "profile: " .. target)
+                end
+                if type(readfile) ~= "function" or type(isfile) ~= "function" then
+                    return false, "readfile unavailable"
+                end
+                if not isfile(cfgFile) then
+                    return false, "no saved config"
+                end
+                local okR, raw = pcall(readfile, cfgFile)
+                if not okR or type(raw) ~= "string" then
+                    return false, "read failed"
+                end
+                local okD, data = pcall(function()
+                    return HttpService:JSONDecode(raw)
+                end)
+                if not okD or type(data) ~= "table" then
+                    return false, "invalid json"
+                end
+                return applyConfigData(data, silent, cfgFile)
+            end
+
             local cfgRow = hbox(aCfg, 26, 6)
             btnIn(cfgRow, tab, {
-                Text = "Save config",
-                Size = UDim2.fromOffset(105, 26),
+                Text = "Save profile",
+                Size = UDim2.fromOffset(96, 26),
                 LayoutOrder = 1,
                 Callback = function()
-                    local ok, why = saveConfig()
+                    local ok, why = saveConfig(profileNameInput)
                     say("config: " .. tostring(why), ok and "info" or "warn")
                 end,
             })
             btnIn(cfgRow, tab, {
-                Text = "Load config",
-                Size = UDim2.fromOffset(105, 26),
+                Text = "Load profile",
+                Size = UDim2.fromOffset(96, 26),
                 LayoutOrder = 2,
                 Callback = function()
-                    local ok, why = loadConfig(false)
+                    local ok, why = loadConfig(false, selectedProfile)
                     say("config: " .. tostring(why), ok and "info" or "warn")
                 end,
             })
             btnIn(cfgRow, tab, {
-                Text = "Delete config",
-                Size = UDim2.fromOffset(110, 26),
+                Text = "Rename",
+                Size = UDim2.fromOffset(74, 26),
                 LayoutOrder = 3,
                 Callback = function()
-                    if type(delfile) == "function" and type(isfile) == "function" and isfile(cfgFile) then
+                    local newName = profileNameInput
+                    if not newName or newName == "" or newName == selectedProfile then
+                        setCfgStatus("enter a new name first")
+                        return
+                    end
+                    if profileStore.profiles[selectedProfile] then
+                        profileStore.profiles[newName] = profileStore.profiles[selectedProfile]
+                        profileStore.profiles[selectedProfile] = nil
+                        if profileStore.active == selectedProfile then
+                            profileStore.active = newName
+                        end
+                        selectedProfile = newName
+                        writeProfiles()
+                        refreshProfileDropdown()
+                        setCfgStatus("renamed to " .. newName)
+                    else
+                        setCfgStatus("save profile first")
+                    end
+                end,
+            })
+            btnIn(cfgRow, tab, {
+                Text = "Delete",
+                Size = UDim2.fromOffset(70, 26),
+                LayoutOrder = 4,
+                Callback = function()
+                    if profileStore.profiles[selectedProfile] then
+                        profileStore.profiles[selectedProfile] = nil
+                        if profileStore.active == selectedProfile then
+                            profileStore.active = "Default"
+                        end
+                        writeProfiles()
+                        refreshProfileDropdown()
+                        setCfgStatus("deleted profile: " .. selectedProfile)
+                        say("profile deleted: " .. selectedProfile)
+                    elseif type(delfile) == "function" and type(isfile) == "function" and isfile(cfgFile) then
                         pcall(delfile, cfgFile)
                         setCfgStatus("deleted " .. cfgFile)
                         say("config deleted")
                     else
-                        setCfgStatus("no config file")
+                        setCfgStatus("no saved profile")
                     end
+                end,
+            })
+
+            local importJsonText = ""
+            inputIn(aCfg, tab, {
+                PlaceHolder = "Paste config JSON to import (or leave empty to use clipboard)",
+                Value = "",
+                Size = UDim2.new(1, 0, 0, 28),
+                Callback = function(_, v)
+                    importJsonText = tostring(v or "")
+                end,
+            })
+            local jsonRow = hbox(aCfg, 26, 6)
+            btnIn(jsonRow, tab, {
+                Text = "Export JSON (Copy)",
+                Size = UDim2.fromOffset(135, 26),
+                LayoutOrder = 1,
+                Callback = function()
+                    local okE, encoded = pcall(function()
+                        return HttpService:JSONEncode(buildConfigData())
+                    end)
+                    if not okE then
+                        setCfgStatus("export failed")
+                        return
+                    end
+                    local clip = setclipboard or toclipboard
+                    if type(clip) == "function" then
+                        pcall(clip, encoded)
+                        setCfgStatus("copied JSON (" .. tostring(#encoded) .. " chars)")
+                        say("config JSON copied to clipboard")
+                    else
+                        setCfgStatus("clipboard unavailable")
+                    end
+                end,
+            })
+            btnIn(jsonRow, tab, {
+                Text = "Import JSON",
+                Size = UDim2.fromOffset(100, 26),
+                LayoutOrder = 2,
+                Callback = function()
+                    local raw = importJsonText
+                    if raw == "" and type(getclipboard) == "function" then
+                        local okC, c = pcall(getclipboard)
+                        if okC and type(c) == "string" then
+                            raw = c
+                        end
+                    end
+                    if raw == "" then
+                        setCfgStatus("paste JSON or copy JSON first")
+                        return
+                    end
+                    local okD, data = pcall(function()
+                        return HttpService:JSONDecode(raw)
+                    end)
+                    if not okD or type(data) ~= "table" then
+                        setCfgStatus("invalid JSON")
+                        return
+                    end
+                    local okA, why = applyConfigData(data, false, "imported JSON")
+                    say("import: " .. tostring(why), okA and "info" or "warn")
+                end,
+            })
+            btnIn(jsonRow, tab, {
+                Text = "Reset defaults",
+                Size = UDim2.fromOffset(105, 26),
+                LayoutOrder = 3,
+                Callback = function()
+                    if S.visReset then
+                        pcall(S.visReset)
+                    end
+                    if S.moveStatsReset then
+                        pcall(S.moveStatsReset)
+                    end
+                    S.emoteAnimSpeed = 1.0
+                    S.multiUnusual = false
+                    table.clear(S.multiUnusualIds)
+                    S.hideOwnedUnusual = false
+                    S.allBodyMod.headless = false
+                    S.allBodyMod.korbloxRight = false
+                    S.allBodyMod.korbloxLeft = false
+                    if S.syncAllBodyMods then
+                        pcall(S.syncAllBodyMods)
+                    end
+                    pcall(S.syncUnusual)
+                    setCfgStatus("reset to defaults")
+                    say("all settings reset to defaults")
+                    S.refreshSoon()
                 end,
             })
 
@@ -11320,6 +13456,21 @@ S.teardown = function(fromUi)
         pcall(S.avatar.unload)
     end
     pcall(function()
+        S.allBodyMod.headless = false
+        S.allBodyMod.korbloxRight = false
+        S.allBodyMod.korbloxLeft = false
+        if S.syncAllBodyMods then
+            S.syncAllBodyMods()
+        end
+    end)
+    pcall(function()
+        S.multiUnusual = false
+        table.clear(S.multiUnusualIds)
+        S.hideOwnedUnusual = false
+        S.unusualId = nil
+        S.syncUnusual()
+    end)
+    pcall(function()
         if S.macroStop then
             S.macroStop("reload")
         end
@@ -11447,6 +13598,13 @@ loop(function()
             if S.avatar then
                 pcall(S.avatar.refresh)
             end
+            if
+                S.allBodyMod
+                and (S.allBodyMod.headless or S.allBodyMod.korbloxRight or S.allBodyMod.korbloxLeft)
+                and S.syncAllBodyMods
+            then
+                pcall(S.syncAllBodyMods)
+            end
             pcall(cosWatch)
             pcall(nameTextPatch)
             pcall(nameTagApply)
@@ -11467,6 +13625,16 @@ loop(function()
             end
             if S.vis and S.vis.fovEnabled and S.visApplyFov then
                 pcall(S.visApplyFov)
+            end
+            if
+                S.vis
+                and (S.vis.charGlow or (S.vis.charCelMode and S.vis.charCelMode ~= "Off") or S.vis.charReflect)
+                and S.visApplyCharFx
+            then
+                pcall(S.visApplyCharFx)
+            end
+            if S.vis and S.vis.cloudsEnabled and S.visApplyClouds then
+                pcall(S.visApplyClouds)
             end
         end
     end
