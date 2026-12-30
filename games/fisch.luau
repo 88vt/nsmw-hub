@@ -69,6 +69,8 @@ local S = {
     playerAnimTracks = {}, -- [Player] = { AnimationTrack }
     playerAnimGuard = {}, -- [Player] = boolean
     statLockConns = {}, -- [Player] = { RBXScriptConnection }
+    crownEmoteConns = {}, -- [Player] = { RBXScriptConnection }
+    crownEmoteGen = {}, -- [Player] = number
     titleLockConns = {}, -- [Player] = { RBXScriptConnection }
     origAnims = setmetatable({}, { __mode = "k" }), -- [Tool] = { [animName] = AnimationId }
     spoofedBagRods = {}, -- { [rodName] = true }
@@ -102,8 +104,10 @@ local S = {
     statLevelInput = "1000",
     statCoinsInput = "999999999",
     statStreakInput = "9999",
+    statCrownCatchesInput = "100000",
     statSpoofedLevel = {}, -- [Player] = number
     statSpoofedCoins = {}, -- [Player] = number
+    statSpoofedCrown = {}, -- [Player] = number
     fishShiny = false,
     fishScale = 1.0,
     selectedBobber = nil,
@@ -1008,6 +1012,7 @@ end
 
 local applyTitleToPlayer
 local applyPlayerLevelVisual
+local hookCrownEmoteModel
 local applyBobberToTool
 local clearBobberFromTool
 
@@ -1048,6 +1053,8 @@ local function watchTargetPlayer(player)
         for _, ch in ipairs(inst:GetChildren()) do
             if ch:IsA("Tool") then
                 hookTargetTool(ch)
+            elseif ch.Name == "EmoteModel" and S.statSpoofedCrown[player] then
+                task.defer(hookCrownEmoteModel, player, ch)
             end
         end
         list[#list + 1] = inst.ChildAdded:Connect(function(child)
@@ -1056,6 +1063,8 @@ local function watchTargetPlayer(player)
             end
             if child:IsA("Tool") then
                 hookTargetTool(child)
+            elseif child.Name == "EmoteModel" and S.statSpoofedCrown[player] then
+                task.defer(hookCrownEmoteModel, player, child)
             end
             if S.playerOverrides[player] and (child:IsA("Tool") or child.Name == "RodBodyModel") then
                 task.defer(reapplyPlayerOverride, player)
@@ -2614,8 +2623,145 @@ local function applyStreakVisual(streakNum)
     return true, "Set Catch Streak to " .. formatCommas(streakNum)
 end
 
+local function clearCrownEmoteLocks(player)
+    S.crownEmoteGen[player] = (S.crownEmoteGen[player] or 0) + 1
+    local list = S.crownEmoteConns[player]
+    if list then
+        for _, c in ipairs(list) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        S.crownEmoteConns[player] = nil
+    end
+end
+
+hookCrownEmoteModel = function(player, emoteModel, instant)
+    if not player or not emoteModel or not emoteModel.Parent then
+        return
+    end
+    local targetNum = S.statSpoofedCrown[player]
+    if not targetNum then
+        return
+    end
+    task.spawn(function()
+        if not alive() or not emoteModel.Parent then
+            return
+        end
+        local char = player.Character
+        local isCrown = emoteModel:FindFirstChild("Crown") ~= nil
+            or (char and char:GetAttribute("ActiveEmoteName") == "crown")
+        local poi = emoteModel:FindFirstChild("POIHeader") or emoteModel:WaitForChild("POIHeader", 2)
+        if not poi or not emoteModel.Parent or not alive() then
+            return
+        end
+        if not isCrown and emoteModel:FindFirstChild("Crown") == nil then
+            return
+        end
+        local title = poi:FindFirstChild("title") or poi:WaitForChild("title", 2)
+        if not title or not title:IsA("TextLabel") or not emoteModel.Parent or not alive() then
+            return
+        end
+        if S.statSpoofedCrown[player] ~= targetNum then
+            return
+        end
+
+        clearCrownEmoteLocks(player)
+        local myCrownGen = S.crownEmoteGen[player]
+        if title:GetAttribute("__NSMW_OrigStatText") == nil then
+            title:SetAttribute("__NSMW_OrigStatText", title.Text)
+        end
+
+        local finalText = formatCommas(targetNum)
+        local desiredText = instant and finalText or "0"
+        local busy = false
+        local function applyText(txt)
+            desiredText = txt
+            if title.Text ~= txt then
+                busy = true
+                title.Text = txt
+                busy = false
+            end
+        end
+
+        local list = {}
+        S.crownEmoteConns[player] = list
+        list[#list + 1] = title:GetPropertyChangedSignal("Text"):Connect(function()
+            if busy or not alive() or S.crownEmoteGen[player] ~= myCrownGen or S.statSpoofedCrown[player] ~= targetNum then
+                return
+            end
+            if title.Text ~= desiredText then
+                busy = true
+                title.Text = desiredText
+                busy = false
+            end
+        end)
+        list[#list + 1] = emoteModel.AncestryChanged:Connect(function(_, parent)
+            if not parent and S.crownEmoteGen[player] == myCrownGen then
+                clearCrownEmoteLocks(player)
+            end
+        end)
+
+        if instant then
+            applyText(finalText)
+            return
+        end
+
+        local duration = 1.65
+        local t0 = os.clock()
+        applyText("0")
+        while alive() and emoteModel.Parent and S.crownEmoteGen[player] == myCrownGen and S.statSpoofedCrown[player] == targetNum do
+            local alpha = math.clamp((os.clock() - t0) / duration, 0, 1)
+            local eased = 1 - (1 - alpha) ^ 3
+            local val = math.floor(targetNum * eased + 0.5)
+            applyText(formatCommas(val))
+            if alpha >= 1 then
+                break
+            end
+            task.wait(0.03)
+        end
+        if alive() and emoteModel.Parent and S.crownEmoteGen[player] == myCrownGen and S.statSpoofedCrown[player] == targetNum then
+            applyText(finalText)
+        end
+    end)
+end
+
+local function applyPlayerCrownVisual(player, catchesNum)
+    if not player or not catchesNum then
+        return false, "invalid player or catches"
+    end
+    S.statSpoofedCrown[player] = catchesNum
+    if player == LP then
+        local stats = getStatsFolder()
+        local fc = stats and stats:FindFirstChild("tracker_fishcaught")
+        if fc then
+            if fc:GetAttribute("__NSMW_OrigFishCaught") == nil then
+                fc:SetAttribute("__NSMW_OrigFishCaught", fc.Value)
+            end
+            fc.Value = catchesNum
+        end
+    end
+    local char = player.Character
+    local em = char and char:FindFirstChild("EmoteModel")
+    if em then
+        hookCrownEmoteModel(player, em, true)
+    end
+    return true, "Set /e crown to " .. formatCommas(catchesNum) .. " (" .. player.Name .. ")"
+end
+
+local function triggerCrownEmote()
+    local ev = ReplicatedStorage:FindFirstChild("events")
+    local useEmote = ev and ev:FindFirstChild("UseEmoteWheel")
+    if not useEmote then
+        return false, "UseEmoteWheel remote not found"
+    end
+    useEmote:FireServer("crown")
+    return true, "Triggered /e crown emote"
+end
+
 local function restorePlayerStatsVisual(player)
     clearStatLocks(player)
+    clearCrownEmoteLocks(player)
     local row = getPlayerListRow(player)
     if row then
         restoreVisualLabel(row:FindFirstChild("Level"))
@@ -2626,6 +2772,11 @@ local function restorePlayerStatsVisual(player)
     local userGui = hrp and hrp:FindFirstChild("user")
     if userGui then
         restoreVisualLabel(userGui:FindFirstChild("level", true))
+    end
+    local em = char and char:FindFirstChild("EmoteModel")
+    local poi = em and em:FindFirstChild("POIHeader")
+    if poi then
+        restoreVisualLabel(poi:FindFirstChild("title"))
     end
     if player == LP then
         local hud = LP:FindFirstChild("PlayerGui") and LP.PlayerGui:FindFirstChild("hud")
@@ -2644,8 +2795,12 @@ local function restoreAllStatsVisual()
     for p in pairs(S.statSpoofedCoins) do
         restorePlayerStatsVisual(p)
     end
+    for p in pairs(S.statSpoofedCrown) do
+        restorePlayerStatsVisual(p)
+    end
     S.statSpoofedLevel = {}
     S.statSpoofedCoins = {}
+    S.statSpoofedCrown = {}
     restorePlayerStatsVisual(LP)
     local char = LP.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -2662,6 +2817,14 @@ local function restoreAllStatsVisual()
         if orig ~= nil then
             ts.Value = orig
             ts:SetAttribute("__NSMW_OrigStreak", nil)
+        end
+    end
+    local fc = stats and stats:FindFirstChild("tracker_fishcaught")
+    if fc then
+        local orig = fc:GetAttribute("__NSMW_OrigFishCaught")
+        if orig ~= nil then
+            fc.Value = orig
+            fc:SetAttribute("__NSMW_OrigFishCaught", nil)
         end
     end
 end
@@ -2691,6 +2854,8 @@ local function watchCharacter(char)
     for _, child in ipairs(char:GetChildren()) do
         if isRodTool(child) then
             hookBobberTool(child)
+        elseif child.Name == "EmoteModel" and S.statSpoofedCrown[LP] then
+            task.defer(hookCrownEmoteModel, LP, child)
         end
     end
     S.charConns[#S.charConns + 1] = char.ChildAdded:Connect(function(child)
@@ -2702,6 +2867,8 @@ local function watchCharacter(char)
             if isRodTool(child) then
                 hookBobberTool(child)
             end
+        elseif child.Name == "EmoteModel" and S.statSpoofedCrown[LP] then
+            task.defer(hookCrownEmoteModel, LP, child)
         end
     end)
 end
@@ -3388,6 +3555,9 @@ function S.unload()
     for p in pairs(S.statLockConns) do
         clearStatLocks(p)
     end
+    for p in pairs(S.crownEmoteConns) do
+        clearCrownEmoteLocks(p)
+    end
     for p in pairs(S.playerTitleOverrides) do
         restorePlayerTitle(p)
     end
@@ -3628,9 +3798,12 @@ local function buildRodsTab(ui, toast)
         S.playerCardBgOverrides[p] = nil
         S.statSpoofedLevel[p] = nil
         S.statSpoofedCoins[p] = nil
+        S.statSpoofedCrown[p] = nil
+        S.crownEmoteGen[p] = nil
         stopRodAnimHook(p)
         clearTitleLocks(p)
         clearStatLocks(p)
+        clearCrownEmoteLocks(p)
         unwatchTargetPlayer(p)
         task.defer(refreshPlayerList)
     end))
@@ -4343,12 +4516,58 @@ local function buildVfxTab(ui, toast)
             toast(ok and msg or ("Error: " .. tostring(msg)))
         end,
     })
+    gStats:create_textbox(nil, {
+        title = "Visual /e crown Catches",
+        default = S.statCrownCatchesInput,
+        placeholder = "e.g. 100000",
+        callback = function(v)
+            S.statCrownCatchesInput = v
+        end,
+    })
+    gStats:create_button(nil, {
+        title = "Apply /e crown (Self)",
+        button_text = "Apply",
+        callback = function()
+            local n = tonumber(S.statCrownCatchesInput)
+            if not n then
+                toast("Enter a valid number")
+                return
+            end
+            local ok, msg = applyPlayerCrownVisual(LP, n)
+            toast(ok and msg or ("Error: " .. tostring(msg)))
+        end,
+    })
+    gStats:create_button(nil, {
+        title = "Apply /e crown (Target Player)",
+        button_text = "Apply Target",
+        callback = function()
+            local n = tonumber(S.statCrownCatchesInput)
+            local target = resolveTargetPlayer(nil)
+            if not n or not target then
+                toast("Enter a valid number & select target in Rods tab")
+                return
+            end
+            local ok, msg = applyPlayerCrownVisual(target, n)
+            if ok then
+                watchTargetPlayer(target)
+            end
+            toast(ok and msg or ("Error: " .. tostring(msg)))
+        end,
+    })
+    gStats:create_button(nil, {
+        title = "Trigger /e crown Emote",
+        button_text = "Play /e crown",
+        callback = function()
+            local ok, msg = triggerCrownEmote()
+            toast(ok and msg or ("Error: " .. tostring(msg)))
+        end,
+    })
     gStats:create_button(nil, {
         title = "Reset All Visual Stats",
         button_text = "Reset",
         callback = function()
             restoreAllStatsVisual()
-            toast("Restored Level, C$, and Catch Streak")
+            toast("Restored Level, C$, Catch Streak, and /e crown")
         end,
     })
 end
