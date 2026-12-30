@@ -10423,14 +10423,97 @@ local function buildUI()
                 end)
             end
 
+            local CollectablesService = nil
+            do
+                local sv = ReplicatedStorage:FindFirstChild("Services")
+                local as = sv and sv:FindFirstChild("Asset")
+                local cs = as and as:FindFirstChild("CollectablesService")
+                if cs then
+                    CollectablesService = need(cs)
+                end
+            end
+
+            local boostSubtypes = {
+                Speed = true,
+                Jump = true,
+                Invincibility = true,
+            }
+
+            local function collectableInfoMap()
+                local map = {}
+                if not CollectablesService or type(CollectablesService.Contexts) ~= "table" then
+                    return map
+                end
+                for _, ctx in ipairs(CollectablesService.Contexts) do
+                    local ids = type(ctx) == "table" and ctx.CollectableIDs or nil
+                    if type(ids) == "table" then
+                        for _, c in pairs(ids) do
+                            if type(c) == "table" and type(c.GetCollectableModel) == "function" then
+                                local okM, m = pcall(function()
+                                    return c:GetCollectableModel()
+                                end)
+                                if okM and m then
+                                    local props = c.Properties
+                                    local sub = props and props.Subtype and props.Subtype.Value or nil
+                                    local colProp = props and props.Collected and props.Collected.Value or nil
+                                    map[m] = {
+                                        client = c,
+                                        subtype = sub,
+                                        boost = type(sub) == "string" and boostSubtypes[sub] == true or false,
+                                        collected = c.Collected == true or colProp == true,
+                                    }
+                                end
+                            end
+                        end
+                    end
+                end
+                return map
+            end
+
             local function partPos(obj)
                 if obj:IsA("Model") then
                     local p = obj.PrimaryPart
+                        or obj:FindFirstChild("HumanoidRootPart")
+                        or obj:FindFirstChild("Hitbox")
+                        or obj:FindFirstChildWhichIsA("BasePart")
+                        or obj:FindFirstChildWhichIsA("BasePart", true)
                     return p and p.Position or nil
                 elseif obj:IsA("BasePart") then
                     return obj.Position
                 end
                 return nil
+            end
+
+            local function isTicketActive(m)
+                if not m or not m:IsDescendantOf(workspace) then
+                    return false
+                end
+                if m:IsA("Model") then
+                    local kids = m:GetChildren()
+                    if #kids == 0 then
+                        return false
+                    end
+                    if #kids == 1 and kids[1].Name == "HumanoidRootPart" then
+                        return false
+                    end
+                end
+                return true
+            end
+
+            local function fireTouchReward(elf)
+                local tag = elf and elf:GetAttribute("Tag")
+                if tag == nil then
+                    return false
+                end
+                local rem = ReplicatedStorage:FindFirstChild("Remotes")
+                local ch = rem and rem:FindFirstChild("Character")
+                local tr = ch and ch:FindFirstChild("TouchReward")
+                if not tr or not tr:IsA("RemoteEvent") then
+                    return false
+                end
+                return pcall(function()
+                    tr:FireServer(tag)
+                end)
             end
 
             local function findNearBot(origin, maxDist)
@@ -10462,7 +10545,6 @@ local function buildUI()
                 for _, m in ipairs(folder:GetChildren()) do
                     if
                         m:IsA("Model")
-                        and m.PrimaryPart
                         and isElfModel(m)
                         and not S.eventSkip[m]
                         and not S.eventElfTouched[m]
@@ -10780,6 +10862,8 @@ local function buildUI()
             local function clearTarget()
                 S.eventTarget, S.eventTargetLabel, S.eventTargetDist, S.eventTargetKind = nil, nil, nil, nil
                 S.eventTargetAttempts = 0
+                S.eventTargetReachedAt = nil
+                S.eventTargetRetried = false
             end
 
             loop(function()
@@ -10794,7 +10878,7 @@ local function buildUI()
                     else
                         local tickNow = os.clock()
                         local lc = localChar()
-                        local hh = humanoid()
+                        local hh = (lc and lc.Humanoid) or humanoid()
                         local pause = nil
                         if not lc or not lc.PrimaryPart then
                             pause = "Waiting for round"
@@ -10803,8 +10887,6 @@ local function buildUI()
                             pause = "Character not ready"
                         elseif (tonumber(hh.Health) or 0) <= 0 then
                             pause = "Downed"
-                        elseif isRagdolled() then
-                            pause = "Ragdolled"
                         end
                         if not pause and lc and lc.DataRegistry then
                             local okSt, st = pcall(function()
@@ -10814,6 +10896,14 @@ local function buildUI()
                                 okSt and (st == "Downed" or st == "Carried" or st == "Ragdolling" or st == "Stunned")
                             then
                                 pause = "State: " .. tostring(st)
+                            end
+                            if not pause then
+                                local okRag, rag = pcall(function()
+                                    return lc.DataRegistry:Get("Ragdolling")
+                                end)
+                                if okRag and rag == true then
+                                    pause = "Ragdolled"
+                                end
                             end
                             if not pause then
                                 local okD, downed = pcall(function()
@@ -10841,13 +10931,23 @@ local function buildUI()
                                         S.eventSkip[obj] = nil
                                     end
                                 end
+                                local colMap = collectableInfoMap()
                                 local pick, pickPos, pickDist, pickLabel, pickKind = nil, nil, math.huge, nil, nil
                                 local current = S.eventTarget
                                 if current and current:IsDescendantOf(workspace) then
-                                    local pos = partPos(current)
-                                    if pos and not findNearBot(pos, dangerDist) then
-                                        pick, pickPos, pickDist = current, pos, (pos - origin).Magnitude
-                                        pickLabel, pickKind = S.eventTargetLabel, S.eventTargetKind
+                                    local curInfo = colMap[current]
+                                    if S.eventTargetKind ~= "Elf" and ((curInfo and curInfo.collected) or not isTicketActive(current)) then
+                                        S.eventAutoStatus = "Collected " .. tostring(S.eventTargetLabel or "Star")
+                                        S.eventSkip[current] = now + 5
+                                        clearTarget()
+                                    elseif S.eventTargetKind == "Elf" and S.eventElfTouched[current] then
+                                        clearTarget()
+                                    else
+                                        local pos = partPos(current)
+                                        if pos and not findNearBot(pos, dangerDist) then
+                                            pick, pickPos, pickDist = current, pos, (pos - origin).Magnitude
+                                            pickLabel, pickKind = S.eventTargetLabel, S.eventTargetKind
+                                        end
                                     end
                                 end
                                 if not pick then
@@ -10869,9 +10969,13 @@ local function buildUI()
                                     else
                                         local nearBotBlocked = false
                                         for _, m in ipairs(tickets:GetChildren()) do
-                                            local pos = partPos(m)
+                                            local info = colMap[m]
+                                            local active = isTicketActive(m) and not (info and info.collected)
+                                            local pos = active and partPos(m) or nil
                                             if pos then
-                                                local boost = m:IsA("Model") and isBoostModel(m) or false
+                                                local boost = if info and type(info.subtype) == "string"
+                                                    then info.boost
+                                                    else (m:IsA("Model") and isBoostModel(m) or false)
                                                 local allow = (not boost) or S.eventCollectBoosts
                                                 local skipUntil = S.eventSkip[m]
                                                 if allow and (not skipUntil or skipUntil <= now) then
@@ -10906,21 +11010,50 @@ local function buildUI()
                                             S.eventTargetKind = pickKind
                                             S.eventTargetLastTp = -math.huge
                                             S.eventTargetAttempts = 0
+                                            S.eventTargetReachedAt = nil
+                                            S.eventTargetRetried = false
                                         end
                                         S.eventTargetLabel = pickLabel
                                         S.eventTargetDist = pickDist
-                                        local reach = pickKind == "Elf"
-                                                and math.max(2, (tonumber(pick:GetAttribute("TouchRange")) or 6) - 1)
-                                            or 5
+                                        local touchRange = tonumber(pick:GetAttribute("TouchRange")) or 6
+                                        local reach = pickKind == "Elf" and math.max(2, touchRange - 1) or 10
                                         if pickDist <= reach then
-                                            S.eventAutoStatus = "Reached " .. pickLabel
                                             if pickKind == "Elf" then
+                                                fireTouchReward(pick)
                                                 S.eventElfTouched[pick] = true
+                                                S.eventAutoStatus = "Touched Elf"
+                                                S.eventSkip[pick] = now + 5
+                                                clearTarget()
+                                            else
+                                                if not S.eventTargetReachedAt then
+                                                    S.eventTargetReachedAt = now
+                                                end
+                                                local info = colMap[pick]
+                                                if (info and info.collected) or not isTicketActive(pick) then
+                                                    S.eventAutoStatus = "Collected " .. pickLabel
+                                                    S.eventSkip[pick] = now + 5
+                                                    clearTarget()
+                                                elseif now - S.eventTargetReachedAt >= 2.0 then
+                                                    S.eventSkip[pick] = now + 8
+                                                    S.eventAutoStatus = "Skipping uncollected " .. pickLabel
+                                                    clearTarget()
+                                                else
+                                                    if
+                                                        info
+                                                        and info.client
+                                                        and not S.eventTargetRetried
+                                                        and (now - S.eventTargetReachedAt) >= 0.2
+                                                    then
+                                                        S.eventTargetRetried = true
+                                                        info.client.CollectTimeout = nil
+                                                    end
+                                                    S.eventAutoStatus = "Collecting " .. pickLabel
+                                                end
                                             end
-                                            S.eventSkip[pick] = now + 5
-                                            clearTarget()
-                                        elseif now - S.eventTargetLastTp >= 1 then
-                                            if pickDist > 400 then
+                                        elseif now - S.eventTargetLastTp >= 0.75 then
+                                            S.eventTargetReachedAt = nil
+                                            S.eventTargetRetried = false
+                                            if pickDist > 4000 then
                                                 S.eventSkip[pick] = now + 10
                                                 S.eventAutoStatus = string.format(
                                                     "Skipping out-of-range %s (%d studs)",
@@ -10936,13 +11069,51 @@ local function buildUI()
                                                 S.eventTargetLastTp = now
                                                 S.eventTargetAttempts += 1
                                                 local okTp = safeTeleport(lc, pickPos, pickKind == "Elf" and 1 or 2)
-                                                S.eventAutoStatus = okTp
-                                                        and string.format(
-                                                            "Checking %s · attempt %d/4",
-                                                            pickLabel,
-                                                            S.eventTargetAttempts
-                                                        )
-                                                    or string.format("Teleport failed for %s", pickLabel)
+                                                if okTp and pickKind == "Elf" then
+                                                    task.wait(0.12)
+                                                    if
+                                                        alive()
+                                                        and S.eventAutoCollect
+                                                        and pick:IsDescendantOf(workspace)
+                                                        and lc.PrimaryPart
+                                                    then
+                                                        local curPos = partPos(pick)
+                                                        if curPos then
+                                                            if (curPos - lc.PrimaryPart.Position).Magnitude > reach then
+                                                                safeTeleport(lc, curPos, 1)
+                                                                task.wait(0.08)
+                                                            end
+                                                            local finalPos = partPos(pick)
+                                                            if
+                                                                finalPos
+                                                                and lc.PrimaryPart
+                                                                and (finalPos - lc.PrimaryPart.Position).Magnitude
+                                                                    <= touchRange
+                                                            then
+                                                                fireTouchReward(pick)
+                                                                S.eventElfTouched[pick] = true
+                                                                S.eventSkip[pick] = os.clock() + 5
+                                                                S.eventAutoStatus = "Touched Elf"
+                                                                clearTarget()
+                                                            end
+                                                        end
+                                                    end
+                                                elseif okTp then
+                                                    S.eventTargetReachedAt = os.clock()
+                                                    S.eventTargetRetried = false
+                                                    S.eventAutoStatus = "Collecting " .. pickLabel
+                                                end
+                                                if S.eventTarget == pick and pickKind == "Elf" then
+                                                    S.eventAutoStatus = okTp
+                                                            and string.format(
+                                                                "Checking %s · attempt %d/4",
+                                                                pickLabel,
+                                                                S.eventTargetAttempts
+                                                            )
+                                                        or string.format("Teleport failed for %s", pickLabel)
+                                                elseif S.eventTarget == pick and not okTp then
+                                                    S.eventAutoStatus = string.format("Teleport failed for %s", pickLabel)
+                                                end
                                             end
                                         end
                                     end
