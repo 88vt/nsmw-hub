@@ -31,7 +31,7 @@
         {
           "id": 100002,
           "type": 10,
-          "content": "## Evade\n-# `932526b`  •  Shaders V2, Weather & FX, Cinematic Tools, Avatar Drip & Config Profiles"
+          "content": "## Fisch\n-# `04f353d`  •  Visual `/e crown` Catches Spoof (Self & Target Player)"
         },
         {
           "id": 584853216,
@@ -42,18 +42,7 @@
         {
           "id": 100003,
           "type": 10,
-          "content": "**Shaders V2, Weather & Cinematic (`Visuals`)**\n`[+]` **World Weather & Soundscapes (`Weather & FX`)**: 5 camera-tracked particle effects (`Sakura Petals`, `Snowflakes`, `Rain`, `Fireflies`, `Embers`) with *Density*, *Speed*, *Size*, and ambient soundscape volume controls\n`[+]` **World Lights, Neon, Clouds & Water (`Environment`)**: Boost map lights & `Neon` emissives, enable **Dynamic 3D Clouds** (`Cover` / `Density`), smooth **Sky Motion** day/night cycle, and reflective **Water Optics**\n`[+]` **Character Visual FX (`Weather & FX`)**: Soft **Character Glow & Rim Light** (5 tints), anime **Character Cel Shading** outlines (`Self` / `All Players`), and glossy **Character Reflection**\n`[+]` **Cinematic & Performance (`Camera` / `HUD`)**: Added **Camera Sway & Bank**, **Hide Game GUI**, **Cinematic Letterbox Bars**, **FPS & Ping Counter Pill**, **FPS Limit (`setfpscap`)**, **Performance Budget** (`<45 FPS` auto-scale), and fixed **Zoom Unlock** & **FreeCam (`P`)** scope"
-        },
-        {
-          "id": 584853217,
-          "type": 14,
-          "divider": true,
-          "spacing": 1
-        },
-        {
-          "id": 100004,
-          "type": 10,
-          "content": "**Avatar Drip, Unusuals & Config (`Avatar` / `Emotes` / `Cosmetics` / `Config`)**\n`[+]` **Avatar Upgrades (`ui/avatar.luau` + `Avatar`)**: Added **Korblox Left Leg**, **Copy In-Server Player**, **+Clone / Undo** accessories, **Accessory Transform** (`Offset X/Y/Z`, `Scale`, `Yaw`), and **Body Modifiers (All Players)** (`Headless`, `Right Korblox`, `Left Korblox`)\n`[+]` **Multi-Unusuals & Emote Speed**: Stack multiple Unusuals at once, toggle **Hide Owned Unusual**, and adjust **Emote Animation Speed** (`0.25x–3.0x`)\n`[+]` **Multi-Profile Config & JSON Share (`Automation → Config`)**: Save, load, rename, and delete named profiles, auto-load on startup, **Export / Import JSON** via clipboard, and **Reset defaults**"
+          "content": "**Visual `/e crown` Catches (`VFX & Fish → Visual Stats`)**\n`[+]` **Custom `/e crown` Catch Count (`Self` & `Target Player`)**: Spoof the fish caught number displayed above the `/e crown` emote for yourself or any selected player in the server\n`[+]` **Smooth Count-Up & Lock**: Replicates the native ease-out count-up animation with comma formatting and locks the label against server overwrites\n`[+]` **One-Click Emote Trigger & Reset**: Added **Trigger `/e crown` Emote** button for quick preview and full restore support in **Reset All Visual Stats**"
         },
         {
           "id": 741852963,
@@ -75,7 +64,7 @@
               "type": 2,
               "style": 5,
               "label": "View Commit",
-              "url": "https://github.com/88vt/nsmw-hub/commit/932526b",
+              "url": "https://github.com/88vt/nsmw-hub/commit/04f353d",
               "action_set_id": "369454495"
             }
           ]
