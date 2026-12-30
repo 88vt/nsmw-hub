@@ -31,7 +31,7 @@
         {
           "id": 100002,
           "type": 10,
-          "content": "## Death Ball\n-# `a2e4065`  •  Pure OS-Input Overhaul (Blade Ball Architecture) + Anti-Spoof & Kiss Clash"
+          "content": "## Evade\n-# `98b7f84`  •  Event Auto-Collect Fix (Stars & Elf Teleport)"
         },
         {
           "id": 584853216,
@@ -42,7 +42,7 @@
         {
           "id": 100003,
           "type": 10,
-          "content": "**Death Ball (`games/deathball.luau` v2 r5)**\n`[+]` **100% Pure OS-Input Architecture**: Removed all `Actions` / `Inputs` / `RoundSettings` requires and remote/signal firing; supports `Auto`, `Keypress`, `Mouse`, `External Keypress`, and `External Mouse` (compatible with `tools\\os_input_helper.ps1`) with automatic HUD keybind detection\n`[+]` **Passive HUD Cooldown & Deflect Tracking**: Observes `Deflect_Button` (`Cooldown` & `SuccessFrame`) and `DeflectBillboardGui` with `<350ms` rapid-clash deflect detection (never gets stuck on 1.3s cooldown during fast volleys) and JSON config persistence (`nsmw_deathball.json`)\n`[+]` **Deferred Anti-Spoof Ball Tracking**: Reads true unspoofed ball `CFrame` & `Highlight` via deferred `RenderStepped`, eliminating random decoy jumps, false `panic` presses, and zeroed velocities\n`[+]` **Adaptive Timing, Close-Range & Kiss Clash**: Ping + jitter + spike + frame-hitch compensation, `BALL_INTERP_DELAY` + relative velocity `contactTime`, stall guard, dynamic high-speed trigger cap, opponent/bot proximity scanner (`Kiss Enemy Distance`), `68ms` kiss-clash re-arm aligned with `lSword`'s 60ms reset, Manual Spam Key, optional Ball Tracer / Range Ring ESP, and `OP` / `Safe` / `Balanced` / `Human` / `Clash` / `High Ping` presets"
+          "content": "**Event Auto-Collect (`Event → Overview → Auto-collect`)**\n`[*]` **False Ragdoll Pause Fix**: Replaced the broken `RagdollJointed` rig attribute check (always `true` on alive rigs) with live `DataRegistry:Get(\"Ragdolling\")` and `lc.Humanoid` checks so auto-teleport actually runs instead of staying stuck on `Paused: Ragdolled`\n`[*]` **Reliable Star Collection (`CollectablesService`)**: Reads live `CollectablesService.Contexts` (`Subtype`, `Collected`, `CollectTimeout`) to accurately separate Stars (`Ticket1/4/10`) from Boosts (`Speed` / `Jump` / `Invincibility`), waits on each Star until server collection confirms, and clears premature `CollectTimeout` after replication so pickups aren't skipped\n`[*]` **Elf (`TouchReward`) Auto-Claim Fix**: Waits briefly for teleport replication, re-snaps if the fleeing Elf moves out of range, and fires `Remotes.Character.TouchReward` directly within `TouchRange` so Elf rewards claim reliably even while stationary\n`[*]` **Long-Range & Target Handling**: Raised the pickup range cap from `400` to `4000` studs for large maps, skipped already-collected ticket remnants, and added `partPos` BasePart fallbacks"
         },
         {
           "id": 741852963,
@@ -64,7 +64,7 @@
               "type": 2,
               "style": 5,
               "label": "View Commit",
-              "url": "https://github.com/88vt/nsmw-hub/commit/a2e4065",
+              "url": "https://github.com/88vt/nsmw-hub/commit/98b7f84",
               "action_set_id": "369454495"
             }
           ]
