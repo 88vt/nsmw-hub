@@ -2672,7 +2672,7 @@ hookCrownEmoteModel = function(player, emoteModel, instant)
             title:SetAttribute("__NSMW_OrigStatText", title.Text)
         end
 
-        local finalText = formatCommas(targetNum)
+        local finalText = tostring(math.floor(targetNum))
         local desiredText = instant and finalText or "0"
         local busy = false
         local function applyText(txt)
@@ -2714,7 +2714,7 @@ hookCrownEmoteModel = function(player, emoteModel, instant)
             local alpha = math.clamp((os.clock() - t0) / duration, 0, 1)
             local eased = 1 - (1 - alpha) ^ 3
             local val = math.floor(targetNum * eased + 0.5)
-            applyText(formatCommas(val))
+            applyText(tostring(val))
             if alpha >= 1 then
                 break
             end
@@ -2746,7 +2746,7 @@ local function applyPlayerCrownVisual(player, catchesNum)
     if em then
         hookCrownEmoteModel(player, em, true)
     end
-    return true, "Set /e crown to " .. formatCommas(catchesNum) .. " (" .. player.Name .. ")"
+    return true, "Set /e crown to " .. tostring(math.floor(catchesNum)) .. " (" .. player.Name .. ")"
 end
 
 local function triggerCrownEmote()
