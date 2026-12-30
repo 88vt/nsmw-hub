@@ -31,7 +31,7 @@
         {
           "id": 100002,
           "type": 10,
-          "content": "## Evade\n-# `98b7f84`  •  Event Auto-Collect Fix (Stars & Elf Teleport)"
+          "content": "## Evade\n-# `932526b`  •  Shaders V2, Weather & FX, Cinematic Tools, Avatar Drip & Config Profiles"
         },
         {
           "id": 584853216,
@@ -42,7 +42,18 @@
         {
           "id": 100003,
           "type": 10,
-          "content": "**Event Auto-Collect (`Event → Overview → Auto-collect`)**\n`[*]` **False Ragdoll Pause Fix**: Replaced the broken `RagdollJointed` rig attribute check (always `true` on alive rigs) with live `DataRegistry:Get(\"Ragdolling\")` and `lc.Humanoid` checks so auto-teleport actually runs instead of staying stuck on `Paused: Ragdolled`\n`[*]` **Reliable Star Collection (`CollectablesService`)**: Reads live `CollectablesService.Contexts` (`Subtype`, `Collected`, `CollectTimeout`) to accurately separate Stars (`Ticket1/4/10`) from Boosts (`Speed` / `Jump` / `Invincibility`), waits on each Star until server collection confirms, and clears premature `CollectTimeout` after replication so pickups aren't skipped\n`[*]` **Elf (`TouchReward`) Auto-Claim Fix**: Waits briefly for teleport replication, re-snaps if the fleeing Elf moves out of range, and fires `Remotes.Character.TouchReward` directly within `TouchRange` so Elf rewards claim reliably even while stationary\n`[*]` **Long-Range & Target Handling**: Raised the pickup range cap from `400` to `4000` studs for large maps, skipped already-collected ticket remnants, and added `partPos` BasePart fallbacks"
+          "content": "**Shaders V2, Weather & Cinematic (`Visuals`)**\n`[+]` **World Weather & Soundscapes (`Weather & FX`)**: 5 camera-tracked particle effects (`Sakura Petals`, `Snowflakes`, `Rain`, `Fireflies`, `Embers`) with *Density*, *Speed*, *Size*, and ambient soundscape volume controls\n`[+]` **World Lights, Neon, Clouds & Water (`Environment`)**: Boost map lights & `Neon` emissives, enable **Dynamic 3D Clouds** (`Cover` / `Density`), smooth **Sky Motion** day/night cycle, and reflective **Water Optics**\n`[+]` **Character Visual FX (`Weather & FX`)**: Soft **Character Glow & Rim Light** (5 tints), anime **Character Cel Shading** outlines (`Self` / `All Players`), and glossy **Character Reflection**\n`[+]` **Cinematic & Performance (`Camera` / `HUD`)**: Added **Camera Sway & Bank**, **Hide Game GUI**, **Cinematic Letterbox Bars**, **FPS & Ping Counter Pill**, **FPS Limit (`setfpscap`)**, **Performance Budget** (`<45 FPS` auto-scale), and fixed **Zoom Unlock** & **FreeCam (`P`)** scope"
+        },
+        {
+          "id": 584853217,
+          "type": 14,
+          "divider": true,
+          "spacing": 1
+        },
+        {
+          "id": 100004,
+          "type": 10,
+          "content": "**Avatar Drip, Unusuals & Config (`Avatar` / `Emotes` / `Cosmetics` / `Config`)**\n`[+]` **Avatar Upgrades (`ui/avatar.luau` + `Avatar`)**: Added **Korblox Left Leg**, **Copy In-Server Player**, **+Clone / Undo** accessories, **Accessory Transform** (`Offset X/Y/Z`, `Scale`, `Yaw`), and **Body Modifiers (All Players)** (`Headless`, `Right Korblox`, `Left Korblox`)\n`[+]` **Multi-Unusuals & Emote Speed**: Stack multiple Unusuals at once, toggle **Hide Owned Unusual**, and adjust **Emote Animation Speed** (`0.25x–3.0x`)\n`[+]` **Multi-Profile Config & JSON Share (`Automation → Config`)**: Save, load, rename, and delete named profiles, auto-load on startup, **Export / Import JSON** via clipboard, and **Reset defaults**"
         },
         {
           "id": 741852963,
@@ -64,7 +75,7 @@
               "type": 2,
               "style": 5,
               "label": "View Commit",
-              "url": "https://github.com/88vt/nsmw-hub/commit/98b7f84",
+              "url": "https://github.com/88vt/nsmw-hub/commit/932526b",
               "action_set_id": "369454495"
             }
           ]
